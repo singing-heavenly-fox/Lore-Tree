@@ -1,5 +1,10 @@
 // Modal for building a new tree from syllabus text, a PDF, or Gemini
-import { useRef, useState, type ChangeEvent } from "react";
+import {
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+} from "react";
 import {
   Check,
   Copy,
@@ -8,6 +13,7 @@ import {
   Settings,
   Sparkles,
   Upload,
+  Video,
   X,
 } from "lucide-react";
 import type { SkillTree } from "../types/tree";
@@ -15,7 +21,10 @@ import { copyTextToClipboard } from "../utils/clipboard";
 import {
   buildAiPrompt,
   DEFAULT_GEMINI_MODEL,
+  findYouTubeUrl,
   generateSkillTreeFromText,
+  getCleanYouTubeUrl,
+  isOnlyYouTubeUrl,
   loadGeminiApiKey,
   loadGeminiModel,
   saveGeminiApiKey,
@@ -70,6 +79,23 @@ export default function GenerateModal({
     } finally {
       setPdfBusy(false);
     }
+  };
+
+  const handleSourcePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData.getData("text");
+    if (!isOnlyYouTubeUrl(pasted)) return;
+
+    const link = findYouTubeUrl(pasted);
+    if (!link) return;
+
+    event.preventDefault();
+    const target = event.currentTarget;
+    const start = target.selectionStart ?? sourceText.length;
+    const end = target.selectionEnd ?? start;
+    setSourceText(
+      `${sourceText.slice(0, start)}${link.clean}${sourceText.slice(end)}`
+    );
+    setError("");
   };
 
   const handleSaveSettings = () => {
@@ -199,11 +225,19 @@ export default function GenerateModal({
                 setSourceText(e.target.value);
                 setError("");
               }}
+              onPaste={handleSourcePaste}
               className="w-full min-h-[180px] p-3.5 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
               placeholder={
                 "Paste a syllabus, course outline, or YouTube playlist list here...\n\nExample:\n1. Relational Databases\n2. SQL Queries\n3. Joins & Aggregations"
               }
             />
+            {getCleanYouTubeUrl(sourceText) && (
+              <div className="flex items-center gap-1.5 text-[10px] text-rpg-accent">
+                <Video className="h-3.5 w-3.5" />
+                YouTube link detected · its real title and channel will be
+                fetched before generation.
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl border border-rpg-border bg-rpg-panel/40 p-3.5">

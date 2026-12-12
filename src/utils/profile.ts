@@ -84,12 +84,16 @@ export function getCurrentStreak(
   return streak;
 }
 
+function safeXp(lifetimeXp: number): number {
+  return Number.isFinite(lifetimeXp) ? Math.max(0, lifetimeXp) : 0;
+}
+
 export function getLevel(lifetimeXp: number): number {
-  return Math.floor(Math.max(0, lifetimeXp) / XP_PER_LEVEL) + 1;
+  return Math.floor(safeXp(lifetimeXp) / XP_PER_LEVEL) + 1;
 }
 
 export function getXpIntoLevel(lifetimeXp: number): number {
-  return Math.max(0, lifetimeXp) % XP_PER_LEVEL;
+  return safeXp(lifetimeXp) % XP_PER_LEVEL;
 }
 
 export function getXpToNextLevel(lifetimeXp: number): number {

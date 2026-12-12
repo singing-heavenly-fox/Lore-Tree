@@ -20,16 +20,17 @@ const ACTIVITY_COLORS = [
 ];
 
 export default function ActivityHeatmap({ profile }: ActivityHeatmapProps) {
+  const dailyActivity = profile.dailyActivity ?? {};
+  const shieldedDates = profile.shieldedDates ?? [];
+  const streakShields = profile.streakShields ?? 0;
   const days = getLastNDays(90);
-  const values = days.map(
-    (date) => profile.dailyActivity[getDateKey(date)] ?? 0
-  );
+  const values = days.map((date) => dailyActivity[getDateKey(date)] ?? 0);
   const maxXp = Math.max(1, ...values);
   const leadingBlanks = days[0].getDay();
   const streak = getCurrentStreak(
-    profile.dailyActivity,
-    profile.shieldedDates,
-    profile.streakShields
+    dailyActivity,
+    shieldedDates,
+    streakShields
   );
 
   return (
@@ -61,7 +62,7 @@ export default function ActivityHeatmap({ profile }: ActivityHeatmapProps) {
           <div className="text-right">
             <div className="flex items-center justify-end gap-1 text-xl font-bold leading-none text-rpg-text">
               <Shield className="h-4 w-4 text-rpg-accent" />
-              {profile.streakShields}
+              {streakShields}
             </div>
             <div className="text-[9px] uppercase tracking-wider text-rpg-text-dimmed mt-1">
               shields

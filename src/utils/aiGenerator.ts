@@ -14,6 +14,81 @@ function getGeminiEndpoint(model: string): string {
   )}:generateContent`;
 }
 
+export interface YouTubeMetadata {
+  url: string;
+  title: string;
+  authorName: string;
+}
+
+const YOUTUBE_URL_PATTERN =
+  /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/watch\?[^\s#]*v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/i;
+
+export function findYouTubeUrl(
+  text: string
+): { raw: string; clean: string } | null {
+  const match = text.match(YOUTUBE_URL_PATTERN);
+  if (!match) return null;
+  return {
+    raw: match[0],
+    clean: `https://www.youtube.com/watch?v=${match[1]}`,
+  };
+}
+
+export function getCleanYouTubeUrl(text: string): string | null {
+  return findYouTubeUrl(text)?.clean ?? null;
+}
+
+export function isOnlyYouTubeUrl(text: string): boolean {
+  const trimmed = text.trim();
+  const link = findYouTubeUrl(trimmed);
+  if (!link) return false;
+  const remaining = trimmed
+    .replace(link.raw, "")
+    .replace(/^[?&][^\s]*$/, "")
+    .trim();
+  return remaining.length === 0;
+}
+
+interface NoembedResponse {
+  title?: string;
+  author_name?: string;
+  error?: string;
+}
+
+export async function fetchYouTubeMetadata(
+  youtubeUrl: string
+): Promise<YouTubeMetadata> {
+  const cleanUrl = getCleanYouTubeUrl(youtubeUrl);
+  if (!cleanUrl) {
+    throw new Error("That is not a supported YouTube URL.");
+  }
+
+  const response = await fetch(
+    `https://noembed.com/embed?url=${encodeURIComponent(cleanUrl)}`
+  );
+  if (!response.ok) {
+    throw new Error(
+      `Could not fetch YouTube metadata (${response.status}).`
+    );
+  }
+
+  const data = (await response.json()) as NoembedResponse;
+  const title = data.title?.trim();
+  if (data.error || !title) {
+    throw new Error(data.error || "YouTube metadata was unavailable.");
+  }
+
+  return {
+    url: cleanUrl,
+    title,
+    authorName: data.author_name?.trim() || "Unknown channel",
+  };
+}
+
+type GeminiPart =
+  | { text: string }
+  | { fileData: { fileUri: string } };
+
 export const SKILL_TREE_SYSTEM_PROMPT = `You are a curriculum designer who converts syllabus text or YouTube playlist lists into a SkillTree JSON object.
 
 Return ONLY one JSON object. Do not use markdown, code fences, or commentary.
@@ -31,7 +106,8 @@ The JSON must have exactly this shape:
       "prerequisites": ["another-node-id"],
       "status": "Locked",
       "notes": "",
-      "links": []
+      "links": [],
+      "resourceUrl": ""
     }
   ],
   "edges": [
@@ -40,6 +116,7 @@ The JSON must have exactly this shape:
 }
 
 Rules:
+- Leave resourceUrl as an empty string unless source-link instructions are provided.
 - Generate 10 to 20 nodes in total.
 - Include exactly one final boss/capstone node that depends on the ends of the main branches.
 - Foundation nodes must have an empty prerequisites array.
@@ -125,30 +202,91 @@ export async function generateSkillTreeFromText(
   }
 
   const endpoint = getGeminiEndpoint(model);
+  const youtubeLink = findYouTubeUrl(trimmedText);
+  let youtube: YouTubeMetadata | null = null;
 
-  const response = await fetch(
-    `${endpoint}?key=${encodeURIComponent(trimmedKey)}`,
-    {
+  if (youtubeLink) {
+    try {
+      youtube = await fetchYouTubeMetadata(youtubeLink.clean);
+    } catch {
+      if (isOnlyYouTubeUrl(trimmedText)) {
+        throw new Error(
+          "Could not fetch metadata for that YouTube video. Paste the video's chapter timestamps from the description so LoreTree can follow the real subject instead of guessing."
+        );
+      }
+    }
+  }
+
+  const youtubeRules = youtube
+    ? `
+
+YouTube-specific rules:
+- The source is the YouTube video "${youtube.title}" by ${youtube.authorName}.
+- Treat that title and channel as the authoritative subject. Do not invent a different topic.
+- Set every node's "resourceUrl" to "${youtube.url}".
+- If chapter timestamps are available in the pasted text, use timestamp links like "${youtube.url}&t=123s" for the matching node; otherwise use the plain video URL.`
+    : "";
+
+  const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${youtubeRules}`;
+  const metadataText = youtube
+    ? `
+
+YouTube video metadata (authoritative):
+Title: ${youtube.title}
+Channel: ${youtube.authorName}
+URL: ${youtube.url}`
+    : "";
+  const textPart = `${trimmedText}${metadataText}`;
+
+  const parts: GeminiPart[] = [{ text: textPart }];
+  if (youtube) {
+    parts.push({ fileData: { fileUri: youtube.url } });
+  }
+
+  const requestTree = (requestParts: GeminiPart[], useGrounding: boolean) =>
+    fetch(`${endpoint}?key=${encodeURIComponent(trimmedKey)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         systemInstruction: {
-          parts: [{ text: SKILL_TREE_SYSTEM_PROMPT }],
+          parts: [{ text: systemPrompt }],
         },
         contents: [
           {
             role: "user",
-            parts: [{ text: trimmedText }],
+            parts: requestParts,
           },
         ],
+        ...(useGrounding ? { tools: [{ googleSearch: {} }] } : {}),
         generationConfig: {
           responseMimeType: "application/json",
           temperature: 0.7,
           maxOutputTokens: 8192,
         },
       }),
+    });
+
+  let response = await requestTree(parts, false);
+
+  // Some models reject native YouTube fileData. Retry text-only with the
+  // fetched title/channel, using Google Search grounding when available.
+  if (
+    !response.ok &&
+    youtube &&
+    (response.status === 400 || response.status === 404)
+  ) {
+    const textOnlyParts: GeminiPart[] = [
+      {
+        text: `${textPart}
+
+Native YouTube video input was unavailable. Use the title and channel metadata above as the authoritative subject.`,
+      },
+    ];
+    response = await requestTree(textOnlyParts, true);
+    if (!response.ok) {
+      response = await requestTree(textOnlyParts, false);
     }
-  );
+  }
 
   if (!response.ok) {
     const detail = (await response.text()).slice(0, 240);

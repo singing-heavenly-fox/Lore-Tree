@@ -11,6 +11,7 @@ export interface SkillNode {
   status: NodeStatus;
   notes: string;
   links: string[]; // URLs
+  resourceUrl?: string;
   mastered?: boolean;
 }
 

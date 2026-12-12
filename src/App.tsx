@@ -29,6 +29,7 @@ import {
   STREAK_SHIELD_COST,
 } from "./utils/profile";
 import { getTheme } from "./utils/themes";
+import { getPattern } from "./utils/patterns";
 import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
@@ -74,20 +75,37 @@ function uniqueNodeId(title: string, nodes: SkillNode[]): string {
   return id;
 }
 
+function seedResourceUrls(
+  trees: SkillTree[],
+  urls: Record<string, string>
+): Record<string, string> {
+  const next = { ...urls };
+  for (const tree of trees) {
+    for (const node of tree.nodes) {
+      const key = `${tree.id}:${node.id}`;
+      if (!next[key] && node.resourceUrl) {
+        next[key] = node.resourceUrl;
+      }
+    }
+  }
+  return next;
+}
+
 function addXpToProfile(profile: Profile, xp: number): Profile {
   const today = getDateKey(new Date());
-  const hadActivityToday = (profile.dailyActivity[today] ?? 0) > 0;
+  const previousActivity = profile.dailyActivity ?? {};
+  const hadActivityToday = (previousActivity[today] ?? 0) > 0;
   const dailyActivity = {
-    ...profile.dailyActivity,
-    [today]: (profile.dailyActivity[today] ?? 0) + xp,
+    ...previousActivity,
+    [today]: (previousActivity[today] ?? 0) + xp,
   };
 
-  let streakShields = profile.streakShields;
-  const shieldedDates = [...profile.shieldedDates];
+  let streakShields = profile.streakShields ?? 0;
+  const shieldedDates = [...(profile.shieldedDates ?? [])];
 
   if (!hadActivityToday) {
-    const previousDates = Object.keys(profile.dailyActivity)
-      .filter((date) => date < today && profile.dailyActivity[date] > 0)
+    const previousDates = Object.keys(previousActivity)
+      .filter((date) => date < today && previousActivity[date] > 0)
       .sort();
     const lastActiveDate = previousDates[previousDates.length - 1];
 
@@ -135,7 +153,7 @@ export default function App() {
     loadProgressMap(activeTree.id)
   );
   const [resourceUrls, setResourceUrls] = useState<Record<string, string>>(
-    () => loadResourceUrls()
+    () => seedResourceUrls(library.trees, loadResourceUrls())
   );
 
   useEffect(() => {
@@ -262,10 +280,11 @@ export default function App() {
       }));
 
       setProfile((previous) => {
-        if (previous.rewardedNodeIds.includes(nodeId)) return previous;
+        const rewardedNodeIds = previous.rewardedNodeIds ?? [];
+        if (rewardedNodeIds.includes(nodeId)) return previous;
         return {
           ...addXpToProfile(previous, node.xp),
-          rewardedNodeIds: [...previous.rewardedNodeIds, nodeId],
+          rewardedNodeIds: [...rewardedNodeIds, nodeId],
         };
       });
 
@@ -303,18 +322,20 @@ export default function App() {
 
       setProfile((previous) => {
         let next = previous;
+        const rewardedNodeIds = next.rewardedNodeIds ?? [];
 
-        if (!next.rewardedNodeIds.includes(nodeId)) {
+        if (!rewardedNodeIds.includes(nodeId)) {
           next = {
             ...addXpToProfile(next, node.xp),
-            rewardedNodeIds: [...next.rewardedNodeIds, nodeId],
+            rewardedNodeIds: [...rewardedNodeIds, nodeId],
           };
         }
 
-        if (!next.masteredNodeKeys.includes(masteredKey)) {
+        const masteredNodeKeys = next.masteredNodeKeys ?? [];
+        if (!masteredNodeKeys.includes(masteredKey)) {
           next = {
             ...addXpToProfile(next, bonusXp),
-            masteredNodeKeys: [...next.masteredNodeKeys, masteredKey],
+            masteredNodeKeys: [...masteredNodeKeys, masteredKey],
           };
         }
 
@@ -576,6 +597,7 @@ export default function App() {
       ...previous,
       [nextTree.id]: progressFromTree(nextTree),
     }));
+    setResourceUrls((previous) => seedResourceUrls([nextTree], previous));
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -677,12 +699,13 @@ export default function App() {
   const handleUnlockTheme = useCallback((themeId: string) => {
     const theme = getTheme(themeId);
     setProfile((previous) => {
-      if (previous.unlockedThemes.includes(themeId)) return previous;
+      const unlockedThemes = previous.unlockedThemes ?? [];
+      if (unlockedThemes.includes(themeId)) return previous;
       if (previous.spendableXp < theme.cost) return previous;
       return {
         ...previous,
         spendableXp: previous.spendableXp - theme.cost,
-        unlockedThemes: [...previous.unlockedThemes, themeId],
+        unlockedThemes: [...unlockedThemes, themeId],
         activeTheme: themeId,
       };
     });
@@ -690,8 +713,31 @@ export default function App() {
 
   const handleEquipTheme = useCallback((themeId: string) => {
     setProfile((previous) =>
-      previous.unlockedThemes.includes(themeId)
+      (previous.unlockedThemes ?? []).includes(themeId)
         ? { ...previous, activeTheme: themeId }
+        : previous
+    );
+  }, []);
+
+  const handleUnlockPattern = useCallback((patternId: string) => {
+    const pattern = getPattern(patternId);
+    setProfile((previous) => {
+      const unlockedPatterns = previous.unlockedPatterns ?? [];
+      if (unlockedPatterns.includes(patternId)) return previous;
+      if (previous.spendableXp < pattern.cost) return previous;
+      return {
+        ...previous,
+        spendableXp: previous.spendableXp - pattern.cost,
+        unlockedPatterns: [...unlockedPatterns, patternId],
+        activePattern: patternId,
+      };
+    });
+  }, []);
+
+  const handleEquipPattern = useCallback((patternId: string) => {
+    setProfile((previous) =>
+      (previous.unlockedPatterns ?? []).includes(patternId)
+        ? { ...previous, activePattern: patternId }
         : previous
     );
   }, []);
@@ -738,14 +784,19 @@ export default function App() {
       throw new Error("That file is not a valid LoreTree backup.");
     }
 
+    const restoredResourceUrls = seedResourceUrls(
+      backup.library.trees,
+      backup.resourceUrls
+    );
+
     saveTreeLibrary(backup.library);
     saveProgressMap(backup.progressByTree);
-    saveResourceUrls(backup.resourceUrls);
+    saveResourceUrls(restoredResourceUrls);
     saveProfile(backup.profile);
 
     setLibrary(backup.library);
     setProgressByTree(backup.progressByTree);
-    setResourceUrls(backup.resourceUrls);
+    setResourceUrls(restoredResourceUrls);
     setProfile(backup.profile);
     setDrawerNodeId(null);
     setSkillEditor(null);
@@ -836,6 +887,8 @@ export default function App() {
             onNodeClick={(nodeId) => {
               setDrawerNodeId((prev) => (prev === nodeId ? null : nodeId));
             }}
+            activeTheme={profile.activeTheme}
+            activePattern={profile.activePattern}
           />
           <button
             onClick={() => setSkillEditor({ mode: "create" })}
@@ -915,6 +968,8 @@ export default function App() {
         profile={profile}
         onUnlockTheme={handleUnlockTheme}
         onEquipTheme={handleEquipTheme}
+        onUnlockPattern={handleUnlockPattern}
+        onEquipPattern={handleEquipPattern}
         onBuyShield={handleBuyShield}
         onHardReset={handleHardReset}
       />

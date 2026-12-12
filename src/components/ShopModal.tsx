@@ -12,6 +12,7 @@ import {
   Shield,
   Snowflake,
   Sparkles,
+  Star,
   Store,
   Waves,
   X,
@@ -27,7 +28,8 @@ import {
   STREAK_SHIELD_COST,
   XP_PER_LEVEL,
 } from "../utils/profile";
-import { THEMES } from "../utils/themes";
+import { getTheme, THEMES } from "../utils/themes";
+import { PATTERNS } from "../utils/patterns";
 
 interface ShopModalProps {
   isOpen: boolean;
@@ -35,6 +37,8 @@ interface ShopModalProps {
   profile: Profile;
   onUnlockTheme: (themeId: string) => void;
   onEquipTheme: (themeId: string) => void;
+  onUnlockPattern: (patternId: string) => void;
+  onEquipPattern: (patternId: string) => void;
   onBuyShield: () => void;
   onHardReset: () => void;
 }
@@ -50,12 +54,23 @@ const THEME_ICONS: Record<string, ReactNode> = {
   "frost-monochrome": <Snowflake className="h-4 w-4" />,
 };
 
+const PATTERN_ICONS: Record<string, ReactNode> = {
+  signature: <Sparkles className="h-4 w-4" />,
+  starfall: <Star className="h-4 w-4" />,
+  "ember-storm": <Flame className="h-4 w-4" />,
+  "bubble-bloom": <Waves className="h-4 w-4" />,
+  frostfall: <Snowflake className="h-4 w-4" />,
+  "golden-dust": <Gem className="h-4 w-4" />,
+};
+
 export default function ShopModal({
   isOpen,
   onClose,
   profile,
   onUnlockTheme,
   onEquipTheme,
+  onUnlockPattern,
+  onEquipPattern,
   onBuyShield,
   onHardReset,
 }: ShopModalProps) {
@@ -68,6 +83,13 @@ export default function ShopModal({
   const xpIntoLevel = getXpIntoLevel(profile.lifetimeXp);
   const xpToNextLevel = getXpToNextLevel(profile.lifetimeXp);
   const levelPercent = Math.round((xpIntoLevel / XP_PER_LEVEL) * 100);
+  const spendableXp = profile.spendableXp ?? 0;
+  const streakShields = profile.streakShields ?? 0;
+  const unlockedThemes = profile.unlockedThemes ?? [];
+  const activeThemeId = profile.activeTheme ?? "default";
+  const activeTheme = getTheme(activeThemeId);
+  const unlockedPatterns = profile.unlockedPatterns ?? [];
+  const activePattern = profile.activePattern ?? "signature";
 
   return (
     <div className="fixed inset-0 z-50">
@@ -145,7 +167,7 @@ export default function ShopModal({
                 Spendable XP
               </div>
               <div className="mt-1 text-xl font-bold text-rpg-accent">
-                {profile.spendableXp}
+                {spendableXp}
               </div>
             </div>
           </div>
@@ -164,7 +186,7 @@ export default function ShopModal({
                 <p className="text-[10px] text-rpg-text-dimmed leading-relaxed">
                   Protects your streak across a missed day. You have{" "}
                   <span className="font-bold text-rpg-text">
-                    {profile.streakShields}
+                    {streakShields}
                   </span>
                   .
                 </p>
@@ -172,7 +194,7 @@ export default function ShopModal({
             </div>
             <button
               onClick={onBuyShield}
-              disabled={profile.spendableXp < STREAK_SHIELD_COST}
+              disabled={spendableXp < STREAK_SHIELD_COST}
               className="shrink-0 flex items-center gap-1 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
             >
               <Coins className="h-3.5 w-3.5" />
@@ -192,15 +214,15 @@ export default function ShopModal({
               </div>
               <div className="flex items-center gap-1 text-[10px] font-bold text-rpg-accent">
                 <Gem className="h-3.5 w-3.5" />
-                {profile.spendableXp} XP
+                {spendableXp} XP
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {THEMES.map((theme) => {
-                const isUnlocked = profile.unlockedThemes.includes(theme.id);
-                const isActive = profile.activeTheme === theme.id;
-                const canAfford = profile.spendableXp >= theme.cost;
+                const isUnlocked = unlockedThemes.includes(theme.id);
+                const isActive = activeThemeId === theme.id;
+                const canAfford = spendableXp >= theme.cost;
 
                 return (
                   <div
@@ -304,14 +326,140 @@ export default function ShopModal({
             </div>
           </div>
 
+          <div className="space-y-3">
+            <div className="flex items-end justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-rpg-text uppercase tracking-wider">
+                  Pattern Shop
+                </h3>
+                <p className="text-[10px] text-rpg-text-dimmed mt-0.5">
+                  Animated atmosphere styles. Your colour theme still sets the
+                  palette.
+                </p>
+              </div>
+              <div className="flex items-center gap-1 text-[10px] font-bold text-rpg-accent shrink-0">
+                <Sparkles className="h-3.5 w-3.5" />
+                {PATTERNS.find((pattern) => pattern.id === activePattern)?.name ??
+                  "Signature"}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {PATTERNS.map((pattern) => {
+                const isUnlocked = unlockedPatterns.includes(pattern.id);
+                const isActive = activePattern === pattern.id;
+                const canAfford = spendableXp >= pattern.cost;
+
+                return (
+                  <div
+                    key={pattern.id}
+                    className={`group relative overflow-hidden rounded-2xl border p-4 transition-all duration-200 hover:-translate-y-0.5 ${
+                      isActive
+                        ? "bg-rpg-accent/5"
+                        : "border-rpg-border bg-rpg-panel/40 hover:border-rpg-border-hover hover:bg-rpg-panel-hover/40"
+                    }`}
+                    style={
+                      isActive
+                        ? {
+                            borderColor: activeTheme.swatches[0],
+                            boxShadow: `0 0 24px ${activeTheme.swatches[0]}22`,
+                          }
+                        : undefined
+                    }
+                  >
+                    <div className="flex items-start gap-3">
+                      <div
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-transform group-hover:scale-105"
+                        style={{
+                          borderColor: `${activeTheme.swatches[0]}66`,
+                          background: `linear-gradient(135deg, ${activeTheme.swatches[0]}22, ${activeTheme.swatches[1]}22)`,
+                          color: activeTheme.swatches[0],
+                        }}
+                      >
+                        {PATTERN_ICONS[pattern.id] ?? (
+                          <Sparkles className="h-4 w-4" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold text-rpg-text truncate">
+                            {pattern.name}
+                          </h4>
+                          <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                            {pattern.cost === 0
+                              ? "Free"
+                              : `${pattern.cost} XP`}
+                          </span>
+                        </div>
+                        <p className="text-[10px] leading-relaxed text-rpg-text-dimmed mt-1 line-clamp-2">
+                          {pattern.description}
+                        </p>
+                        <div className="mt-2 flex items-center gap-1">
+                          {Array.from({ length: 6 }, (_, index) => (
+                            <span
+                              key={index}
+                              className="h-1.5 w-1.5 rounded-full animate-pulse"
+                              style={{
+                                backgroundColor:
+                                  activeTheme.swatches[index % 2],
+                                animationDelay: `${index * 0.18}s`,
+                                animationDuration: "1.8s",
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <span className="text-[9px] uppercase tracking-wider text-rpg-text-dimmed">
+                        {isActive
+                          ? "Currently active"
+                          : isUnlocked
+                            ? "Owned"
+                            : canAfford
+                              ? "Ready to unlock"
+                              : "Need more XP"}
+                      </span>
+
+                      {isActive ? (
+                        <span className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent">
+                          <Check className="h-3 w-3" />
+                          Active
+                        </span>
+                      ) : isUnlocked ? (
+                        <button
+                          onClick={() => onEquipPattern(pattern.id)}
+                          className="px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/60 text-[10px] font-bold text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
+                        >
+                          Equip
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => onUnlockPattern(pattern.id)}
+                          disabled={!canAfford}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                        >
+                          <Lock className="h-3 w-3" />
+                          Unlock
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-red/30 bg-red/5 p-4 space-y-3">
             <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-red-400">
               <AlertTriangle className="h-4 w-4" />
               Danger Zone
             </div>
             <p className="text-[10px] leading-relaxed text-rpg-text-dimmed">
-              This erases every tree, note, XP total, theme unlock, streak, and
-              shield. Your Gemini API key stays saved. Type{" "}
+              This erases every tree, note, XP total, theme or pattern
+              unlock, streak, and shield. Your Gemini API key stays saved. Type{" "}
               <span className="font-mono font-bold text-red-300">
                 RESET EVERYTHING
               </span>{" "}

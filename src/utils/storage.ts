@@ -2,6 +2,7 @@
 import type { SkillTree, UserProgress } from "../types/tree";
 import { normalizeSkillTree } from "./tree";
 import { DEFAULT_THEME_ID } from "./themes";
+import { DEFAULT_PATTERN_ID } from "./patterns";
 
 const LIBRARY_STORAGE_KEY = "skill-tree-library";
 const LEGACY_TREE_STORAGE_KEY = "skill-tree";
@@ -14,6 +15,8 @@ export interface Profile {
   spendableXp: number;
   unlockedThemes: string[];
   activeTheme: string;
+  unlockedPatterns: string[];
+  activePattern: string;
   rewardedNodeIds: string[];
   masteredNodeKeys: string[];
   dailyActivity: Record<string, number>;
@@ -27,6 +30,8 @@ function createDefaultProfile(): Profile {
     spendableXp: 0,
     unlockedThemes: [DEFAULT_THEME_ID],
     activeTheme: DEFAULT_THEME_ID,
+    unlockedPatterns: [DEFAULT_PATTERN_ID],
+    activePattern: DEFAULT_PATTERN_ID,
     rewardedNodeIds: [],
     masteredNodeKeys: [],
     dailyActivity: {},
@@ -227,6 +232,25 @@ function normalizeProfile(value: unknown): Profile {
       ? parsed.activeTheme
       : DEFAULT_THEME_ID;
 
+  const unlockedPatterns = Array.isArray(parsed.unlockedPatterns)
+    ? [
+        ...new Set(
+          parsed.unlockedPatterns.filter(
+            (pattern): pattern is string => typeof pattern === "string"
+          )
+        ),
+      ]
+    : [];
+  if (!unlockedPatterns.includes(DEFAULT_PATTERN_ID)) {
+    unlockedPatterns.unshift(DEFAULT_PATTERN_ID);
+  }
+
+  const activePattern =
+    typeof parsed.activePattern === "string" &&
+    unlockedPatterns.includes(parsed.activePattern)
+      ? parsed.activePattern
+      : DEFAULT_PATTERN_ID;
+
   return {
     lifetimeXp:
       typeof parsed.lifetimeXp === "number" &&
@@ -242,6 +266,8 @@ function normalizeProfile(value: unknown): Profile {
         : 0,
     unlockedThemes,
     activeTheme,
+    unlockedPatterns,
+    activePattern,
     rewardedNodeIds: Array.isArray(parsed.rewardedNodeIds)
       ? [
           ...new Set(

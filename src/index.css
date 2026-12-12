@@ -72,6 +72,11 @@ input:disabled {
   background: #374151;
 }
 
+.react-flow,
+.react-flow__background {
+  background: transparent !important;
+}
+
 .react-flow__controls {
   overflow: hidden;
   border: 1px solid #253045;
@@ -119,5 +124,85 @@ input:disabled {
 }
 
 .react-flow__edge-path {
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   transition: stroke 0.2s ease, opacity 0.2s ease;
+}
+
+.react-flow__handle {
+  border-width: 2px;
+  box-shadow: 0 0 8px var(--color-rpg-accent-glow);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--color-rpg-accent);
+  outline-offset: 2px;
+}
+
+@keyframes atmosphere-drift-a {
+  0% {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(5%, 4%, 0) scale(1.08);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate3d(-2%, 5%, 0) scale(1.03);
+    opacity: 0.6;
+  }
+}
+
+@keyframes atmosphere-drift-b {
+  0% {
+    transform: translate3d(3%, 4%, 0) scale(1.05);
+    opacity: 0.5;
+  }
+  50% {
+    transform: translate3d(-5%, -3%, 0) scale(1);
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(4%, -2%, 0) scale(1.1);
+    opacity: 0.55;
+  }
+}
+
+.atmosphere-glow {
+  animation: atmosphere-drift-a 22s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+
+.atmosphere-glow-b {
+  animation: atmosphere-drift-b 27s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+
+@keyframes atmosphere-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.atmosphere-compass {
+  animation: atmosphere-rotate 60s linear infinite;
+  transform-origin: center;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atmosphere-glow,
+  .atmosphere-glow-b,
+  .atmosphere-compass {
+    animation: none;
+  }
 }

@@ -61,6 +61,9 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
       status,
       notes: asString(rawNode.notes),
       links: asStringArray(rawNode.links),
+      ...(asString(rawNode.resourceUrl).trim()
+        ? { resourceUrl: asString(rawNode.resourceUrl).trim() }
+        : {}),
       ...(rawNode.mastered === true ? { mastered: true } : {}),
     });
   }
