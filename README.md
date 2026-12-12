@@ -2,7 +2,7 @@
 
 **LoreTree** is a local-first, RPG-inspired skill-tree study app. Build or import a learning tree, unlock skills as you complete their prerequisites, take notes, watch linked study videos, earn XP, master boss-fight quizzes, and spend XP on themes and animated atmosphere patterns.
 
-Everything except AI generation is stored in your browser's `localStorage` — there is no account system or cloud backend.
+All app data is stored in your browser's `localStorage`, and AI features call your chosen provider directly. There is no account system or cloud backend.
 
 ---
 
@@ -10,17 +10,23 @@ Everything except AI generation is stored in your browser's `localStorage` — t
 
 - 🌲 **Multi-tree library** — switch, create, import, export, and delete trees
 - 🧠 **Interactive skill tree** — React Flow canvas with Dagre auto-layout
+- 🔎 **Quick search & filters** — find nodes by text, status, mastery, rustiness, or notes
 - 🔒 **Prerequisite locking** — locked skills cannot be completed early
 - ✅ **Progress tracking** — completion, notes, reference links, and XP per tree
-- 🎬 **YouTube study links** — embedded video player with timestamp support
+- 🧩 **Sub-quests** — per-node mini checklists with progress badges
+- ⏱️ **Focus timer** — 10/15/25/50-minute presets, custom durations, and logged study time
+- 🎬 **YouTube study links** — embedded video player with timestamp sync and chapters
 - ⚔️ **Boss-fight quizzes** — 3-question AI quizzes with mastery bonuses
+- 🧠 **AI active recall** — generated practice problems and recall cards
+- 🛡️ **Spaced repetition** — rusty-node detection, Reforge reviews, and streak shields
 - 🏅 **Global profile** — lifetime XP, spendable XP, levels, ranks, streaks, and shields
 - 🎨 **Theme shop** — multiple colour themes that restyle the whole interface
 - 🌌 **Pattern shop** — animated atmosphere patterns for the canvas
 - 📊 **90-day activity heatmap** and streak protection
 - 💾 **Offline backups** — download/restore `.loretree.json` save files
 - 📝 **Markdown notes export** for the active tree
-- 🤖 **AI tree generation** from syllabus text, PDFs, or YouTube links
+- 🤖 **Multi-provider AI** — Gemini, OpenRouter, Groq, OpenAI, or a custom OpenAI-compatible endpoint
+- 📄 **AI tree generation** from syllabus text, PDFs, or YouTube links
 - 🖥️ **FX toggle** for lower-powered devices
 
 ---
@@ -36,7 +42,7 @@ Everything except AI generation is stored in your browser's `localStorage` — t
 | Auto-layout | `@dagrejs/dagre` |
 | Icons | `lucide-react` |
 | PDF extraction | `pdfjs-dist` |
-| AI | Google Gemini API |
+| AI | Gemini API or any OpenAI-compatible provider (OpenRouter, Groq, OpenAI, Custom) |
 
 ---
 
@@ -46,7 +52,7 @@ Everything except AI generation is stored in your browser's `localStorage` — t
   Required by the current `pdfjs-dist` release.
 - **npm** `>= 10`
 - A modern browser with JavaScript, `localStorage`, and HTML5 canvas support
-- Internet access for AI generation, YouTube metadata, and Gemini quizzes
+- Internet access for AI generation, AI quizzes, and YouTube metadata
 
 No Python environment is required. `requirements.txt` is included as an informational dependency list.
 
@@ -94,19 +100,25 @@ npm run lint
 
 ## 🤖 AI Setup (Optional)
 
-AI features use the **Google Gemini API**. You bring your own API key.
+AI features support multiple providers. You bring your own API key.
 
 1. Open LoreTree.
 2. Click **+ New Tree**.
 3. Click the **⚙️ gear icon**.
-4. Paste a Gemini API key.
-5. Optionally change the model name (default: `gemini-3.5-flash-lite`).
-6. Optionally add a **YouTube Data API v3 key**.
-7. Click **Save**.
+4. Choose a **Provider**:
+   - Gemini (default) — `gemini-3.5-flash-lite`
+   - OpenRouter — `openrouter/auto`
+   - Groq — `llama-3.3-70b-versatile`
+   - OpenAI — `gpt-4o-mini`
+   - Custom OpenAI-compatible endpoint (Ollama, DeepSeek, etc.)
+5. Enter that provider's API key and model.
+6. For **Custom**, enter the Base URL (e.g. `http://localhost:11434/v1`). The API key can be left blank for local Ollama.
+7. Optionally add a **YouTube Data API v3 key**.
+8. Click **Save**.
 
-Your keys are stored only in your browser's `localStorage` and are **never hardcoded or bundled into the app**.
+Each provider's settings are stored separately in your browser's `localStorage` and are **never hardcoded or bundled into the app**. The active provider/model is shown as a small pill in the Generate modal.
 
-Without an API key, you can still use the **Copy AI Prompt** fallback and run the prompt in your own Gemini interface.
+Without an API key, you can still use the **Copy AI Prompt** fallback and run the prompt in your own AI interface.
 
 ---
 
@@ -141,10 +153,10 @@ LoreTree is local-first. These keys are used in the browser:
 | `skill-tree-progress` | Per-tree completion, notes, and links |
 | `skill-tree-resource-urls` | Per-node resource URLs |
 | `skill-tree-profile` | XP, level data, themes, patterns, streaks, shields |
-| `gemini-api-key` | Your Gemini API key |
-| `gemini-model` | Selected Gemini model |
+| `ai-provider-settings` | Active AI provider + each provider's key, model, and base URL |
 | `youtube-data-api-key` | Optional YouTube Data API key |
 | `loretree-fx-enabled` | Canvas animation toggle |
+| `gemini-api-key` / `gemini-model` | Legacy Gemini settings (migrated automatically) |
 | `skill-tree` | Legacy v0.1 tree data (migrated automatically) |
 
 ### 🔐 Backups
@@ -158,7 +170,7 @@ Use the header **Export** menu to:
 
 Restore a backup from **Import → Load file**, or from the **Restore Save** section in the Profile/Shop modal.
 
-> Backups intentionally exclude your Gemini API key.
+> Backups intentionally exclude all AI provider keys and the YouTube Data API key.
 
 ---
 
@@ -177,7 +189,7 @@ interface SkillTree {
 }
 ```
 
-Each node has a title, description, XP value, prerequisites, status, notes, links, and an optional resource URL.
+Each node has a title, description, XP value, prerequisites, status, notes, links, and optional fields for a resource URL, mastery, sub-quests, study minutes, and spaced-repetition review state.
 
 ### 🧠 Progress & locking
 
@@ -192,6 +204,17 @@ Each node has a title, description, XP value, prerequisites, status, notes, link
 - Passing a boss-fight quiz with at least 2/3 marks the node **Mastered**.
 - Mastery grants an extra **+50% XP** once per node.
 - Spendable XP is used in the theme and pattern shops.
+
+### 🛡️ Spaced repetition
+
+- Completed nodes record when they were last reviewed.
+- Review stages use 3, 7, 14, and 30-day intervals.
+- Overdue nodes become **Rusty** and can be **Reforged** for +30 XP, advancing their review stage.
+
+### ⏱️ Focus timer
+
+- Each node can run a 10/15/25/50-minute or custom focus timer.
+- Completing a timer logs study minutes on that node and awards +50 XP.
 
 ### 🎨 Themes & patterns
 
@@ -214,7 +237,7 @@ Each node has a title, description, XP value, prerequisites, status, notes, link
 1. User pastes syllabus text, a YouTube link, or uploads a PDF.
 2. PDF text is extracted client-side with `pdfjs-dist`.
 3. YouTube metadata and chapters are fetched when possible.
-4. The cleaned context is sent to Gemini with a strict JSON SkillTree prompt.
+4. The cleaned context is sent to the active AI provider through `requestStructuredJson()` with a strict JSON SkillTree prompt.
 5. The response is normalized and validated before being added to the library.
 
 ---
@@ -227,6 +250,7 @@ skill-tree-app/
 │  ├─ components/
 │  │  ├─ ActivityHeatmap.tsx
 │  │  ├─ CanvasAtmosphere.tsx
+│  │  ├─ FocusTimer.tsx
 │  │  ├─ GenerateModal.tsx
 │  │  ├─ NodeDrawer.tsx
 │  │  ├─ QuizModal.tsx
@@ -244,10 +268,13 @@ skill-tree-app/
 │  │  ├─ clipboard.ts
 │  │  ├─ download.ts
 │  │  ├─ layout.ts
+│  │  ├─ markdown.ts
 │  │  ├─ notesExport.ts
 │  │  ├─ patterns.ts
 │  │  ├─ pdf.ts
 │  │  ├─ profile.ts
+│  │  ├─ providers.ts
+│  │  ├─ review.ts
 │  │  ├─ storage.ts
 │  │  ├─ themes.ts
 │  │  ├─ tree.ts
@@ -279,7 +306,7 @@ skill-tree-app/
 Reload the page. Profile data is normalized on load; very old in-memory dev state may need a full refresh.
 
 **AI generation fails**  
-Check your Gemini API key, selected model, quota, and internet connection.
+Check the active provider’s API key, model, quota, and internet connection. For a Custom provider, verify the Base URL is reachable (for Ollama, usually `http://localhost:11434/v1`).
 
 **YouTube metadata does not load**  
 The `/api/yt-meta` middleware only runs during local development. On static hosting, add a YouTube Data API v3 key.
