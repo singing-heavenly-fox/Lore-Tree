@@ -1,5 +1,10 @@
-// Profile summary, study streak, theme shop, and danger zone
-import { useState, type ReactNode } from "react";
+// Profile summary, study streak, theme shop, save restore, and danger zone
+import {
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactNode,
+} from "react";
 import {
   AlertTriangle,
   Check,
@@ -14,6 +19,7 @@ import {
   Sparkles,
   Star,
   Store,
+  Upload,
   Waves,
   X,
   Zap,
@@ -40,6 +46,7 @@ interface ShopModalProps {
   onUnlockPattern: (patternId: string) => void;
   onEquipPattern: (patternId: string) => void;
   onBuyShield: () => void;
+  onRestoreBackup: (raw: string) => string;
   onHardReset: () => void;
 }
 
@@ -72,9 +79,33 @@ export default function ShopModal({
   onUnlockPattern,
   onEquipPattern,
   onBuyShield,
+  onRestoreBackup,
   onHardReset,
 }: ShopModalProps) {
+  const restoreInputRef = useRef<HTMLInputElement>(null);
   const [resetPhrase, setResetPhrase] = useState("");
+  const [restoreStatus, setRestoreStatus] = useState<{
+    tone: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const handleRestoreFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    try {
+      const raw = await file.text();
+      const message = onRestoreBackup(raw);
+      setRestoreStatus({ tone: "success", message });
+    } catch (err) {
+      setRestoreStatus({
+        tone: "error",
+        message:
+          err instanceof Error ? err.message : "Could not restore that save.",
+      });
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -450,6 +481,49 @@ export default function ShopModal({
                 );
               })}
             </div>
+          </div>
+
+          <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Upload className="h-4 w-4 text-rpg-accent" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-rpg-text">
+                  Restore Save
+                </h3>
+              </div>
+              <span className="text-[9px] uppercase tracking-wider text-rpg-text-dimmed">
+                .loretree.json
+              </span>
+            </div>
+            <p className="text-[10px] leading-relaxed text-rpg-text-dimmed">
+              Load a backup file downloaded from LoreTree to restore your
+              trees, notes, XP, themes, patterns, and activity.
+            </p>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleRestoreFile}
+              className="hidden"
+            />
+            <button
+              onClick={() => restoreInputRef.current?.click()}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/60 text-[10px] font-bold text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Choose backup file
+            </button>
+            {restoreStatus && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-[10px] ${
+                  restoreStatus.tone === "success"
+                    ? "border-rpg-success/40 bg-rpg-success/10 text-rpg-success"
+                    : "border-red/40 bg-red/10 text-red-400"
+                }`}
+              >
+                {restoreStatus.message}
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-red/30 bg-red/5 p-4 space-y-3">

@@ -899,6 +899,7 @@ export default function App() {
           </button>
         </div>
         <NodeDrawer
+          key={drawerNodeId ?? "closed"}
           node={currentNode ?? null}
           isOpen={drawerNodeId !== null}
           onClose={() => setDrawerNodeId(null)}
@@ -971,6 +972,7 @@ export default function App() {
         onUnlockPattern={handleUnlockPattern}
         onEquipPattern={handleEquipPattern}
         onBuyShield={handleBuyShield}
+        onRestoreBackup={handleRestoreBackup}
         onHardReset={handleHardReset}
       />
     </div>

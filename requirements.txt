@@ -1,0 +1,47 @@
+# LoreTree local development requirements
+# This is a JavaScript/TypeScript app (Vite + React), not a Python project.
+
+# Core platform
+Node.js >= 22.13.0 (or >= 24)
+npm >= 10
+
+# Install everything with:
+#   npm install
+# Start the app with:
+#   npm run dev
+# Production build:
+#   npm run build
+# Lint:
+#   npm run lint
+
+# Runtime dependencies
+@dagrejs/dagre ^3.1.5
+@xyflow/react ^13.1.0
+lucide-react ^1.91.0
+pdfjs-dist ^6.5.438
+react ^19.3.1
+react-dom ^19.3.1
+
+# Development dependencies
+@eslint/js ^10.0.1
+@tailwindcss/vite ^4.3.5
+@types/node ^26.6.6
+@types/react ^19.3.0
+@types/react-dom ^19.3.0
+@vitejs/devtools ^0.8.3
+@vitejs/devtools-rolldown ^0.8.3
+@vitejs/devtools-vite ^0.8.3
+@vitejs/plugin-react ^6.3.0
+eslint ^10.15.0
+eslint-plugin-react-hooks ^7.1.1
+eslint-plugin-react-refresh ^0.5.8
+globals ^17.14.0
+tailwindcss ^4.3.5
+typescript ~6.0.3
+typescript-eslint ^8.73.0
+vite ^8.4.0
+
+# Optional
+# A Gemini API key (entered in the app Settings modal) is required only for
+# AI tree generation and boss-fight quizzes. It is stored in browser
+# localStorage and is never bundled into the app.

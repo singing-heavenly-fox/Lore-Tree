@@ -27,8 +27,10 @@ import {
   isOnlyYouTubeUrl,
   loadGeminiApiKey,
   loadGeminiModel,
+  loadYouTubeApiKey,
   saveGeminiApiKey,
   saveGeminiModel,
+  saveYouTubeApiKey,
 } from "../utils/aiGenerator";
 import { extractPdfText } from "../utils/pdf";
 
@@ -51,6 +53,9 @@ export default function GenerateModal({
   const [apiKeyDraft, setApiKeyDraft] = useState(() => loadGeminiApiKey());
   const [model, setModel] = useState(() => loadGeminiModel());
   const [modelDraft, setModelDraft] = useState(() => loadGeminiModel());
+  const [youtubeApiKeyDraft, setYoutubeApiKeyDraft] = useState(() =>
+    loadYouTubeApiKey()
+  );
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -101,6 +106,7 @@ export default function GenerateModal({
   const handleSaveSettings = () => {
     saveGeminiApiKey(apiKeyDraft);
     saveGeminiModel(modelDraft);
+    saveYouTubeApiKey(youtubeApiKeyDraft);
     setApiKey(apiKeyDraft.trim());
     setModel(modelDraft.trim() || DEFAULT_GEMINI_MODEL);
     setSettingsOpen(false);
@@ -192,6 +198,21 @@ export default function GenerateModal({
                   value={modelDraft}
                   onChange={(e) => setModelDraft(e.target.value)}
                   placeholder={DEFAULT_GEMINI_MODEL}
+                  className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/60 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
+                  YouTube Data API key{" "}
+                  <span className="font-normal text-rpg-text-dimmed">
+                    (optional)
+                  </span>
+                </label>
+                <input
+                  type="password"
+                  value={youtubeApiKeyDraft}
+                  onChange={(e) => setYoutubeApiKeyDraft(e.target.value)}
+                  placeholder="Falls back to your Gemini key"
                   className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/60 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
                 />
               </div>

@@ -3,15 +3,23 @@ import { useState } from "react";
 import {
   ArrowRight,
   CheckCircle,
+  ChevronDown,
   ExternalLink,
   Link,
   Lock,
   Pencil,
+  PlayCircle,
   Save,
   Trash2,
   Zap,
 } from "lucide-react";
 import type { SkillNode } from "../types/tree";
+import {
+  formatTimestamp,
+  parseTimestampToSeconds,
+  parseYouTubeUrl,
+  setYouTubeStart,
+} from "../utils/youtube";
 
 interface NodeDrawerProps {
   node: SkillNode | null;
@@ -28,6 +36,46 @@ interface NodeDrawerProps {
   onMarkComplete: () => void;
   isCompleted: boolean;
   isLocked: boolean;
+}
+
+interface StartTimeInputProps {
+  initialSeconds: number;
+  onCommit: (seconds: number) => void;
+}
+
+function StartTimeInput({ initialSeconds, onCommit }: StartTimeInputProps) {
+  const [value, setValue] = useState(() => formatTimestamp(initialSeconds));
+
+  const commit = () => {
+    const seconds = parseTimestampToSeconds(value);
+    onCommit(seconds);
+    setValue(formatTimestamp(seconds));
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          }
+        }}
+        placeholder="MM:SS or HH:MM:SS"
+        className="flex-1 p-2.5 rounded-lg border border-rpg-border bg-rpg-panel/40 text-rpg-text text-xs font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+      />
+      <button
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={commit}
+        className="px-3 py-2.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
+      >
+        Set
+      </button>
+    </div>
+  );
 }
 
 export default function NodeDrawer({
@@ -47,8 +95,14 @@ export default function NodeDrawer({
   isLocked,
 }: NodeDrawerProps) {
   const [newLink, setNewLink] = useState("");
+  const [watchOpen, setWatchOpen] = useState(false);
 
   if (!isOpen || !node) return null;
+
+  const youtube = parseYouTubeUrl(resourceUrl);
+  const embedUrl = youtube
+    ? `https://www.youtube-nocookie.com/embed/${youtube.videoId}?start=${youtube.startSeconds}&rel=0`
+    : null;
 
   return (
     <div className="fixed inset-0 z-50">
@@ -83,13 +137,51 @@ export default function NodeDrawer({
           </div>
         </div>
 
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-4 sm:p-6 pb-8 overflow-y-auto flex-1 space-y-6">
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-rpg-border bg-rpg-panel/50">
             <span className="text-[10px] font-bold text-rpg-text-dimmed uppercase tracking-wider">
               XP Reward
             </span>
             <span className="text-sm font-bold text-rpg-accent">{node.xp}</span>
           </div>
+
+          {youtube && embedUrl && (
+            <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 overflow-hidden">
+              <button
+                onClick={() => setWatchOpen((open) => !open)}
+                className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-rpg-panel-hover/50 transition"
+              >
+                <span className="flex items-center gap-2 text-xs font-bold text-rpg-text">
+                  <PlayCircle className="h-4 w-4 text-rpg-accent" />
+                  Watch Video
+                </span>
+                <span className="flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
+                  {youtube.startSeconds > 0 &&
+                    `Starts at ${formatTimestamp(youtube.startSeconds)}`}
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${
+                      watchOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </span>
+              </button>
+              {watchOpen && (
+                <div className="px-3.5 pb-3.5">
+                  <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-rpg-border bg-black">
+                    <iframe
+                      key={`${youtube.videoId}-${youtube.startSeconds}`}
+                      src={embedUrl}
+                      title={`YouTube video for ${node.title}`}
+                      className="absolute inset-0 h-full w-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                      referrerPolicy="strict-origin-when-cross-origin"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2">
             <div className="flex items-center gap-2">
@@ -120,7 +212,7 @@ export default function NodeDrawer({
                   className="flex items-center gap-1 text-[10px] font-medium text-rpg-accent hover:text-rpg-accent/80 transition"
                 >
                   <ExternalLink className="h-3 w-3" />
-                  Open
+                  {youtube ? "Open on YouTube" : "Open"}
                 </a>
               )}
             </div>
@@ -141,6 +233,25 @@ export default function NodeDrawer({
                 </button>
               )}
             </div>
+            {youtube && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                    Start Time
+                  </span>
+                  <span className="text-[9px] text-rpg-text-dimmed">
+                    syncs to &amp;t={youtube.startSeconds}
+                  </span>
+                </div>
+                <StartTimeInput
+                  key={`${youtube.videoId}-${youtube.startSeconds}`}
+                  initialSeconds={youtube.startSeconds}
+                  onCommit={(seconds) =>
+                    onSaveResourceUrl(setYouTubeStart(resourceUrl, seconds))
+                  }
+                />
+              </div>
+            )}
             <p className="text-[10px] text-rpg-text-dimmed">
               Saved for this node and kept in your browser.
             </p>
@@ -257,6 +368,7 @@ export default function NodeDrawer({
           </button>
         </div>
       </div>
+
     </div>
   );
 }

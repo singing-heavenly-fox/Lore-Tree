@@ -1,9 +1,11 @@
 // Gemini-powered SkillTree generation and boss-fight quizzes
 import type { SkillNode, SkillTree } from "../types/tree";
 import { normalizeSkillTree } from "./tree";
+import { parseTimestampToSeconds, parseYouTubeUrl } from "./youtube";
 
 const API_KEY_STORAGE_KEY = "gemini-api-key";
 const MODEL_STORAGE_KEY = "gemini-model";
+const YOUTUBE_API_KEY_STORAGE_KEY = "youtube-data-api-key";
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 function getGeminiEndpoint(model: string): string {
@@ -14,10 +16,17 @@ function getGeminiEndpoint(model: string): string {
   )}:generateContent`;
 }
 
+export interface ChapterMarker {
+  seconds: number;
+  topic: string;
+}
+
 export interface YouTubeMetadata {
   url: string;
   title: string;
   authorName: string;
+  description: string;
+  chapters: ChapterMarker[];
 }
 
 const YOUTUBE_URL_PATTERN =
@@ -82,12 +91,158 @@ export async function fetchYouTubeMetadata(
     url: cleanUrl,
     title,
     authorName: data.author_name?.trim() || "Unknown channel",
+    description: "",
+    chapters: [],
   };
+}
+
+interface YouTubeMetaResponse {
+  title?: string;
+  author?: string;
+  description?: string;
+  chapters?: { timeLabel?: string; seconds?: number; topic?: string }[];
+}
+
+function normalizeFetchedChapters(value: unknown): ChapterMarker[] {
+  if (!Array.isArray(value)) return [];
+
+  const chapters: ChapterMarker[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const topic =
+      typeof record.topic === "string" ? record.topic.trim() : "";
+    if (!topic) continue;
+
+    const seconds =
+      typeof record.seconds === "number" && Number.isFinite(record.seconds)
+        ? Math.max(0, Math.floor(record.seconds))
+        : parseTimestampToSeconds(
+            typeof record.timeLabel === "string" ? record.timeLabel : ""
+          );
+
+    chapters.push({ seconds, topic });
+  }
+
+  return chapters.sort((a, b) => a.seconds - b.seconds);
+}
+
+export function loadYouTubeApiKey(): string {
+  try {
+    return localStorage.getItem(YOUTUBE_API_KEY_STORAGE_KEY)?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveYouTubeApiKey(apiKey: string): void {
+  const trimmed = apiKey.trim();
+  if (trimmed) {
+    localStorage.setItem(YOUTUBE_API_KEY_STORAGE_KEY, trimmed);
+  } else {
+    localStorage.removeItem(YOUTUBE_API_KEY_STORAGE_KEY);
+  }
+}
+
+export async function fetchYouTubeContext(
+  videoId: string
+): Promise<YouTubeMetadata | null> {
+  const cleanUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+  // Preferred: the Vite dev middleware that reads the public watch page.
+  try {
+    const response = await fetch(
+      `/api/yt-meta?v=${encodeURIComponent(videoId)}`
+    );
+    if (response.ok) {
+      const data = (await response.json()) as YouTubeMetaResponse;
+      const title = data.title?.trim() ?? "";
+      const authorName = data.author?.trim() ?? "";
+      const description = data.description ?? "";
+      const chapters = normalizeFetchedChapters(data.chapters);
+
+      if (title || description || chapters.length > 0) {
+        return {
+          url: cleanUrl,
+          title: title || "YouTube video",
+          authorName: authorName || "Unknown channel",
+          description,
+          chapters,
+        };
+      }
+    }
+  } catch {
+    // Static deployments do not have the middleware; try the API fallback.
+  }
+
+  // Fallback: YouTube Data API v3 (a saved data key, or the Gemini key).
+  const apiKey = loadYouTubeApiKey() || loadGeminiApiKey();
+  if (apiKey) {
+    try {
+      const response = await fetch(
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${encodeURIComponent(
+          videoId
+        )}&key=${encodeURIComponent(apiKey)}`
+      );
+      if (response.ok) {
+        const data = (await response.json()) as {
+          items?: {
+            snippet?: {
+              title?: string;
+              channelTitle?: string;
+              description?: string;
+            };
+          }[];
+        };
+        const snippet = data.items?.[0]?.snippet;
+        if (snippet) {
+          const description = snippet.description ?? "";
+          return {
+            url: cleanUrl,
+            title: snippet.title?.trim() || "YouTube video",
+            authorName: snippet.channelTitle?.trim() || "Unknown channel",
+            description,
+            chapters: parseChapterMarkers(description),
+          };
+        }
+      }
+    } catch {
+      // Fall through to the noembed title lookup.
+    }
+  }
+
+  // Last resort: fetch at least the real title/channel from noembed.
+  try {
+    return await fetchYouTubeMetadata(cleanUrl);
+  } catch {
+    return null;
+  }
 }
 
 type GeminiPart =
   | { text: string }
   | { fileData: { fileUri: string } };
+
+function parseChapterMarkers(text: string): ChapterMarker[] {
+  const chapters: ChapterMarker[] = [];
+
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(
+      /^\s*(?:[-*•]\s*)?\[?(\d{1,2}(?::\d{2}){1,2})\]?\s*[-–—:.)]?\s*(.+?)\s*$/
+    );
+    if (!match) continue;
+
+    const topic = match[2].replace(/^[-–—:.)\s]+/, "").trim();
+    if (!topic) continue;
+
+    chapters.push({
+      seconds: parseTimestampToSeconds(match[1]),
+      topic,
+    });
+  }
+
+  return chapters.sort((a, b) => a.seconds - b.seconds);
+}
 
 export const SKILL_TREE_SYSTEM_PROMPT = `You are a curriculum designer who converts syllabus text or YouTube playlist lists into a SkillTree JSON object.
 
@@ -206,16 +361,32 @@ export async function generateSkillTreeFromText(
   let youtube: YouTubeMetadata | null = null;
 
   if (youtubeLink) {
-    try {
-      youtube = await fetchYouTubeMetadata(youtubeLink.clean);
-    } catch {
-      if (isOnlyYouTubeUrl(trimmedText)) {
-        throw new Error(
-          "Could not fetch metadata for that YouTube video. Paste the video's chapter timestamps from the description so LoreTree can follow the real subject instead of guessing."
-        );
+    const parsedLink = parseYouTubeUrl(youtubeLink.clean);
+    if (parsedLink) {
+      youtube = await fetchYouTubeContext(parsedLink.videoId);
+    }
+
+    if (!youtube && isOnlyYouTubeUrl(trimmedText)) {
+      throw new Error(
+        "Could not fetch metadata for that YouTube video. Paste the video's chapter timestamps from the description so LoreTree can follow the real subject instead of guessing."
+      );
+    }
+  }
+
+  const chapterMap = new Map<number, string>();
+  if (youtube) {
+    for (const chapter of [
+      ...youtube.chapters,
+      ...parseChapterMarkers(trimmedText),
+    ]) {
+      if (!chapterMap.has(chapter.seconds)) {
+        chapterMap.set(chapter.seconds, chapter.topic);
       }
     }
   }
+  const chapters = [...chapterMap.entries()]
+    .map(([seconds, topic]) => ({ seconds, topic }))
+    .sort((a, b) => a.seconds - b.seconds);
 
   const youtubeRules = youtube
     ? `
@@ -224,17 +395,30 @@ YouTube-specific rules:
 - The source is the YouTube video "${youtube.title}" by ${youtube.authorName}.
 - Treat that title and channel as the authoritative subject. Do not invent a different topic.
 - Set every node's "resourceUrl" to "${youtube.url}".
-- If chapter timestamps are available in the pasted text, use timestamp links like "${youtube.url}&t=123s" for the matching node; otherwise use the plain video URL.`
+- A chapter list is provided below as [timestamp in seconds -> topic]. Every node whose topic matches a chapter MUST append that exact timestamp: "${youtube.url}&t=<seconds>".
+- Never invent a timestamp. If a node has no matching chapter, use the plain video URL.${
+        chapters.length === 0
+          ? "\n- No chapter timestamps were provided, so do not add &t= to any node."
+          : ""
+      }`
     : "";
 
   const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${youtubeRules}`;
+  const chapterText =
+    chapters.length > 0
+      ? `\n\nYouTube chapters (timestamp in seconds -> topic):\n${chapters
+          .map((chapter) => `${chapter.seconds} -> ${chapter.topic}`)
+          .join("\n")}`
+      : youtube
+        ? "\n\nNo chapter timestamps were provided."
+        : "";
   const metadataText = youtube
     ? `
 
 YouTube video metadata (authoritative):
 Title: ${youtube.title}
 Channel: ${youtube.authorName}
-URL: ${youtube.url}`
+URL: ${youtube.url}${chapterText}`
     : "";
   const textPart = `${trimmedText}${metadataText}`;
 
