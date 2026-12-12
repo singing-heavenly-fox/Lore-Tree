@@ -1,0 +1,132 @@
+// Validate/normalize imported SkillTree JSON and derive progress from it
+import type {
+  NodeStatus,
+  SkillEdge,
+  SkillNode,
+  SkillTree,
+  UserProgress,
+} from "../types/tree";
+
+const NODE_STATUSES: NodeStatus[] = ["Locked", "Available", "Completed"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
+/**
+ * Accepts arbitrary parsed JSON and returns a usable SkillTree, or null when
+ * it is not a SkillTree (must have an id, a title, and at least one node).
+ */
+export function normalizeSkillTree(input: unknown): SkillTree | null {
+  if (!isRecord(input)) return null;
+
+  const id = asString(input.id).trim();
+  const title = asString(input.title).trim();
+  if (!id || !title) return null;
+  if (!Array.isArray(input.nodes) || input.nodes.length === 0) return null;
+
+  const seen = new Set<string>();
+  const nodes: SkillNode[] = [];
+
+  for (const rawNode of input.nodes) {
+    if (!isRecord(rawNode)) continue;
+
+    const nodeId = asString(rawNode.id).trim();
+    if (!nodeId || seen.has(nodeId)) continue;
+    seen.add(nodeId);
+
+    const status = NODE_STATUSES.includes(rawNode.status as NodeStatus)
+      ? (rawNode.status as NodeStatus)
+      : "Locked";
+
+    nodes.push({
+      id: nodeId,
+      title: asString(rawNode.title, nodeId),
+      description: asString(rawNode.description),
+      xp:
+        typeof rawNode.xp === "number" && Number.isFinite(rawNode.xp)
+          ? rawNode.xp
+          : 0,
+      prerequisites: asStringArray(rawNode.prerequisites),
+      status,
+      notes: asString(rawNode.notes),
+      links: asStringArray(rawNode.links),
+    });
+  }
+
+  if (nodes.length === 0) return null;
+
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const normalizedNodes = nodes.map((node) => ({
+    ...node,
+    // Drop prerequisites that point at nodes which are not in this tree.
+    prerequisites: node.prerequisites.filter(
+      (prereq) => prereq !== node.id && nodeIds.has(prereq)
+    ),
+  }));
+
+  const edges: SkillEdge[] = [];
+  const edgeKeys = new Set<string>();
+
+  const addEdge = (source: string, target: string) => {
+    if (
+      source === target ||
+      !nodeIds.has(source) ||
+      !nodeIds.has(target)
+    ) {
+      return;
+    }
+
+    const key = `${source}->${target}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({ source, target });
+  };
+
+  if (Array.isArray(input.edges)) {
+    for (const rawEdge of input.edges) {
+      if (!isRecord(rawEdge)) continue;
+      addEdge(asString(rawEdge.source), asString(rawEdge.target));
+    }
+  }
+
+  // Some exported trees only carry prerequisites and no edges. Derive the
+  // missing connections so Dagre can still lay the tree out properly instead
+  // of collapsing every node onto a single rank.
+  for (const node of normalizedNodes) {
+    for (const prereq of node.prerequisites) {
+      addEdge(prereq, node.id);
+    }
+  }
+
+  return { id, title, nodes: normalizedNodes, edges };
+}
+
+/** Rebuild user progress from the state embedded in an imported tree. */
+export function progressFromTree(tree: SkillTree): UserProgress {
+  const completed: string[] = [];
+  const notes: Record<string, string> = {};
+  const links: Record<string, string[]> = {};
+  let xp = 0;
+
+  for (const node of tree.nodes) {
+    if (node.status === "Completed") {
+      completed.push(node.id);
+      xp += node.xp;
+    }
+    if (node.notes) notes[node.id] = node.notes;
+    if (node.links.length > 0) links[node.id] = node.links;
+  }
+
+  return { completed, xp, notes, links };
+}

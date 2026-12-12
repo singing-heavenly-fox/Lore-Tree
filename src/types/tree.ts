@@ -19,6 +19,8 @@ export interface SkillEdge {
 }
 
 export interface SkillTree {
+  id: string;
+  title: string;
   nodes: SkillNode[];
   edges: SkillEdge[];
 }

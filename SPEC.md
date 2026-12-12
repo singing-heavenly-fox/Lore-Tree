@@ -26,3 +26,33 @@ A visual RPG-styled skill tree built with React Flow. Users unlock nodes as they
 3. React Flow renders the tree; clicking a node opens NodeDrawer
 4. Marking a node complete updates progress, XP, and unlocks dependents
 5. TopBar reflects aggregate progress
+
+# SkillTree Forge — Product Spec (v0.1)
+
+## Goal
+An interactive RPG-style Skill Tree web app where learners visually track progress through a course or playlist. Dark-mode, local-first, zero login required.
+
+## Core Rules (v0.1)
+1. **Unlock Logic:**
+   - A node with empty `prerequisites` starts as `available`.
+   - A node becomes `available` only when ALL of its `prerequisites` are `completed`.
+   - Otherwise, it is `locked`.
+2. **Visual States (Dark RPG Theme):**
+   - `locked`: Dimmed slate card, lock icon, dashed muted edges.
+   - `available`: Glowing cyan/amber border, clickable, subtle hover lift.
+   - `completed`: Emerald/gold border, checkmark icon, glowing solid edges.
+3. **Interactions:**
+   - Clicking ANY node opens `NodeDrawer` on the right.
+   - Inside `NodeDrawer`, users see the title, summary, optional resource link, an editable Markdown/plain-text notes box, and a "Mark Complete / Undo" button (disabled if node is locked).
+   - Completing a node updates the TopBar XP counter and progress percentage immediately.
+4. **Persistence:**
+   - Save the entire `SkillTree` state to `localStorage` automatically on every change.
+   - Include a "Reset Progress" button in `TopBar`.
+
+## Constraints
+- Keep components modular per the folder structure.
+- Use `@xyflow/react` with `@dagrejs/dagre` for top-to-bottom auto-layout.
+- Do NOT add a backend or login screen in v0.1.
+
+
+Before each execution ASK and EXPLORE with me for various options suitable for proceeding forward before starting to build.
