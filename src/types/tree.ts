@@ -1,0 +1,31 @@
+// Locked data structure for nodes, edges, and progress
+
+export type NodeStatus = "Locked" | "Available" | "Completed";
+
+export interface SkillNode {
+  id: string;
+  title: string;
+  description: string;
+  xp: number;
+  prerequisites: string[]; // node ids that must be completed first
+  status: NodeStatus;
+  notes: string;
+  links: string[]; // URLs
+}
+
+export interface SkillEdge {
+  source: string;
+  target: string;
+}
+
+export interface SkillTree {
+  nodes: SkillNode[];
+  edges: SkillEdge[];
+}
+
+export interface UserProgress {
+  completed: string[]; // node ids
+  xp: number;
+  notes: Record<string, string>; // node id -> notes
+  links: Record<string, string[]>; // node id -> links
+}
