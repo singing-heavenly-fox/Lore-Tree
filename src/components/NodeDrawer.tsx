@@ -9,6 +9,7 @@ import {
   Pencil,
   Save,
   Trash2,
+  Zap,
 } from "lucide-react";
 import type { SkillNode } from "../types/tree";
 
@@ -23,6 +24,7 @@ interface NodeDrawerProps {
   onSaveResourceUrl: (url: string) => void;
   onEditSkill: () => void;
   onDeleteSkill: () => void;
+  onChallenge: () => void;
   onMarkComplete: () => void;
   isCompleted: boolean;
   isLocked: boolean;
@@ -39,6 +41,7 @@ export default function NodeDrawer({
   onSaveResourceUrl,
   onEditSkill,
   onDeleteSkill,
+  onChallenge,
   onMarkComplete,
   isCompleted,
   isLocked,
@@ -205,6 +208,20 @@ export default function NodeDrawer({
         </div>
 
         <div className="p-5 border-t border-rpg-border bg-rpg-panel/80 backdrop-blur space-y-2">
+          {!node.mastered &&
+            (node.status === "Available" ||
+              node.status === "Completed") && (
+              <button
+                onClick={onChallenge}
+                className="w-full py-3 rounded-xl border border-rpg-warning/40 bg-rpg-warning/10 text-xs font-bold text-rpg-warning flex items-center justify-center gap-2 hover:bg-rpg-warning/20 hover:border-rpg-warning/60 transition"
+              >
+                <Zap className="h-4 w-4" />
+                Challenge Node
+                <span className="text-[9px] font-medium opacity-80">
+                  +50% Bonus XP
+                </span>
+              </button>
+            )}
           <button
             onClick={onMarkComplete}
             disabled={isCompleted || isLocked}

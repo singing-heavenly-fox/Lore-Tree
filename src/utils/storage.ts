@@ -15,6 +15,10 @@ export interface Profile {
   unlockedThemes: string[];
   activeTheme: string;
   rewardedNodeIds: string[];
+  masteredNodeKeys: string[];
+  dailyActivity: Record<string, number>;
+  streakShields: number;
+  shieldedDates: string[];
 }
 
 function createDefaultProfile(): Profile {
@@ -24,6 +28,10 @@ function createDefaultProfile(): Profile {
     unlockedThemes: [DEFAULT_THEME_ID],
     activeTheme: DEFAULT_THEME_ID,
     rewardedNodeIds: [],
+    masteredNodeKeys: [],
+    dailyActivity: {},
+    streakShields: 0,
+    shieldedDates: [],
   };
 }
 
@@ -175,64 +183,228 @@ export function saveResourceUrls(urls: Record<string, string>): void {
   localStorage.setItem(RESOURCE_URLS_STORAGE_KEY, JSON.stringify(urls));
 }
 
-export function loadProfile(): Profile {
+function normalizeDailyActivity(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+
+  const activity: Record<string, number> = {};
+  for (const [date, xp] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      typeof xp === "number" &&
+      Number.isFinite(xp) &&
+      xp >= 0
+    ) {
+      activity[date] = xp;
+    }
+  }
+  return activity;
+}
+
+function normalizeProfile(value: unknown): Profile {
   const fallback = createDefaultProfile();
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return fallback;
+  }
 
-  try {
-    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
-    if (!raw) return fallback;
+  const parsed = value as Partial<Profile>;
 
-    const parsed = JSON.parse(raw) as Partial<Profile>;
+  const unlockedThemes = Array.isArray(parsed.unlockedThemes)
+    ? [
+        ...new Set(
+          parsed.unlockedThemes.filter(
+            (theme): theme is string => typeof theme === "string"
+          )
+        ),
+      ]
+    : [];
+  if (!unlockedThemes.includes(DEFAULT_THEME_ID)) {
+    unlockedThemes.unshift(DEFAULT_THEME_ID);
+  }
 
-    const unlockedThemes = Array.isArray(parsed.unlockedThemes)
+  const activeTheme =
+    typeof parsed.activeTheme === "string" &&
+    unlockedThemes.includes(parsed.activeTheme)
+      ? parsed.activeTheme
+      : DEFAULT_THEME_ID;
+
+  return {
+    lifetimeXp:
+      typeof parsed.lifetimeXp === "number" &&
+      Number.isFinite(parsed.lifetimeXp) &&
+      parsed.lifetimeXp >= 0
+        ? parsed.lifetimeXp
+        : 0,
+    spendableXp:
+      typeof parsed.spendableXp === "number" &&
+      Number.isFinite(parsed.spendableXp) &&
+      parsed.spendableXp >= 0
+        ? parsed.spendableXp
+        : 0,
+    unlockedThemes,
+    activeTheme,
+    rewardedNodeIds: Array.isArray(parsed.rewardedNodeIds)
       ? [
           ...new Set(
-            parsed.unlockedThemes.filter(
-              (theme): theme is string => typeof theme === "string"
+            parsed.rewardedNodeIds.filter(
+              (nodeId): nodeId is string => typeof nodeId === "string"
             )
           ),
         ]
-      : [];
-    if (!unlockedThemes.includes(DEFAULT_THEME_ID)) {
-      unlockedThemes.unshift(DEFAULT_THEME_ID);
-    }
+      : [],
+    masteredNodeKeys: Array.isArray(parsed.masteredNodeKeys)
+      ? [
+          ...new Set(
+            parsed.masteredNodeKeys.filter(
+              (nodeKey): nodeKey is string => typeof nodeKey === "string"
+            )
+          ),
+        ]
+      : [],
+    dailyActivity: normalizeDailyActivity(parsed.dailyActivity),
+    streakShields:
+      typeof parsed.streakShields === "number" &&
+      Number.isFinite(parsed.streakShields) &&
+      parsed.streakShields >= 0
+        ? Math.floor(parsed.streakShields)
+        : 0,
+    shieldedDates: Array.isArray(parsed.shieldedDates)
+      ? [
+          ...new Set(
+            parsed.shieldedDates.filter(
+              (date): date is string => typeof date === "string"
+            )
+          ),
+        ]
+      : [],
+  };
+}
 
-    const activeTheme =
-      typeof parsed.activeTheme === "string" &&
-      unlockedThemes.includes(parsed.activeTheme)
-        ? parsed.activeTheme
-        : DEFAULT_THEME_ID;
-
-    return {
-      lifetimeXp:
-        typeof parsed.lifetimeXp === "number" &&
-        Number.isFinite(parsed.lifetimeXp) &&
-        parsed.lifetimeXp >= 0
-          ? parsed.lifetimeXp
-          : 0,
-      spendableXp:
-        typeof parsed.spendableXp === "number" &&
-        Number.isFinite(parsed.spendableXp) &&
-        parsed.spendableXp >= 0
-          ? parsed.spendableXp
-          : 0,
-      unlockedThemes,
-      activeTheme,
-      rewardedNodeIds: Array.isArray(parsed.rewardedNodeIds)
-        ? [
-            ...new Set(
-              parsed.rewardedNodeIds.filter(
-                (nodeId): nodeId is string => typeof nodeId === "string"
-              )
-            ),
-          ]
-        : [],
-    };
+export function loadProfile(): Profile {
+  try {
+    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (!raw) return createDefaultProfile();
+    return normalizeProfile(JSON.parse(raw));
   } catch {
-    return fallback;
+    return createDefaultProfile();
   }
 }
 
 export function saveProfile(profile: Profile): void {
   localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+}
+
+export function hardResetAll(): void {
+  localStorage.removeItem(LIBRARY_STORAGE_KEY);
+  localStorage.removeItem(LEGACY_TREE_STORAGE_KEY);
+  localStorage.removeItem(PROGRESS_STORAGE_KEY);
+  localStorage.removeItem(RESOURCE_URLS_STORAGE_KEY);
+  localStorage.removeItem(PROFILE_STORAGE_KEY);
+}
+
+export interface LoreTreeBackup {
+  format: "loretree-backup";
+  version: 1;
+  exportedAt: string;
+  library: TreeLibrary;
+  progressByTree: ProgressMap;
+  resourceUrls: Record<string, string>;
+  profile: Profile;
+}
+
+export function createBackup(
+  library: TreeLibrary,
+  progressByTree: ProgressMap,
+  resourceUrls: Record<string, string>,
+  profile: Profile
+): LoreTreeBackup {
+  return {
+    format: "loretree-backup",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    library,
+    progressByTree,
+    resourceUrls,
+    // The Gemini API key lives under its own storage key and is never included.
+    profile,
+  };
+}
+
+export function parseBackup(raw: string): LoreTreeBackup | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+
+    const value = parsed as Record<string, unknown>;
+    const libraryValue = value.library;
+    if (
+      !libraryValue ||
+      typeof libraryValue !== "object" ||
+      Array.isArray(libraryValue)
+    ) {
+      return null;
+    }
+
+    const libraryRecord = libraryValue as Record<string, unknown>;
+    if (!Array.isArray(libraryRecord.trees)) return null;
+
+    const trees: SkillTree[] = [];
+    const seen = new Set<string>();
+    for (const rawTree of libraryRecord.trees) {
+      const tree = normalizeSkillTree(rawTree);
+      if (!tree || seen.has(tree.id)) continue;
+      seen.add(tree.id);
+      trees.push(tree);
+    }
+    if (trees.length === 0) return null;
+
+    const activeTreeId =
+      typeof libraryRecord.activeTreeId === "string" &&
+      trees.some((tree) => tree.id === libraryRecord.activeTreeId)
+        ? libraryRecord.activeTreeId
+        : trees[0].id;
+
+    const progressByTree: ProgressMap = {};
+    if (
+      value.progressByTree &&
+      typeof value.progressByTree === "object" &&
+      !Array.isArray(value.progressByTree)
+    ) {
+      for (const [treeId, progressValue] of Object.entries(
+        value.progressByTree as Record<string, unknown>
+      )) {
+        const progress = normalizeProgress(progressValue);
+        if (progress) progressByTree[treeId] = progress;
+      }
+    }
+
+    const resourceUrls: Record<string, string> = {};
+    if (
+      value.resourceUrls &&
+      typeof value.resourceUrls === "object" &&
+      !Array.isArray(value.resourceUrls)
+    ) {
+      for (const [key, url] of Object.entries(
+        value.resourceUrls as Record<string, unknown>
+      )) {
+        if (typeof url === "string" && url.trim()) resourceUrls[key] = url;
+      }
+    }
+
+    return {
+      format: "loretree-backup",
+      version: 1,
+      exportedAt:
+        typeof value.exportedAt === "string"
+          ? value.exportedAt
+          : new Date().toISOString(),
+      library: { trees, activeTreeId },
+      progressByTree,
+      resourceUrls,
+      profile: normalizeProfile(value.profile),
+    };
+  } catch {
+    return null;
+  }
 }

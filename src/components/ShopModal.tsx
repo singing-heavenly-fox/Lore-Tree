@@ -1,20 +1,30 @@
-// Profile summary and theme shop
+// Profile summary, study streak, theme shop, and danger zone
+import { useState, type ReactNode } from "react";
 import {
+  AlertTriangle,
   Check,
   Coins,
   Crown,
+  Flame,
+  Flower2,
   Gem,
   Lock,
-  Palette,
+  Shield,
+  Snowflake,
   Sparkles,
+  Store,
+  Waves,
   X,
+  Zap,
 } from "lucide-react";
+import ActivityHeatmap from "./ActivityHeatmap";
 import type { Profile } from "../utils/storage";
 import {
   getLevel,
   getRank,
   getXpIntoLevel,
   getXpToNextLevel,
+  STREAK_SHIELD_COST,
   XP_PER_LEVEL,
 } from "../utils/profile";
 import { THEMES } from "../utils/themes";
@@ -25,7 +35,20 @@ interface ShopModalProps {
   profile: Profile;
   onUnlockTheme: (themeId: string) => void;
   onEquipTheme: (themeId: string) => void;
+  onBuyShield: () => void;
+  onHardReset: () => void;
 }
+
+const THEME_ICONS: Record<string, ReactNode> = {
+  default: <Sparkles className="h-4 w-4" />,
+  "obsidian-gold": <Crown className="h-4 w-4" />,
+  "crimson-forge": <Flame className="h-4 w-4" />,
+  "violet-arcane": <Gem className="h-4 w-4" />,
+  "oceanic-teal": <Waves className="h-4 w-4" />,
+  "ember-rose": <Flower2 className="h-4 w-4" />,
+  "lime-circuit": <Zap className="h-4 w-4" />,
+  "frost-monochrome": <Snowflake className="h-4 w-4" />,
+};
 
 export default function ShopModal({
   isOpen,
@@ -33,7 +56,11 @@ export default function ShopModal({
   profile,
   onUnlockTheme,
   onEquipTheme,
+  onBuyShield,
+  onHardReset,
 }: ShopModalProps) {
+  const [resetPhrase, setResetPhrase] = useState("");
+
   if (!isOpen) return null;
 
   const level = getLevel(profile.lifetimeXp);
@@ -51,7 +78,7 @@ export default function ShopModal({
       <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[640px] max-w-[calc(100vw-2rem)] max-h-[88vh] rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl flex flex-col">
         <div className="p-4 border-b border-rpg-border flex items-center justify-between">
           <h2 className="text-sm font-bold text-rpg-text tracking-tight flex items-center gap-1.5">
-            <Palette className="h-4 w-4 text-rpg-accent" />
+            <Store className="h-4 w-4 text-rpg-accent" />
             Profile & Theme Shop
           </h2>
           <button
@@ -123,6 +150,36 @@ export default function ShopModal({
             </div>
           </div>
 
+          <ActivityHeatmap profile={profile} />
+
+          <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/30 bg-rpg-accent/10 text-rpg-accent">
+                <Shield className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-rpg-text">
+                  Streak Shield
+                </h4>
+                <p className="text-[10px] text-rpg-text-dimmed leading-relaxed">
+                  Protects your streak across a missed day. You have{" "}
+                  <span className="font-bold text-rpg-text">
+                    {profile.streakShields}
+                  </span>
+                  .
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={onBuyShield}
+              disabled={profile.spendableXp < STREAK_SHIELD_COST}
+              className="shrink-0 flex items-center gap-1 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+            >
+              <Coins className="h-3.5 w-3.5" />
+              {STREAK_SHIELD_COST} XP
+            </button>
+          </div>
+
           <div className="space-y-3">
             <div className="flex items-end justify-between gap-2">
               <div>
@@ -148,10 +205,10 @@ export default function ShopModal({
                 return (
                   <div
                     key={theme.id}
-                    className={`rounded-2xl border p-4 transition ${
+                    className={`group relative overflow-hidden rounded-2xl border p-4 transition-all duration-200 hover:-translate-y-0.5 ${
                       isActive
                         ? "bg-rpg-accent/5"
-                        : "border-rpg-border bg-rpg-panel/40 hover:border-rpg-border-hover"
+                        : "border-rpg-border bg-rpg-panel/40 hover:border-rpg-border-hover hover:bg-rpg-panel-hover/40"
                     }`}
                     style={
                       isActive
@@ -162,29 +219,60 @@ export default function ShopModal({
                         : undefined
                     }
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h4 className="text-sm font-bold text-rpg-text">
-                          {theme.name}
-                        </h4>
-                        <p className="text-[10px] leading-relaxed text-rpg-text-dimmed mt-1">
+                    <div
+                      className="absolute inset-x-0 top-0 h-1"
+                      style={{
+                        background: `linear-gradient(90deg, ${theme.swatches[0]}, ${theme.swatches[1]})`,
+                      }}
+                    />
+
+                    <div className="flex items-start gap-3">
+                      <div
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-transform group-hover:scale-105"
+                        style={{
+                          borderColor: `${theme.swatches[0]}66`,
+                          background: `linear-gradient(135deg, ${theme.swatches[0]}22, ${theme.swatches[1]}22)`,
+                          color: theme.swatches[0],
+                        }}
+                      >
+                        {THEME_ICONS[theme.id] ?? (
+                          <Sparkles className="h-4 w-4" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold text-rpg-text truncate">
+                            {theme.name}
+                          </h4>
+                          <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                            {theme.cost === 0 ? "Free" : `${theme.cost} XP`}
+                          </span>
+                        </div>
+                        <p className="text-[10px] leading-relaxed text-rpg-text-dimmed mt-1 line-clamp-2">
                           {theme.description}
                         </p>
-                      </div>
-                      <div className="flex -space-x-1.5 shrink-0">
-                        {theme.swatches.map((color) => (
-                          <span
-                            key={color}
-                            className="h-5 w-5 rounded-full border-2 border-rpg-panel"
-                            style={{ backgroundColor: color }}
-                          />
-                        ))}
+                        <div className="mt-2 flex items-center gap-1">
+                          {theme.swatches.map((color) => (
+                            <span
+                              key={color}
+                              className="h-1.5 flex-1 rounded-full"
+                              style={{ backgroundColor: color }}
+                            />
+                          ))}
+                        </div>
                       </div>
                     </div>
 
                     <div className="mt-3 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                        {theme.cost === 0 ? "Free" : `${theme.cost} XP`}
+                      <span className="text-[9px] uppercase tracking-wider text-rpg-text-dimmed">
+                        {isActive
+                          ? "Currently equipped"
+                          : isUnlocked
+                            ? "Owned"
+                            : canAfford
+                              ? "Ready to unlock"
+                              : "Need more XP"}
                       </span>
 
                       {isActive ? (
@@ -213,6 +301,39 @@ export default function ShopModal({
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-red/30 bg-red/5 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-red-400">
+              <AlertTriangle className="h-4 w-4" />
+              Danger Zone
+            </div>
+            <p className="text-[10px] leading-relaxed text-rpg-text-dimmed">
+              This erases every tree, note, XP total, theme unlock, streak, and
+              shield. Your Gemini API key stays saved. Type{" "}
+              <span className="font-mono font-bold text-red-300">
+                RESET EVERYTHING
+              </span>{" "}
+              to confirm.
+            </p>
+            <div className="flex gap-2">
+              <input
+                value={resetPhrase}
+                onChange={(event) => setResetPhrase(event.target.value)}
+                placeholder="RESET EVERYTHING"
+                className="flex-1 p-2.5 rounded-lg border border-red/30 bg-rpg-panel/50 text-rpg-text text-xs font-mono focus:outline-none focus:border-red/60 focus:ring-1 focus:ring-red/40 transition"
+              />
+              <button
+                onClick={() => {
+                  onHardReset();
+                  setResetPhrase("");
+                }}
+                disabled={resetPhrase !== "RESET EVERYTHING"}
+                className="px-3 py-2 rounded-lg border border-red/40 bg-red/10 text-[10px] font-bold text-red-400 hover:bg-red/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+              >
+                Hard Reset
+              </button>
             </div>
           </div>
         </div>

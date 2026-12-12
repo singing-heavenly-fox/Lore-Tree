@@ -1,14 +1,21 @@
-// Progress bar, XP counter, tree switcher, and action buttons
-import { useState } from "react";
+// Progress bar, XP counter, tree switcher, and data actions
+import { useRef, useState } from "react";
 import {
+  BookOpen,
   Check,
   ChevronDown,
+  Code2,
   Copy,
-  Download,
-  Plus,
-  RefreshCw,
-  Sparkles,
+  Crown,
+  FileDown,
+  FileText,
+  RotateCcw,
+  ScrollText,
+  Share2,
   Trash2,
+  TreePine,
+  Upload,
+  Wand2,
 } from "lucide-react";
 import type { SkillTree, UserProgress } from "../types/tree";
 import { normalizeSkillTree } from "../utils/tree";
@@ -27,7 +34,11 @@ interface TopBarProps {
   onNewTree: () => void;
   onImportTree: (tree: SkillTree) => void;
   onImportProgress: (progress: UserProgress) => void;
+  onRestoreBackup: (raw: string) => string;
   onExport: () => void | Promise<void>;
+  onCopyBackup: () => void | Promise<void>;
+  onDownloadBackup: () => void;
+  onExportNotes: () => void;
   onReset: () => void;
 }
 
@@ -45,7 +56,11 @@ export default function TopBar({
   onNewTree,
   onImportTree,
   onImportProgress,
+  onRestoreBackup,
   onExport,
+  onCopyBackup,
+  onDownloadBackup,
+  onExportNotes,
   onReset,
 }: TopBarProps) {
   const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
@@ -54,58 +69,95 @@ export default function TopBar({
   const [importOpen, setImportOpen] = useState(false);
   const [importJson, setImportJson] = useState("");
   const [importError, setImportError] = useState("");
+  const [exportOpen, setExportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
+
+  const flashCopied = () => {
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleImportFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJson(text);
+      setImportError("");
+    } catch {
+      setImportError("Could not read that file.");
+    }
+  };
 
   const handleImportSubmit = () => {
     setImportError("");
-    try {
-      const parsed: unknown = JSON.parse(importJson);
-      const importedTree = normalizeSkillTree(parsed);
 
-      if (importedTree) {
-        onImportTree(importedTree);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(importJson);
+    } catch {
+      setImportError("Invalid JSON — check the data and try again.");
+      return;
+    }
+
+    const importedTree = normalizeSkillTree(parsed);
+    if (importedTree) {
+      onImportTree(importedTree);
+      setImportJson("");
+      setImportOpen(false);
+      return;
+    }
+
+    // Keep supporting the old progress-only export format.
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const maybeProgress = parsed as Partial<UserProgress>;
+      const looksLikeProgress =
+        Array.isArray(maybeProgress.completed) ||
+        typeof maybeProgress.xp === "number" ||
+        maybeProgress.notes !== undefined ||
+        maybeProgress.links !== undefined;
+
+      if (looksLikeProgress) {
+        onImportProgress({
+          completed: Array.isArray(maybeProgress.completed)
+            ? maybeProgress.completed
+            : [],
+          xp: typeof maybeProgress.xp === "number" ? maybeProgress.xp : 0,
+          notes: maybeProgress.notes ?? {},
+          links: maybeProgress.links ?? {},
+        });
         setImportJson("");
         setImportOpen(false);
         return;
       }
+    }
 
-      // Keep supporting the old progress-only export format.
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const maybeProgress = parsed as Partial<UserProgress>;
-        const looksLikeProgress =
-          Array.isArray(maybeProgress.completed) ||
-          typeof maybeProgress.xp === "number" ||
-          maybeProgress.notes !== undefined ||
-          maybeProgress.links !== undefined;
-
-        if (looksLikeProgress) {
-          onImportProgress({
-            completed: Array.isArray(maybeProgress.completed)
-              ? maybeProgress.completed
-              : [],
-            xp: typeof maybeProgress.xp === "number" ? maybeProgress.xp : 0,
-            notes: maybeProgress.notes ?? {},
-            links: maybeProgress.links ?? {},
-          });
-          setImportJson("");
-          setImportOpen(false);
-          return;
-        }
-      }
-
+    try {
+      onRestoreBackup(importJson);
+      setImportJson("");
+      setImportOpen(false);
+    } catch (err) {
       setImportError(
-        "Invalid JSON — paste a SkillTree with an id, title, and at least one node."
+        err instanceof Error
+          ? err.message
+          : "Could not restore that backup."
       );
-    } catch {
-      setImportError("Invalid JSON — check the data and try again.");
     }
   };
 
-  const handleExport = async () => {
+  const handleCopyTree = async () => {
     try {
       await onExport();
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      flashCopied();
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  const handleCopyBackup = async () => {
+    try {
+      await onCopyBackup();
+      flashCopied();
     } catch {
       setCopied(false);
     }
@@ -115,8 +167,8 @@ export default function TopBar({
     <div className="border-b border-rpg-border bg-rpg-panel/80 backdrop-blur-md sticky top-0 z-40">
       <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 min-h-16 py-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
-            <Download className="h-5 w-5" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent shadow-[0_0_18px_var(--color-rpg-accent-glow)]">
+            <TreePine className="h-5 w-5" />
           </div>
           <h1 className="text-base font-bold text-rpg-text tracking-tight shrink-0">
             LoreTree
@@ -171,13 +223,7 @@ export default function TopBar({
                                 <Check className="h-3.5 w-3.5 text-rpg-accent" />
                               )}
                             </span>
-                            <span
-                              className={`flex-1 truncate text-xs ${
-                                isActive
-                                  ? "font-semibold text-rpg-text"
-                                  : "text-rpg-text"
-                              }`}
-                            >
+                            <span className="flex-1 truncate text-xs font-medium text-rpg-text">
                               {tree.title}
                             </span>
                             <span className="text-[9px] text-rpg-text-dimmed shrink-0">
@@ -202,7 +248,7 @@ export default function TopBar({
                     }}
                     className="w-full flex items-center gap-2 px-3 py-2.5 border-t border-rpg-border text-[11px] font-medium text-rpg-text-dimmed hover:text-rpg-accent hover:bg-rpg-panel-hover transition"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <BookOpen className="h-3.5 w-3.5" />
                     Load sample tree
                   </button>
                 </div>
@@ -215,7 +261,7 @@ export default function TopBar({
             className="flex shrink-0 items-center gap-1 px-2.5 py-1.5 rounded-full border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-bold text-rpg-accent hover:bg-rpg-accent/20 hover:border-rpg-accent/60 transition"
             title="Open profile and theme shop"
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <Crown className="h-3.5 w-3.5" />
             Lv. {level}
           </button>
         </div>
@@ -233,7 +279,7 @@ export default function TopBar({
           </div>
           <div className="h-1.5 w-full rounded-full overflow-hidden border border-rpg-border bg-rpg-panel/40 relative">
             <div
-              className="absolute top-0 left-0 bottom-0 bg-gradient-to-r from-rpg-accent to-rpg-success rounded-full shadow-[0_0_12px_rgba(129,140,248,0.35)] transition-all duration-700 ease-out"
+              className="absolute top-0 left-0 bottom-0 bg-gradient-to-r from-rpg-accent to-rpg-success rounded-full shadow-[0_0_12px_var(--color-rpg-accent-glow)] transition-all duration-700 ease-out"
               style={{ width: `${percent}%` }}
             />
           </div>
@@ -244,47 +290,102 @@ export default function TopBar({
             onClick={onNewTree}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-medium text-rpg-accent hover:bg-rpg-accent/20 transition"
           >
-            <Plus className="h-4 w-4" /> New Tree
+            <Wand2 className="h-4 w-4" /> New Tree
           </button>
+
           <button
             onClick={() => setImportOpen(true)}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
           >
-            <Download className="h-4 w-4" /> Import
+            <ScrollText className="h-4 w-4" /> Import
           </button>
-          <button
-            onClick={handleExport}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
-          >
-            {copied ? (
-              <Check className="h-4 w-4 text-rpg-success" />
-            ) : (
-              <Copy className="h-4 w-4" />
+
+          <div className="relative">
+            <button
+              onClick={() => setExportOpen((open) => !open)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
+            >
+              {copied ? (
+                <Check className="h-4 w-4 text-rpg-success" />
+              ) : (
+                <Share2 className="h-4 w-4" />
+              )}
+              {copied ? "Copied" : "Export"}
+            </button>
+
+            {exportOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setExportOpen(false)}
+                />
+                <div className="absolute right-0 top-full mt-2 z-50 w-[250px] rounded-xl border border-rpg-border bg-rpg-panel shadow-2xl p-1.5 space-y-0.5">
+                  <button
+                    onClick={() => {
+                      void handleCopyTree();
+                      setExportOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition"
+                  >
+                    <Code2 className="h-3.5 w-3.5 text-rpg-accent" />
+                    Copy active tree JSON
+                  </button>
+                  <button
+                    onClick={() => {
+                      void handleCopyBackup();
+                      setExportOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-rpg-accent" />
+                    Copy full backup JSON
+                  </button>
+                  <div className="h-px bg-rpg-border my-1" />
+                  <button
+                    onClick={() => {
+                      onDownloadBackup();
+                      setExportOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition"
+                  >
+                    <FileDown className="h-3.5 w-3.5 text-rpg-success" />
+                    Download full backup
+                  </button>
+                  <button
+                    onClick={() => {
+                      onExportNotes();
+                      setExportOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-rpg-success" />
+                    Export active notes (.md)
+                  </button>
+                </div>
+              </>
             )}
-            {copied ? "Copied" : "Export"}
-          </button>
+          </div>
+
           <button
             onClick={onReset}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red/30 bg-rpg-panel/50 text-[11px] font-medium text-red-400 hover:bg-red/10 hover:border-red/50 transition"
           >
-            <RefreshCw className="h-4 w-4" /> Reset
+            <RotateCcw className="h-4 w-4" /> Reset
           </button>
         </div>
       </div>
 
       {/* Import modal */}
-      <div
-        className={`fixed inset-0 z-50 ${importOpen ? "" : "hidden"}`}
-      >
+      <div className={`fixed inset-0 z-50 ${importOpen ? "" : "hidden"}`}>
         <div
           className="absolute inset-0 bg-black/70 backdrop-blur-sm transition-opacity"
           onClick={() => setImportOpen(false)}
         />
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[460px] max-w-[calc(100vw-2rem)] rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl flex flex-col">
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] max-w-[calc(100vw-2rem)] rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl flex flex-col">
           <div className="p-4 border-b border-rpg-border flex items-center justify-between">
             <h2 className="text-sm font-bold text-rpg-text tracking-tight flex items-center gap-1.5">
-              <Download className="h-4 w-4 text-rpg-accent" />
-              Import SkillTree
+              <ScrollText className="h-4 w-4 text-rpg-accent" />
+              Import Data
             </h2>
             <button
               onClick={() => setImportOpen(false)}
@@ -295,19 +396,42 @@ export default function TopBar({
           </div>
           <div className="p-5 space-y-4">
             <p className="text-xs text-rpg-text-dimmed leading-relaxed">
-              Paste a SkillTree JSON to add it to your library. It needs an{" "}
-              <span className="text-rpg-text">id</span>, a{" "}
-              <span className="text-rpg-text">title</span>, and a non-empty{" "}
-              <span className="text-rpg-text">nodes</span> array. Progress-only
-              exports still work too.
+              Paste raw JSON for a SkillTree, a full{" "}
+              <span className="text-rpg-text">.loretree.json</span> backup, or
+              legacy progress data. You can also load a file.
             </p>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                Raw code
+              </span>
+              <input
+                ref={importFileRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  void handleImportFile(file);
+                }}
+              />
+              <button
+                onClick={() => importFileRef.current?.click()}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[10px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Load file
+              </button>
+            </div>
+
             <textarea
               value={importJson}
               onChange={(e) => {
                 setImportJson(e.target.value);
                 setImportError("");
               }}
-              className="w-full min-h-[120px] p-3.5 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+              className="w-full min-h-[160px] p-3.5 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
               placeholder={
                 '{\n  "id": "my-tree",\n  "title": "My Skill Tree",\n  "nodes": [{ "id": "start", "title": "Start" }],\n  "edges": []\n}'
               }

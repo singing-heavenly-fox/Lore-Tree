@@ -3,10 +3,13 @@ import { useState, useMemo, useCallback, useEffect } from "react";
 import { sampleTree } from "./data/sampleTree";
 import { layoutTree } from "./utils/layout";
 import {
+  createBackup,
+  hardResetAll,
   loadProfile,
   loadProgressMap,
   loadResourceUrls,
   loadTreeLibrary,
+  parseBackup,
   saveProfile,
   saveProgressMap,
   saveResourceUrls,
@@ -16,13 +19,21 @@ import {
   type TreeLibrary,
 } from "./utils/storage";
 import { copyTextToClipboard } from "./utils/clipboard";
+import { downloadTextFile } from "./utils/download";
+import { buildTreeNotesMarkdown } from "./utils/notesExport";
 import { progressFromTree } from "./utils/tree";
-import { getLevel } from "./utils/profile";
+import {
+  getDateKey,
+  getDatesBetweenExclusive,
+  getLevel,
+  STREAK_SHIELD_COST,
+} from "./utils/profile";
 import { getTheme } from "./utils/themes";
 import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
 import GenerateModal from "./components/GenerateModal";
+import QuizModal from "./components/QuizModal";
 import ShopModal from "./components/ShopModal";
 import SkillEditorModal, {
   type SkillEditorValues,
@@ -63,10 +74,49 @@ function uniqueNodeId(title: string, nodes: SkillNode[]): string {
   return id;
 }
 
+function addXpToProfile(profile: Profile, xp: number): Profile {
+  const today = getDateKey(new Date());
+  const hadActivityToday = (profile.dailyActivity[today] ?? 0) > 0;
+  const dailyActivity = {
+    ...profile.dailyActivity,
+    [today]: (profile.dailyActivity[today] ?? 0) + xp,
+  };
+
+  let streakShields = profile.streakShields;
+  const shieldedDates = [...profile.shieldedDates];
+
+  if (!hadActivityToday) {
+    const previousDates = Object.keys(profile.dailyActivity)
+      .filter((date) => date < today && profile.dailyActivity[date] > 0)
+      .sort();
+    const lastActiveDate = previousDates[previousDates.length - 1];
+
+    if (lastActiveDate) {
+      const missedDates = getDatesBetweenExclusive(lastActiveDate, today);
+      if (missedDates.length > 0 && missedDates.length <= streakShields) {
+        streakShields -= missedDates.length;
+        for (const date of missedDates) {
+          if (!shieldedDates.includes(date)) shieldedDates.push(date);
+        }
+      }
+    }
+  }
+
+  return {
+    ...profile,
+    lifetimeXp: profile.lifetimeXp + xp,
+    spendableXp: profile.spendableXp + xp,
+    dailyActivity,
+    streakShields,
+    shieldedDates,
+  };
+}
+
 export default function App() {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
+  const [quizNodeId, setQuizNodeId] = useState<string | null>(null);
   const [skillEditor, setSkillEditor] = useState<SkillEditorState>(null);
   const [profile, setProfile] = useState<Profile>(() => loadProfile());
   const [library, setLibrary] = useState<TreeLibrary>(() => {
@@ -214,9 +264,7 @@ export default function App() {
       setProfile((previous) => {
         if (previous.rewardedNodeIds.includes(nodeId)) return previous;
         return {
-          ...previous,
-          lifetimeXp: previous.lifetimeXp + node.xp,
-          spendableXp: previous.spendableXp + node.xp,
+          ...addXpToProfile(previous, node.xp),
           rewardedNodeIds: [...previous.rewardedNodeIds, nodeId],
         };
       });
@@ -224,6 +272,56 @@ export default function App() {
       setDrawerNodeId(null);
     },
     [activeTree.nodes, completedSet, updateProgress]
+  );
+
+  const handleQuizPassed = useCallback(
+    (nodeId: string) => {
+      const node = activeTree.nodes.find((candidate) => candidate.id === nodeId);
+      if (!node) return;
+
+      const bonusXp = Math.round(node.xp * 0.5);
+      const masteredKey = `${activeTree.id}:${nodeId}`;
+
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((candidate) =>
+          candidate.id === nodeId
+            ? { ...candidate, mastered: true }
+            : candidate
+        ),
+      }));
+
+      updateProgress((previous) =>
+        previous.completed.includes(nodeId)
+          ? previous
+          : {
+              ...previous,
+              completed: [...previous.completed, nodeId],
+              xp: previous.xp + node.xp,
+            }
+      );
+
+      setProfile((previous) => {
+        let next = previous;
+
+        if (!next.rewardedNodeIds.includes(nodeId)) {
+          next = {
+            ...addXpToProfile(next, node.xp),
+            rewardedNodeIds: [...next.rewardedNodeIds, nodeId],
+          };
+        }
+
+        if (!next.masteredNodeKeys.includes(masteredKey)) {
+          next = {
+            ...addXpToProfile(next, bonusXp),
+            masteredNodeKeys: [...next.masteredNodeKeys, masteredKey],
+          };
+        }
+
+        return next;
+      });
+    },
+    [activeTree.id, activeTree.nodes, updateActiveTree, updateProgress]
   );
 
   const handleSaveNotes = useCallback(
@@ -461,6 +559,7 @@ export default function App() {
 
     setDrawerNodeId(null);
     setSkillEditor(null);
+    setQuizNodeId(null);
   }, [activeTree.id, activeTree.nodes, updateActiveTree]);
 
   const handleAddTree = useCallback((nextTree: SkillTree) => {
@@ -479,6 +578,7 @@ export default function App() {
     }));
     setDrawerNodeId(null);
     setSkillEditor(null);
+    setQuizNodeId(null);
   }, []);
 
   const handleSelectTree = useCallback((treeId: string) => {
@@ -489,6 +589,7 @@ export default function App() {
     );
     setDrawerNodeId(null);
     setSkillEditor(null);
+    setQuizNodeId(null);
   }, []);
 
   const handleDeleteTree = useCallback((treeId: string) => {
@@ -522,6 +623,7 @@ export default function App() {
 
     setDrawerNodeId(null);
     setSkillEditor(null);
+    setQuizNodeId(null);
   }, []);
 
   const handleLoadSampleTree = useCallback(() => {
@@ -538,6 +640,7 @@ export default function App() {
     });
     setDrawerNodeId(null);
     setSkillEditor(null);
+    setQuizNodeId(null);
   }, []);
 
   const handleImportProgress = useCallback(
@@ -593,7 +696,101 @@ export default function App() {
     );
   }, []);
 
+  const handleBuyShield = useCallback(() => {
+    setProfile((previous) =>
+      previous.spendableXp < STREAK_SHIELD_COST
+        ? previous
+        : {
+            ...previous,
+            spendableXp: previous.spendableXp - STREAK_SHIELD_COST,
+            streakShields: previous.streakShields + 1,
+          }
+    );
+  }, []);
+
+  const handleDownloadBackup = useCallback(() => {
+    const backup = createBackup(
+      library,
+      progressByTree,
+      resourceUrls,
+      profile
+    );
+    downloadTextFile(
+      `loretree-backup-${getDateKey(new Date())}.loretree.json`,
+      JSON.stringify(backup, null, 2),
+      "application/json"
+    );
+  }, [library, progressByTree, profile, resourceUrls]);
+
+  const handleCopyBackup = useCallback(async () => {
+    const backup = createBackup(
+      library,
+      progressByTree,
+      resourceUrls,
+      profile
+    );
+    await copyTextToClipboard(JSON.stringify(backup, null, 2));
+  }, [library, progressByTree, profile, resourceUrls]);
+
+  const handleRestoreBackup = useCallback((raw: string): string => {
+    const backup = parseBackup(raw);
+    if (!backup) {
+      throw new Error("That file is not a valid LoreTree backup.");
+    }
+
+    saveTreeLibrary(backup.library);
+    saveProgressMap(backup.progressByTree);
+    saveResourceUrls(backup.resourceUrls);
+    saveProfile(backup.profile);
+
+    setLibrary(backup.library);
+    setProgressByTree(backup.progressByTree);
+    setResourceUrls(backup.resourceUrls);
+    setProfile(backup.profile);
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+    setQuizNodeId(null);
+
+    return `Restored ${backup.library.trees.length} tree(s), ${backup.profile.lifetimeXp} lifetime XP, and ${backup.profile.unlockedThemes.length} theme(s).`;
+  }, []);
+
+  const handleHardReset = useCallback(() => {
+    hardResetAll();
+    setLibrary({ trees: [sampleTree], activeTreeId: sampleTree.id });
+    setProgressByTree({});
+    setResourceUrls({});
+    setProfile(loadProfile());
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+    setQuizNodeId(null);
+    setShopOpen(false);
+  }, []);
+
+  const handleExportNotes = useCallback(() => {
+    const exportTree: SkillTree = {
+      id: activeTree.id,
+      title: activeTree.title,
+      nodes: nodesWithStatus,
+      edges: activeTree.edges,
+    };
+    const markdown = buildTreeNotesMarkdown(exportTree, resourceUrls);
+    downloadTextFile(
+      `${slugify(activeTree.title)}-notes.md`,
+      markdown,
+      "text/markdown"
+    );
+  }, [
+    activeTree.id,
+    activeTree.title,
+    activeTree.edges,
+    nodesWithStatus,
+    resourceUrls,
+  ]);
+
   const currentNode = tree.nodes.find((n) => n.id === drawerNodeId);
+  const quizNode = quizNodeId
+    ? (tree.nodes.find((n) => n.id === quizNodeId) ?? null)
+    : null;
   const currentResourceUrl = drawerNodeId
     ? (resourceUrls[`${activeTree.id}:${drawerNodeId}`] ?? "")
     : "";
@@ -624,7 +821,11 @@ export default function App() {
         onNewTree={() => setGenerateOpen(true)}
         onImportTree={handleAddTree}
         onImportProgress={handleImportProgress}
+        onRestoreBackup={handleRestoreBackup}
         onExport={handleExport}
+        onCopyBackup={handleCopyBackup}
+        onDownloadBackup={handleDownloadBackup}
+        onExportNotes={handleExportNotes}
         onReset={handleReset}
       />
       <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden">
@@ -667,6 +868,9 @@ export default function App() {
           onDeleteSkill={() => {
             if (drawerNodeId) handleDeleteNode(drawerNodeId);
           }}
+          onChallenge={() => {
+            if (drawerNodeId) setQuizNodeId(drawerNodeId);
+          }}
           onMarkComplete={() => {
             if (drawerNodeId) handleMarkComplete(drawerNodeId);
           }}
@@ -680,6 +884,16 @@ export default function App() {
         onClose={() => setGenerateOpen(false)}
         onTreeGenerated={handleGeneratedTree}
       />
+
+      {quizNode && (
+        <QuizModal
+          key={`${activeTree.id}:${quizNode.id}`}
+          node={quizNode}
+          treeTitle={activeTree.title}
+          onClose={() => setQuizNodeId(null)}
+          onPassed={() => handleQuizPassed(quizNode.id)}
+        />
+      )}
 
       {skillEditor && (skillEditor.mode === "create" || editorNode) && (
         <SkillEditorModal
@@ -701,6 +915,8 @@ export default function App() {
         profile={profile}
         onUnlockTheme={handleUnlockTheme}
         onEquipTheme={handleEquipTheme}
+        onBuyShield={handleBuyShield}
+        onHardReset={handleHardReset}
       />
     </div>
   );
