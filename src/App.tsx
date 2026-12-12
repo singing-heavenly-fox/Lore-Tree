@@ -21,7 +21,7 @@ import {
 import { copyTextToClipboard } from "./utils/clipboard";
 import { downloadTextFile } from "./utils/download";
 import { buildTreeNotesMarkdown } from "./utils/notesExport";
-import { progressFromTree } from "./utils/tree";
+import { MAX_SKILL_XP, progressFromTree } from "./utils/tree";
 import {
   getDateKey,
   getDatesBetweenExclusive,
@@ -73,6 +73,10 @@ function uniqueNodeId(title: string, nodes: SkillNode[]): string {
     suffix += 1;
   }
   return id;
+}
+
+function createSubQuestId(): string {
+  return `sq-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 function seedResourceUrls(
@@ -272,6 +276,19 @@ export default function App() {
       );
       if (!allPrerequisitesComplete) return;
 
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((candidate) =>
+          candidate.id === nodeId
+            ? {
+                ...candidate,
+                lastReviewedAt: Date.now(),
+                reviewStage: 0,
+              }
+            : candidate
+        ),
+      }));
+
       updateProgress((previous) => ({
         completed: [...previous.completed, nodeId],
         xp: previous.xp + node.xp,
@@ -290,7 +307,7 @@ export default function App() {
 
       setDrawerNodeId(null);
     },
-    [activeTree.nodes, completedSet, updateProgress]
+    [activeTree.nodes, completedSet, updateActiveTree, updateProgress]
   );
 
   const handleQuizPassed = useCallback(
@@ -300,12 +317,19 @@ export default function App() {
 
       const bonusXp = Math.round(node.xp * 0.5);
       const masteredKey = `${activeTree.id}:${nodeId}`;
+      const alreadyCompleted = completedSet.has(nodeId);
 
       updateActiveTree((current) => ({
         ...current,
         nodes: current.nodes.map((candidate) =>
           candidate.id === nodeId
-            ? { ...candidate, mastered: true }
+            ? {
+                ...candidate,
+                mastered: true,
+                ...(alreadyCompleted
+                  ? {}
+                  : { lastReviewedAt: Date.now(), reviewStage: 0 }),
+              }
             : candidate
         ),
       }));
@@ -342,7 +366,13 @@ export default function App() {
         return next;
       });
     },
-    [activeTree.id, activeTree.nodes, updateActiveTree, updateProgress]
+    [
+      activeTree.id,
+      activeTree.nodes,
+      completedSet,
+      updateActiveTree,
+      updateProgress,
+    ]
   );
 
   const handleSaveNotes = useCallback(
@@ -383,6 +413,111 @@ export default function App() {
     [updateProgress]
   );
 
+  const handleAddSubQuest = useCallback(
+    (nodeId: string, text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                subQuests: [
+                  ...(node.subQuests ?? []),
+                  { id: createSubQuestId(), text: trimmed, done: false },
+                ],
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
+  const handleToggleSubQuest = useCallback(
+    (nodeId: string, subQuestId: string) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                subQuests: (node.subQuests ?? []).map((quest) =>
+                  quest.id === subQuestId
+                    ? { ...quest, done: !quest.done }
+                    : quest
+                ),
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
+  const handleDeleteSubQuest = useCallback(
+    (nodeId: string, subQuestId: string) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                subQuests: (node.subQuests ?? []).filter(
+                  (quest) => quest.id !== subQuestId
+                ),
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
+  const handleFocusComplete = useCallback(
+    (nodeId: string, minutes: number) => {
+      const safeMinutes = Math.max(0, Math.floor(minutes));
+      if (safeMinutes <= 0) return;
+
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                minutesStudied:
+                  (node.minutesStudied ?? 0) + safeMinutes,
+              }
+            : node
+        ),
+      }));
+
+      setProfile((previous) => addXpToProfile(previous, 50));
+    },
+    [updateActiveTree]
+  );
+
+  const handleReforge = useCallback(
+    (nodeId: string) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                lastReviewedAt: Date.now(),
+                reviewStage: Math.min(3, (node.reviewStage ?? 0) + 1),
+              }
+            : node
+        ),
+      }));
+
+      setProfile((previous) => addXpToProfile(previous, 30));
+    },
+    [updateActiveTree]
+  );
+
   const handleSaveResourceUrl = useCallback(
     (url: string) => {
       if (!drawerNodeId) return;
@@ -405,6 +540,11 @@ export default function App() {
     (values: SkillEditorValues) => {
       if (!skillEditor) return;
 
+      const skillXp = Math.min(
+        MAX_SKILL_XP,
+        Math.max(0, Math.floor(values.xp))
+      );
+
       if (skillEditor.mode === "create") {
         const newNodeId = uniqueNodeId(values.title, activeTree.nodes);
 
@@ -420,7 +560,7 @@ export default function App() {
             id: newNodeId,
             title: values.title,
             description: values.description,
-            xp: values.xp,
+            xp: skillXp,
             prerequisites,
             status: "Locked",
             notes: "",
@@ -478,7 +618,7 @@ export default function App() {
                 ...node,
                 title: values.title,
                 description: values.description,
-                xp: values.xp,
+                xp: skillXp,
                 prerequisites,
               };
             }
@@ -887,12 +1027,13 @@ export default function App() {
             onNodeClick={(nodeId) => {
               setDrawerNodeId((prev) => (prev === nodeId ? null : nodeId));
             }}
+            onNodeOpen={(nodeId) => setDrawerNodeId(nodeId)}
             activeTheme={profile.activeTheme}
             activePattern={profile.activePattern}
           />
           <button
             onClick={() => setSkillEditor({ mode: "create" })}
-            className="absolute left-3 top-3 z-10 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 backdrop-blur text-[11px] font-semibold text-rpg-accent shadow-lg hover:bg-rpg-accent/15 hover:border-rpg-accent/60 transition"
+            className="absolute left-3 top-28 sm:top-24 z-10 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 backdrop-blur text-[11px] font-semibold text-rpg-accent shadow-lg hover:bg-rpg-accent/15 hover:border-rpg-accent/60 transition"
           >
             <Plus className="h-4 w-4" />
             Add Skill
@@ -912,6 +1053,18 @@ export default function App() {
           onRemoveLink={(link) => {
             if (drawerNodeId) handleRemoveLink(drawerNodeId, link);
           }}
+          onAddSubQuest={(text) => {
+            if (drawerNodeId) handleAddSubQuest(drawerNodeId, text);
+          }}
+          onToggleSubQuest={(subQuestId) => {
+            if (drawerNodeId) handleToggleSubQuest(drawerNodeId, subQuestId);
+          }}
+          onDeleteSubQuest={(subQuestId) => {
+            if (drawerNodeId) handleDeleteSubQuest(drawerNodeId, subQuestId);
+          }}
+          onFocusComplete={(minutes) => {
+            if (drawerNodeId) handleFocusComplete(drawerNodeId, minutes);
+          }}
           resourceUrl={currentResourceUrl}
           onSaveResourceUrl={handleSaveResourceUrl}
           onEditSkill={() => {
@@ -924,6 +1077,9 @@ export default function App() {
           }}
           onChallenge={() => {
             if (drawerNodeId) setQuizNodeId(drawerNodeId);
+          }}
+          onReforge={() => {
+            if (drawerNodeId) handleReforge(drawerNodeId);
           }}
           onMarkComplete={() => {
             if (drawerNodeId) handleMarkComplete(drawerNodeId);

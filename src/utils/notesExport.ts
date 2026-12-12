@@ -39,6 +39,14 @@ export function buildTreeNotesMarkdown(
       lines.push("");
     }
 
+    if (node.subQuests && node.subQuests.length > 0) {
+      lines.push("**Sub-quests:**");
+      for (const quest of node.subQuests) {
+        lines.push(`- [${quest.done ? "x" : " "}] ${quest.text}`);
+      }
+      lines.push("");
+    }
+
     if (node.notes.trim()) {
       lines.push("**My notes:**", "", node.notes.trim(), "");
     } else {

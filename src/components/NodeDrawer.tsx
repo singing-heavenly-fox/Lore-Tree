@@ -1,19 +1,41 @@
-// Slide-out side panel for notes, links, and "Mark Complete"
-import { useState } from "react";
+// Centered study modal for a skill: video, resources, notes, and actions
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
+  Bold,
+  Brain,
+  Check,
   CheckCircle,
   ChevronDown,
+  Code,
+  Code2,
   ExternalLink,
+  Heading1,
+  Heading2,
+  Italic,
   Link,
+  List,
+  Loader2,
   Lock,
   Pencil,
   PlayCircle,
+  Plus,
   Save,
+  Sparkles,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import type { SkillNode } from "../types/tree";
+import {
+  generatePracticeProblems,
+  generateRecallCards,
+  type PracticeProblem,
+  type RecallCard,
+} from "../utils/aiGenerator";
+import { hasUnclosedCodeFence, renderMarkdown } from "../utils/markdown";
+import { isNodeRusty } from "../utils/review";
+import FocusTimer from "./FocusTimer";
 import {
   formatTimestamp,
   parseTimestampToSeconds,
@@ -28,11 +50,16 @@ interface NodeDrawerProps {
   onSaveNotes: (notes: string) => void;
   onAddLink: (link: string) => void;
   onRemoveLink: (link: string) => void;
+  onAddSubQuest: (text: string) => void;
+  onToggleSubQuest: (subQuestId: string) => void;
+  onDeleteSubQuest: (subQuestId: string) => void;
+  onFocusComplete: (minutes: number) => void;
   resourceUrl: string;
   onSaveResourceUrl: (url: string) => void;
   onEditSkill: () => void;
   onDeleteSkill: () => void;
   onChallenge: () => void;
+  onReforge: () => void;
   onMarkComplete: () => void;
   isCompleted: boolean;
   isLocked: boolean;
@@ -85,17 +112,50 @@ export default function NodeDrawer({
   onSaveNotes,
   onAddLink,
   onRemoveLink,
+  onAddSubQuest,
+  onToggleSubQuest,
+  onDeleteSubQuest,
+  onFocusComplete,
   resourceUrl,
   onSaveResourceUrl,
   onEditSkill,
   onDeleteSkill,
   onChallenge,
+  onReforge,
   onMarkComplete,
   isCompleted,
   isLocked,
 }: NodeDrawerProps) {
   const [newLink, setNewLink] = useState("");
-  const [watchOpen, setWatchOpen] = useState(false);
+  const [newSubQuest, setNewSubQuest] = useState("");
+  const [watchOpen, setWatchOpen] = useState(true);
+  const [notesMode, setNotesMode] = useState<"write" | "preview">("write");
+  const [notesHelpOpen, setNotesHelpOpen] = useState(false);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
+  const [practiceProblems, setPracticeProblems] = useState<
+    PracticeProblem[] | null
+  >(null);
+  const [practiceLoading, setPracticeLoading] = useState(false);
+  const [practiceError, setPracticeError] = useState("");
+  const [openHints, setOpenHints] = useState<Record<number, boolean>>({});
+  const [openSolutions, setOpenSolutions] = useState<Record<number, boolean>>(
+    {}
+  );
+  const [recallCards, setRecallCards] = useState<RecallCard[] | null>(null);
+  const [recallLoading, setRecallLoading] = useState(false);
+  const [recallError, setRecallError] = useState("");
+  const [openAnswers, setOpenAnswers] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen || !node) return null;
 
@@ -103,272 +163,853 @@ export default function NodeDrawer({
   const embedUrl = youtube
     ? `https://www.youtube-nocookie.com/embed/${youtube.videoId}?start=${youtube.startSeconds}&rel=0`
     : null;
+  const hasVideo = Boolean(youtube && embedUrl);
+  const isRusty = isNodeRusty(node);
+
+  const handleGeneratePracticeProblems = async () => {
+    setPracticeLoading(true);
+    setPracticeError("");
+    try {
+      const generated = await generatePracticeProblems(node);
+      setPracticeProblems(generated);
+      setOpenHints({});
+      setOpenSolutions({});
+    } catch (err) {
+      setPracticeError(
+        err instanceof Error
+          ? err.message
+          : "Could not generate practice problems."
+      );
+    } finally {
+      setPracticeLoading(false);
+    }
+  };
+
+  const handleGenerateRecallCards = async () => {
+    setRecallLoading(true);
+    setRecallError("");
+    try {
+      const generated = await generateRecallCards(node);
+      setRecallCards(generated);
+      setOpenAnswers({});
+    } catch (err) {
+      setRecallError(
+        err instanceof Error ? err.message : "Could not generate recall cards."
+      );
+    } finally {
+      setRecallLoading(false);
+    }
+  };
+
+  const applyFormat = (
+    format:
+      | "h1"
+      | "h2"
+      | "bold"
+      | "italic"
+      | "bullet"
+      | "inline-code"
+      | "code-block"
+  ) => {
+    const textarea = notesRef.current;
+    if (!textarea) return;
+
+    const { selectionStart: start, selectionEnd: end, value } = textarea;
+    const selected = value.slice(start, end);
+
+    if (format === "h1" || format === "h2" || format === "bullet") {
+      const prefix =
+        format === "h1" ? "# " : format === "h2" ? "## " : "- ";
+      const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+      const nextLineBreak = value.indexOf("\n", end);
+      const lineEnd = nextLineBreak === -1 ? value.length : nextLineBreak;
+      const block = value.slice(lineStart, lineEnd);
+      const formatted = block
+        .split("\n")
+        .map((line) =>
+          line.startsWith(prefix) ? line : `${prefix}${line}`
+        )
+        .join("\n");
+
+      onSaveNotes(
+        value.slice(0, lineStart) + formatted + value.slice(lineEnd)
+      );
+      requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange(
+          lineStart,
+          lineStart + formatted.length
+        );
+      });
+      return;
+    }
+
+    const wrappers = {
+      bold: ["**", "**"],
+      italic: ["*", "*"],
+      "inline-code": ["`", "`"],
+      "code-block": ["```\n", "\n```"],
+    } as const;
+    const [before, after] = wrappers[format];
+    const content =
+      selected ||
+      (format === "code-block" ? "code here" : "text");
+    const nextValue =
+      value.slice(0, start) + before + content + after + value.slice(end);
+
+    onSaveNotes(nextValue);
+    const selectionStart = start + before.length;
+    requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.setSelectionRange(
+        selectionStart,
+        selectionStart + content.length
+      );
+    });
+  };
 
   return (
-    <div className="fixed inset-0 z-50">
-      <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity"
-        onClick={onClose}
-      />
-      <div className="absolute right-0 top-0 bottom-0 w-full sm:w-[420px] bg-rpg-panel border-l border-rpg-border shadow-2xl flex flex-col transition-transform">
-        <div className="p-4 sm:p-5 border-b border-rpg-border flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
-              <ArrowRight className="h-5 w-5" />
-            </div>
-            <h2 className="text-base sm:text-lg font-bold text-rpg-text tracking-tight truncate">
-              {node.title}
-            </h2>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              onClick={onEditSkill}
-              title="Customize skill"
-              className="w-8 h-8 rounded-lg hover:bg-rpg-accent/10 flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-accent transition"
-            >
-              <Pencil className="h-4 w-4" />
-            </button>
-            <button
-              onClick={onClose}
-              className="w-8 h-8 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="absolute inset-0" onClick={onClose} />
 
-        <div className="p-4 sm:p-6 pb-8 overflow-y-auto flex-1 space-y-6">
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-rpg-border bg-rpg-panel/50">
+      <div className="relative w-full max-w-6xl h-[88vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl">
+        {/* Compact header */}
+        <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+            <ArrowRight className="h-5 w-5" />
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-rpg-text tracking-tight truncate">
+                {node.title}
+              </h2>
+              <button
+                onClick={onEditSkill}
+                title="Customize skill"
+                className="w-7 h-7 shrink-0 rounded-lg hover:bg-rpg-accent/10 flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-accent transition"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className="text-[11px] text-rpg-text-dimmed truncate">
+              {node.description || "No summary yet."}
+            </p>
+          </div>
+
+          <div className="hidden sm:flex shrink-0 items-center gap-2 px-3 py-1.5 rounded-xl border border-rpg-border bg-rpg-panel/50">
             <span className="text-[10px] font-bold text-rpg-text-dimmed uppercase tracking-wider">
               XP Reward
             </span>
             <span className="text-sm font-bold text-rpg-accent">{node.xp}</span>
           </div>
 
-          {youtube && embedUrl && (
-            <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 overflow-hidden">
-              <button
-                onClick={() => setWatchOpen((open) => !open)}
-                className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-rpg-panel-hover/50 transition"
-              >
-                <span className="flex items-center gap-2 text-xs font-bold text-rpg-text">
-                  <PlayCircle className="h-4 w-4 text-rpg-accent" />
-                  Watch Video
-                </span>
-                <span className="flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
-                  {youtube.startSeconds > 0 &&
-                    `Starts at ${formatTimestamp(youtube.startSeconds)}`}
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${
-                      watchOpen ? "rotate-180" : ""
-                    }`}
-                  />
-                </span>
-              </button>
-              {watchOpen && (
-                <div className="px-3.5 pb-3.5">
-                  <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-rpg-border bg-black">
-                    <iframe
-                      key={`${youtube.videoId}-${youtube.startSeconds}`}
-                      src={embedUrl}
-                      title={`YouTube video for ${node.title}`}
-                      className="absolute inset-0 h-full w-full"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      allowFullScreen
-                      referrerPolicy="strict-origin-when-cross-origin"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          <button
+            onClick={onClose}
+            className="w-8 h-8 shrink-0 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
-                Notes
-              </span>
-              <span className="text-xs text-rpg-text-dimmed">auto-saved</span>
-            </div>
-            <textarea
-              value={node.notes}
-              onChange={(e) => onSaveNotes(e.target.value)}
-              className="w-full min-h-[120px] p-3.5 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
-              rows={6}
-              placeholder="Jot down what you learned..."
-            />
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
-                Resource URL
-              </span>
-              {resourceUrl && (
-                <a
-                  href={resourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-1 text-[10px] font-medium text-rpg-accent hover:text-rpg-accent/80 transition"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  {youtube ? "Open on YouTube" : "Open"}
-                </a>
-              )}
-            </div>
-            <div className="flex gap-2">
-              <input
-                value={resourceUrl}
-                onChange={(e) => onSaveResourceUrl(e.target.value)}
-                placeholder="https://youtube.com/watch?v=..."
-                className="flex-1 p-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
-              />
-              {resourceUrl && (
+        {/* Responsive split body */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
+          <div
+            className={`${
+              hasVideo ? "lg:col-span-7" : "lg:col-span-5"
+            } min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5 border-b border-rpg-border lg:border-b-0 lg:border-r`}
+          >
+            {hasVideo && youtube && embedUrl ? (
+              <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 overflow-hidden">
                 <button
-                  onClick={() => onSaveResourceUrl("")}
-                  title="Clear resource URL"
-                  className="px-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed hover:text-red-400 hover:bg-red/10 transition"
+                  onClick={() => setWatchOpen((open) => !open)}
+                  className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-rpg-panel-hover/50 transition"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <span className="flex items-center gap-2 text-xs font-bold text-rpg-text">
+                    <PlayCircle className="h-4 w-4 text-rpg-accent" />
+                    Watch Video
+                  </span>
+                  <span className="flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
+                    {youtube.startSeconds > 0 &&
+                      `Starts at ${formatTimestamp(youtube.startSeconds)}`}
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${
+                        watchOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </span>
                 </button>
-              )}
-            </div>
-            {youtube && (
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                    Start Time
-                  </span>
-                  <span className="text-[9px] text-rpg-text-dimmed">
-                    syncs to &amp;t={youtube.startSeconds}
-                  </span>
+
+                {watchOpen && (
+                  <div className="px-3.5 pb-3.5">
+                    <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-rpg-border bg-black">
+                      <iframe
+                        key={`${youtube.videoId}-${youtube.startSeconds}`}
+                        src={embedUrl}
+                        title={`YouTube video for ${node.title}`}
+                        className="absolute inset-0 h-full w-full"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                        allowFullScreen
+                        referrerPolicy="strict-origin-when-cross-origin"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-xl border border-rpg-border bg-rpg-panel/40 p-3.5 space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Summary
                 </div>
-                <StartTimeInput
-                  key={`${youtube.videoId}-${youtube.startSeconds}`}
-                  initialSeconds={youtube.startSeconds}
-                  onCommit={(seconds) =>
-                    onSaveResourceUrl(setYouTubeStart(resourceUrl, seconds))
-                  }
-                />
+                <p className="text-xs leading-relaxed text-rpg-text-dimmed">
+                  {node.description || "No summary yet."}
+                </p>
               </div>
             )}
-            <p className="text-[10px] text-rpg-text-dimmed">
-              Saved for this node and kept in your browser.
-            </p>
-          </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
-                Reference Links
-              </span>
-              <span className="text-[10px] text-rpg-text-dimmed">
-                {node.links.length} saved
-              </span>
-            </div>
-            <div className="flex gap-2">
-              <input
-                value={newLink}
-                onChange={(e) => setNewLink(e.target.value)}
-                onKeyPress={(e) => {
-                  if (e.key === "Enter" && newLink.trim()) {
-                    onAddLink(newLink.trim());
-                    setNewLink("");
-                  }
-                }}
-                placeholder="https://..."
-                className="flex-1 p-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
-              />
-              <button
-                onClick={() => {
-                  if (newLink.trim()) {
-                    onAddLink(newLink.trim());
-                    setNewLink("");
-                  }
-                }}
-                disabled={!newLink.trim()}
-                className="p-3 rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent text-sm font-medium hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
-              >
-                <Link className="h-4 w-4 mr-1.5" /> Add
-              </button>
-            </div>
-            <div className="space-y-1.5">
-              {node.links.map((link, i) => (
-                <div
-                  key={i}
-                  className="flex items-center gap-2 p-3 rounded-xl border border-rpg-border bg-rpg-panel/40"
-                >
+            <FocusTimer
+              minutesStudied={node.minutesStudied ?? 0}
+              onComplete={onFocusComplete}
+            />
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
+                  Resource URL
+                </span>
+                {resourceUrl && (
                   <a
-                    href={link}
+                    href={resourceUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex-1 text-[11px] text-rpg-accent underline underline-offset-2 hover:text-rpg-accent/80 truncate"
+                    className="flex items-center gap-1 text-[10px] font-medium text-rpg-accent hover:text-rpg-accent/80 transition"
                   >
-                    {link}
+                    <ExternalLink className="h-3 w-3" />
+                    {youtube ? "Open on YouTube" : "Open"}
                   </a>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={resourceUrl}
+                  onChange={(e) => onSaveResourceUrl(e.target.value)}
+                  placeholder="https://youtube.com/watch?v=..."
+                  className="flex-1 p-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                />
+                {resourceUrl && (
                   <button
-                    onClick={() => onRemoveLink(link)}
-                    className="w-6 h-6 rounded-lg hover:bg-red/10 text-rpg-text-dimmed hover:text-red-400 flex items-center justify-center transition"
+                    onClick={() => onSaveResourceUrl("")}
+                    title="Clear resource URL"
+                    className="px-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed hover:text-red-400 hover:bg-red/10 transition"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
+                )}
+              </div>
+
+              {youtube && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                      Start Time
+                    </span>
+                    <span className="text-[9px] text-rpg-text-dimmed">
+                      syncs to &amp;t={youtube.startSeconds}
+                    </span>
+                  </div>
+                  <StartTimeInput
+                    key={`${youtube.videoId}-${youtube.startSeconds}`}
+                    initialSeconds={youtube.startSeconds}
+                    onCommit={(seconds) =>
+                      onSaveResourceUrl(setYouTubeStart(resourceUrl, seconds))
+                    }
+                  />
                 </div>
-              ))}
+              )}
+
+              <p className="text-[10px] text-rpg-text-dimmed">
+                Saved for this node and kept in your browser.
+              </p>
             </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
+                  Reference Links
+                </span>
+                <span className="text-[10px] text-rpg-text-dimmed">
+                  {node.links.length} saved
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={newLink}
+                  onChange={(e) => setNewLink(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newLink.trim()) {
+                      onAddLink(newLink.trim());
+                      setNewLink("");
+                    }
+                  }}
+                  placeholder="https://..."
+                  className="flex-1 p-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                />
+                <button
+                  onClick={() => {
+                    if (newLink.trim()) {
+                      onAddLink(newLink.trim());
+                      setNewLink("");
+                    }
+                  }}
+                  disabled={!newLink.trim()}
+                  className="p-3 rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent text-sm font-medium hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  <Link className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {node.links.map((link, index) => (
+                  <div
+                    key={`${link}-${index}`}
+                    className="flex items-center gap-2 p-3 rounded-xl border border-rpg-border bg-rpg-panel/40"
+                  >
+                    <a
+                      href={link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 text-[11px] text-rpg-accent underline underline-offset-2 hover:text-rpg-accent/80 truncate"
+                    >
+                      {link}
+                    </a>
+                    <button
+                      onClick={() => onRemoveLink(link)}
+                      className="w-6 h-6 rounded-lg hover:bg-red/10 text-rpg-text-dimmed hover:text-red-400 flex items-center justify-center transition"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
+                  Sub-Quests
+                </span>
+                <span className="text-[10px] text-rpg-text-dimmed">
+                  {(node.subQuests ?? []).filter((quest) => quest.done).length}/
+                  {(node.subQuests ?? []).length} done
+                </span>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  value={newSubQuest}
+                  onChange={(event) => setNewSubQuest(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && newSubQuest.trim()) {
+                      event.preventDefault();
+                      onAddSubQuest(newSubQuest);
+                      setNewSubQuest("");
+                    }
+                  }}
+                  placeholder="Add a mini quest..."
+                  className="flex-1 p-2.5 rounded-lg border border-rpg-border bg-rpg-panel/40 text-rpg-text text-xs focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                />
+                <button
+                  onClick={() => {
+                    if (newSubQuest.trim()) {
+                      onAddSubQuest(newSubQuest);
+                      setNewSubQuest("");
+                    }
+                  }}
+                  disabled={!newSubQuest.trim()}
+                  className="px-3 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                {(node.subQuests ?? []).map((quest) => (
+                  <div
+                    key={quest.id}
+                    className="flex items-center gap-2 p-2.5 rounded-lg border border-rpg-border bg-rpg-panel/40"
+                  >
+                    <button
+                      onClick={() => onToggleSubQuest(quest.id)}
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                        quest.done
+                          ? "border-rpg-success bg-rpg-success/20 text-rpg-success"
+                          : "border-rpg-border text-transparent hover:border-rpg-accent"
+                      }`}
+                    >
+                      <Check className="h-3 w-3" />
+                    </button>
+                    <span
+                      className={`flex-1 text-[11px] leading-snug ${
+                        quest.done
+                          ? "line-through text-rpg-text-dimmed"
+                          : "text-rpg-text"
+                      }`}
+                    >
+                      {quest.text}
+                    </span>
+                    <button
+                      onClick={() => onDeleteSubQuest(quest.id)}
+                      className="w-6 h-6 shrink-0 rounded-md hover:bg-red/10 text-rpg-text-dimmed hover:text-red-400 flex items-center justify-center transition"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-rpg-text">
+                  <Brain className="h-4 w-4 text-rpg-accent" />
+                  AI Active Recall
+                </div>
+                <span className="text-[9px] uppercase tracking-wider text-rpg-text-dimmed">
+                  Gemini
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => void handleGeneratePracticeProblems()}
+                  disabled={practiceLoading}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  {practiceLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Practice Problems
+                </button>
+                <button
+                  onClick={() => void handleGenerateRecallCards()}
+                  disabled={recallLoading}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[10px] font-bold text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  {recallLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Brain className="h-3.5 w-3.5" />
+                  )}
+                  Recall Cards
+                </button>
+              </div>
+
+              {practiceError && (
+                <p className="text-[10px] text-red-400">{practiceError}</p>
+              )}
+
+              {practiceProblems && (
+                <div className="space-y-2">
+                  {practiceProblems.map((problem, index) => (
+                    <div
+                      key={`${problem.title}-${index}`}
+                      className="rounded-xl border border-rpg-border bg-rpg-panel/50 p-3 space-y-2"
+                    >
+                      <div className="text-[11px] font-bold text-rpg-text">
+                        {index + 1}. {problem.title}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-rpg-text-dimmed whitespace-pre-wrap">
+                        {problem.problem}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          onClick={() =>
+                            setOpenHints((previous) => ({
+                              ...previous,
+                              [index]: !previous[index],
+                            }))
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-rpg-accent/30 bg-rpg-accent/5 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/15 transition"
+                        >
+                          {openHints[index] ? "Hide Hint" : "Show Hint"}
+                        </button>
+                        <button
+                          onClick={() =>
+                            setOpenSolutions((previous) => ({
+                              ...previous,
+                              [index]: !previous[index],
+                            }))
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-rpg-success/30 bg-rpg-success/5 text-[9px] font-bold text-rpg-success hover:bg-rpg-success/15 transition"
+                        >
+                          {openSolutions[index]
+                            ? "Hide Solution"
+                            : "Show Solution"}
+                        </button>
+                      </div>
+                      {openHints[index] && (
+                        <div className="rounded-lg border border-rpg-accent/30 bg-rpg-accent/5 p-2 text-[10px] leading-relaxed text-rpg-text-dimmed whitespace-pre-wrap">
+                          💡 {problem.hint}
+                        </div>
+                      )}
+                      {openSolutions[index] && (
+                        <div className="rounded-lg border border-rpg-success/30 bg-rpg-success/5 p-2 text-[10px] leading-relaxed text-rpg-text whitespace-pre-wrap">
+                          ✅ {problem.solution}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {recallError && (
+                <p className="text-[10px] text-red-400">{recallError}</p>
+              )}
+
+              {recallCards && (
+                <div className="space-y-2">
+                  {recallCards.map((card, index) => (
+                    <div
+                      key={`${card.question}-${index}`}
+                      className="rounded-xl border border-rpg-border bg-rpg-panel/50 p-3 space-y-2"
+                    >
+                      <p className="text-[11px] font-semibold leading-relaxed text-rpg-text">
+                        {index + 1}. {card.question}
+                      </p>
+                      <button
+                        onClick={() =>
+                          setOpenAnswers((previous) => ({
+                            ...previous,
+                            [index]: !previous[index],
+                          }))
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[9px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                      >
+                        {openAnswers[index] ? "Hide Answer" : "Show Answer"}
+                      </button>
+                      {openAnswers[index] && (
+                        <div className="rounded-lg border border-rpg-border bg-rpg-panel/70 p-2 text-[10px] leading-relaxed text-rpg-text-dimmed whitespace-pre-wrap">
+                          {card.answer}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Notes column */}
+          <div
+            className={`${
+              hasVideo ? "lg:col-span-5" : "lg:col-span-7"
+            } flex h-full min-h-0 flex-col overflow-hidden p-4 sm:p-6`}
+          >
+            <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
+                  Notes
+                </span>
+                <span className="text-[10px] text-rpg-text-dimmed">
+                  auto-saved
+                </span>
+                <div className="relative">
+                  <button
+                    onClick={() => setNotesHelpOpen((open) => !open)}
+                    title="Notes formatting help"
+                    aria-label="Notes formatting help"
+                    className={`flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-bold transition ${
+                      notesHelpOpen
+                        ? "border-rpg-accent/60 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border text-rpg-text-dimmed hover:text-rpg-accent hover:border-rpg-accent/40"
+                    }`}
+                  >
+                    ?
+                  </button>
+
+                  {notesHelpOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-20"
+                        onClick={() => setNotesHelpOpen(false)}
+                      />
+                      <div className="notes-help absolute left-0 top-full mt-2 z-30 w-[min(360px,calc(100vw-3rem))] rounded-xl border border-rpg-accent/30 bg-rpg-panel p-3 text-[10px] text-rpg-text-dimmed shadow-2xl space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold uppercase tracking-wider text-rpg-accent">
+                            Notes formatting
+                          </span>
+                          <button
+                            onClick={() => setNotesHelpOpen(false)}
+                            aria-label="Close notes help"
+                            className="w-5 h-5 rounded-md flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover transition"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-y-2">
+                          <div>
+                            <code># Heading</code>
+                            <span className="block mt-0.5 text-rpg-text">
+                              Big section title (space is optional)
+                            </span>
+                          </div>
+                          <div>
+                            <code>## Smaller</code>
+                            <span className="block mt-0.5 text-rpg-text">
+                              Sub-heading
+                            </span>
+                          </div>
+                          <div>
+                            <code>**bold**</code>
+                            <span className="block mt-0.5 font-bold text-rpg-text">
+                              bold text
+                            </span>
+                          </div>
+                          <div>
+                            <code>*italic*</code>
+                            <span className="block mt-0.5 italic text-rpg-text">
+                              italic text
+                            </span>
+                          </div>
+                          <div>
+                            <code>- item</code>
+                            <span className="block mt-0.5">• bullet list</span>
+                          </div>
+                          <div>
+                            <code>`code`</code>
+                            <span className="block mt-0.5 font-mono text-rpg-accent">
+                              inline code
+                            </span>
+                          </div>
+                          <div>
+                            <code>```ts ... ```</code>
+                            <span className="block mt-0.5">code block</span>
+                          </div>
+                          <div>
+                            <code>&gt; pointer</code>
+                            <span className="block mt-0.5 border-l-2 border-rpg-accent/50 pl-1.5">
+                              pointer callout
+                            </span>
+                          </div>
+                        </div>
+
+                        <p className="leading-relaxed">
+                          Code blocks: open with <code>{"```"}</code> and close
+                          with <code>{"```"}</code> on its own line. Everything
+                          between stays as code.
+                        </p>
+                        <p className="leading-relaxed">
+                          Switch to{" "}
+                          <span className="text-rpg-text">Preview</span> to see
+                          the formatted result. Notes save automatically as you
+                          type.
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/50 p-0.5">
+                <button
+                  onClick={() => setNotesMode("write")}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
+                    notesMode === "write"
+                      ? "bg-rpg-accent/15 text-rpg-accent"
+                      : "text-rpg-text-dimmed hover:text-rpg-text"
+                  }`}
+                >
+                  Write
+                </button>
+                <button
+                  onClick={() => setNotesMode("preview")}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
+                    notesMode === "preview"
+                      ? "bg-rpg-accent/15 text-rpg-accent"
+                      : "text-rpg-text-dimmed hover:text-rpg-text"
+                  }`}
+                >
+                  Preview
+                </button>
+              </div>
+            </div>
+
+            {hasUnclosedCodeFence(node.notes) && (
+              <div className="mb-2 shrink-0 flex items-start gap-2 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[10px] text-rpg-warning">
+                <span className="font-bold shrink-0">Heads up:</span>
+                <span>
+                  Your code block is still open. Add a closing{" "}
+                  <span className="font-mono">{"```"}</span> line on its own to
+                  render the rest as normal notes.
+                </span>
+              </div>
+            )}
+
+            {notesMode === "write" ? (
+              <div className="flex flex-1 min-h-0 flex-col">
+                <div className="mb-2 flex shrink-0 items-center gap-1 overflow-x-auto pb-0.5">
+                  <button
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applyFormat("h1")}
+                    title="Heading 1"
+                    aria-label="Heading 1"
+                    className="flex h-7 min-w-7 items-center justify-center rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                  >
+                    <Heading1 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applyFormat("h2")}
+                    title="Heading 2"
+                    aria-label="Heading 2"
+                    className="flex h-7 min-w-7 items-center justify-center rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                  >
+                    <Heading2 className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="mx-0.5 h-4 w-px shrink-0 bg-rpg-border" />
+                  <button
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applyFormat("bold")}
+                    title="Bold"
+                    aria-label="Bold"
+                    className="flex h-7 min-w-7 items-center justify-center rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                  >
+                    <Bold className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applyFormat("italic")}
+                    title="Italic"
+                    aria-label="Italic"
+                    className="flex h-7 min-w-7 items-center justify-center rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                  >
+                    <Italic className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applyFormat("bullet")}
+                    title="Bullet list"
+                    aria-label="Bullet list"
+                    className="flex h-7 min-w-7 items-center justify-center rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                  >
+                    <List className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="mx-0.5 h-4 w-px shrink-0 bg-rpg-border" />
+                  <button
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applyFormat("inline-code")}
+                    title="Inline code"
+                    aria-label="Inline code"
+                    className="flex h-7 min-w-7 items-center justify-center rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                  >
+                    <Code className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => applyFormat("code-block")}
+                    title="Code block"
+                    aria-label="Code block"
+                    className="flex h-7 min-w-7 items-center justify-center rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <textarea
+                  ref={notesRef}
+                  value={node.notes}
+                  onChange={(e) => onSaveNotes(e.target.value)}
+                  className="flex-1 min-h-0 w-full resize-none overflow-y-auto p-4 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm leading-relaxed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                  placeholder="Jot down what you learned..."
+                />
+              </div>
+            ) : (
+              <div className="notes-preview flex-1 min-h-0 overflow-y-auto p-4 rounded-xl border border-rpg-border bg-rpg-panel/40">
+                {node.notes.trim() ? (
+                  <div
+                    dangerouslySetInnerHTML={{
+                      __html: renderMarkdown(node.notes),
+                    }}
+                  />
+                ) : (
+                  <p className="text-xs text-rpg-text-dimmed">
+                    Nothing to preview yet.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="p-5 border-t border-rpg-border bg-rpg-panel/80 backdrop-blur space-y-2">
-          {!node.mastered &&
-            (node.status === "Available" ||
-              node.status === "Completed") && (
-              <button
-                onClick={onChallenge}
-                className="w-full py-3 rounded-xl border border-rpg-warning/40 bg-rpg-warning/10 text-xs font-bold text-rpg-warning flex items-center justify-center gap-2 hover:bg-rpg-warning/20 hover:border-rpg-warning/60 transition"
-              >
-                <Zap className="h-4 w-4" />
-                Challenge Node
-                <span className="text-[9px] font-medium opacity-80">
-                  +50% Bonus XP
-                </span>
-              </button>
-            )}
-          <button
-            onClick={onMarkComplete}
-            disabled={isCompleted || isLocked}
-            className={`w-full py-4 rounded-xl font-bold text-sm tracking-wide flex items-center justify-center gap-2 transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
-              isCompleted || isLocked
-                ? "bg-rpg-panel border border-rpg-border text-rpg-text-dimmed"
-                : "bg-rpg-success/10 border border-rpg-success/50 text-rpg-success shadow-[0_0_20px_rgba(52,211,153,0.2)] hover:bg-rpg-success/20 hover:shadow-[0_0_28px_rgba(52,211,153,0.3)]"
-            }`}
-          >
-            {isCompleted ? (
-              <>
-                <CheckCircle className="h-5 w-5" />
-                Completed
-              </>
-            ) : isLocked ? (
-              <>
-                <Lock className="h-5 w-5" />
-                Complete prerequisites first
-              </>
-            ) : (
-              <>
-                <Save className="h-5 w-5" />
-                Mark Complete
-              </>
-            )}
-          </button>
+        {/* Horizontal action footer */}
+        <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-rpg-border bg-rpg-panel/80 backdrop-blur flex flex-wrap items-center justify-between gap-2">
           <button
             onClick={onDeleteSkill}
-            className="w-full py-2.5 rounded-xl border border-red/30 bg-red/5 text-[11px] font-medium text-red-400 flex items-center justify-center gap-1.5 hover:bg-red/10 hover:border-red/50 transition"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red/30 bg-red/5 text-[11px] font-medium text-red-400 hover:bg-red/10 hover:border-red/50 transition"
           >
             <Trash2 className="h-4 w-4" />
             Delete Node
           </button>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {isRusty && (
+              <button
+                onClick={onReforge}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-400/40 bg-amber-400/10 text-[11px] font-bold text-amber-300 hover:bg-amber-400/20 hover:border-amber-400/60 transition"
+              >
+                <Zap className="h-4 w-4" />
+                Reforge
+                <span className="text-[9px] font-medium opacity-80">
+                  +30 XP
+                </span>
+              </button>
+            )}
+
+            {!node.mastered &&
+              (node.status === "Available" ||
+                node.status === "Completed") && (
+                <button
+                  onClick={onChallenge}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[11px] font-bold text-rpg-warning hover:bg-rpg-warning/20 hover:border-rpg-warning/60 transition"
+                >
+                  <Zap className="h-4 w-4" />
+                  Challenge Node
+                  <span className="text-[9px] font-medium opacity-80">
+                    +50% Bonus XP
+                  </span>
+                </button>
+              )}
+
+            <button
+              onClick={onMarkComplete}
+              disabled={isCompleted || isLocked}
+              className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                isCompleted || isLocked
+                  ? "bg-rpg-panel border border-rpg-border text-rpg-text-dimmed"
+                  : "bg-rpg-success/10 border border-rpg-success/50 text-rpg-success shadow-[0_0_20px_rgba(52,211,153,0.2)] hover:bg-rpg-success/20 hover:shadow-[0_0_28px_rgba(52,211,153,0.3)]"
+              }`}
+            >
+              {isCompleted ? (
+                <>
+                  <CheckCircle className="h-4 w-4" />
+                  Completed
+                </>
+              ) : isLocked ? (
+                <>
+                  <Lock className="h-4 w-4" />
+                  Complete prerequisites first
+                </>
+              ) : (
+                <>
+                  <Save className="h-4 w-4" />
+                  Mark Complete
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
-
     </div>
   );
 }

@@ -1,7 +1,8 @@
 // Custom RPG-styled node card (Locked / Available / Completed)
 import { Handle, Position } from "@xyflow/react";
-import { Crown } from "lucide-react";
+import { Crown, ListChecks } from "lucide-react";
 import type { SkillNode } from "../types/tree";
+import { isNodeRusty } from "../utils/review";
 
 interface SkillNodeProps {
   data: { label: string; node: SkillNode };
@@ -39,10 +40,21 @@ export default function SkillNode({ data }: SkillNodeProps) {
 
   const s = statusConfig[node.status];
   const isMastered = node.mastered === true;
-  const borderClass = isMastered ? "border-yellow-400" : s.border;
-  const glowClass = isMastered
-    ? "shadow-[0_0_30px_rgba(251,191,36,0.4)] ring-2 ring-yellow-400/60"
-    : s.glow;
+  const isRusty = isNodeRusty(node);
+  const subQuests = node.subQuests ?? [];
+  const doneSubQuests = subQuests.filter((quest) => quest.done).length;
+  const allSubQuestsDone =
+    subQuests.length > 0 && doneSubQuests === subQuests.length;
+  const borderClass = isMastered
+    ? "border-yellow-400"
+    : isRusty
+      ? "border-amber-400/50"
+      : s.border;
+  const glowClass = isRusty
+    ? "shadow-[0_0_14px_rgba(251,191,36,0.18)] ring-1 ring-amber-400/40"
+    : isMastered
+      ? "shadow-[0_0_30px_rgba(251,191,36,0.4)] ring-2 ring-yellow-400/60"
+      : s.glow;
   const bgClass = isMastered ? "bg-yellow-400/5" : s.bg;
   const flourishGlow = isMastered
     ? "shadow-[0_0_12px_rgba(251,191,36,0.45)]"
@@ -105,27 +117,50 @@ export default function SkillNode({ data }: SkillNodeProps) {
         <span className="text-[10px] font-bold tracking-wider text-rpg-text-dimmed uppercase">
           XP {node.xp}
         </span>
-        <span
-          className={`text-[10px] font-bold tracking-wider uppercase rounded px-2 py-0.5 border ${
-            isMastered
-              ? "border-yellow-400 text-yellow-300 bg-yellow-400/10"
-              : node.status === "Locked"
-                ? "border-rpg-border text-rpg-text-dimmed bg-rpg-panel"
-                : node.status === "Available"
-                  ? "border-rpg-accent text-rpg-accent bg-rpg-accent/30"
-                  : "border-rpg-success text-rpg-success bg-rpg-success/20"
-          }`}
-        >
-          {isMastered ? "Mastered" : node.status}
-        </span>
+        <div className="flex items-center gap-1">
+          {isRusty && (
+            <span
+              className="text-[9px] font-bold tracking-wider uppercase rounded px-1.5 py-0.5 border border-amber-400/40 bg-amber-400/10 text-amber-300"
+              title="This skill is due for review"
+            >
+              Rusty
+            </span>
+          )}
+          <span
+            className={`text-[10px] font-bold tracking-wider uppercase rounded px-2 py-0.5 border ${
+              isMastered
+                ? "border-yellow-400 text-yellow-300 bg-yellow-400/10"
+                : node.status === "Locked"
+                  ? "border-rpg-border text-rpg-text-dimmed bg-rpg-panel"
+                  : node.status === "Available"
+                    ? "border-rpg-accent text-rpg-accent bg-rpg-accent/30"
+                    : "border-rpg-success text-rpg-success bg-rpg-success/20"
+            }`}
+          >
+            {isMastered ? "Mastered" : node.status}
+          </span>
+        </div>
       </div>
 
-      <div className="mt-2 pt-2 border-t border-rpg-border/30 flex items-center justify-between">
-        <span className="text-[10px] text-rpg-text-dimmed">
+      <div className="mt-2 pt-2 border-t border-rpg-border/30 flex items-center justify-between gap-2">
+        <span className="text-[10px] text-rpg-text-dimmed truncate">
           {node.prerequisites.length > 0
             ? `${node.prerequisites.length} prerequisite${node.prerequisites.length > 1 ? "s" : ""}`
             : "No prerequisites"}
         </span>
+        {subQuests.length > 0 && (
+          <span
+            className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-bold border ${
+              allSubQuestsDone
+                ? "border-rpg-success/40 bg-rpg-success/10 text-rpg-success"
+                : "border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent"
+            }`}
+            title={`${doneSubQuests} of ${subQuests.length} sub-quests done`}
+          >
+            <ListChecks className="h-3 w-3" />
+            {doneSubQuests}/{subQuests.length}
+          </span>
+        )}
       </div>
 
       <Handle type="source" position={Position.Bottom} id="bottom" />

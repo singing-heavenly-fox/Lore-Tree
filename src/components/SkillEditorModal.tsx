@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type { SkillNode } from "../types/tree";
+import { MAX_SKILL_XP } from "../utils/tree";
 
 export interface SkillEditorValues {
   title: string;
@@ -124,7 +125,10 @@ export default function SkillEditorModal({
   const candidates = allNodes.filter((candidate) => candidate.id !== node?.id);
   const xpValue = Number(xp);
   const canSave =
-    title.trim().length > 0 && Number.isFinite(xpValue) && xpValue >= 0;
+    title.trim().length > 0 &&
+    Number.isFinite(xpValue) &&
+    xpValue >= 0 &&
+    xpValue <= MAX_SKILL_XP;
 
   const togglePrerequisite = (nodeId: string) => {
     setPrerequisites((previous) =>
@@ -149,7 +153,7 @@ export default function SkillEditorModal({
     onSave({
       title: title.trim(),
       description: description.trim(),
-      xp: xpValue,
+      xp: Math.min(MAX_SKILL_XP, xpValue),
       prerequisites,
       unlocks,
     });
@@ -213,10 +217,14 @@ export default function SkillEditorModal({
             <input
               type="number"
               min={0}
+              max={MAX_SKILL_XP}
               value={xp}
               onChange={(e) => setXp(e.target.value)}
               className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
             />
+            <p className="text-[10px] text-rpg-text-dimmed">
+              Maximum {MAX_SKILL_XP} XP per skill.
+            </p>
           </div>
 
           <div className="rounded-xl border border-rpg-border bg-rpg-panel/20 p-3 space-y-4">

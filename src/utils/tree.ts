@@ -9,6 +9,8 @@ import type {
 
 const NODE_STATUSES: NodeStatus[] = ["Locked", "Available", "Completed"];
 
+export const MAX_SKILL_XP = 500;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -49,6 +51,28 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
       ? (rawNode.status as NodeStatus)
       : "Locked";
 
+    const subQuestIds = new Set<string>();
+    const subQuests = (
+      Array.isArray(rawNode.subQuests) ? rawNode.subQuests : []
+    ).flatMap((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const record = item as Record<string, unknown>;
+      const text = asString(record.text).trim();
+      if (!text) return [];
+
+      const baseId =
+        asString(record.id).trim() || `sub-quest-${index + 1}`;
+      let id = baseId;
+      let suffix = 2;
+      while (subQuestIds.has(id)) {
+        id = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
+      subQuestIds.add(id);
+
+      return [{ id, text, done: record.done === true }];
+    });
+
     nodes.push({
       id: nodeId,
       title: asString(rawNode.title, nodeId),
@@ -65,6 +89,26 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
         ? { resourceUrl: asString(rawNode.resourceUrl).trim() }
         : {}),
       ...(rawNode.mastered === true ? { mastered: true } : {}),
+      ...(subQuests.length > 0 ? { subQuests } : {}),
+      ...(typeof rawNode.minutesStudied === "number" &&
+      Number.isFinite(rawNode.minutesStudied) &&
+      rawNode.minutesStudied >= 0
+        ? { minutesStudied: Math.floor(rawNode.minutesStudied) }
+        : {}),
+      ...(typeof rawNode.lastReviewedAt === "number" &&
+      Number.isFinite(rawNode.lastReviewedAt) &&
+      rawNode.lastReviewedAt >= 0
+        ? { lastReviewedAt: Math.floor(rawNode.lastReviewedAt) }
+        : {}),
+      ...(typeof rawNode.reviewStage === "number" &&
+      Number.isFinite(rawNode.reviewStage)
+        ? {
+            reviewStage: Math.min(
+              3,
+              Math.max(0, Math.floor(rawNode.reviewStage))
+            ),
+          }
+        : {}),
     });
   }
 

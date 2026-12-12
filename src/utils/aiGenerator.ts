@@ -652,3 +652,199 @@ export async function generateNodeQuiz(
 
   return normalizeQuiz(parsed);
 }
+
+export interface PracticeProblem {
+  title: string;
+  problem: string;
+  hint: string;
+  solution: string;
+}
+
+export interface RecallCard {
+  question: string;
+  answer: string;
+}
+
+const PRACTICE_SYSTEM_PROMPT = `You are an expert tutor creating active-recall practice for one skill.
+
+Return ONLY a JSON object with exactly this shape:
+{
+  "problems": [
+    {
+      "title": "Short problem title",
+      "problem": "The full hands-on problem statement.",
+      "hint": "A nudge that helps without giving away the answer.",
+      "solution": "A concise worked solution with the final answer."
+    }
+  ]
+}
+
+Rules:
+- Generate exactly 2 problems.
+- Make them hands-on: conceptual application, coding, or math.
+- Tailor them to the skill title, summary, and user notes.
+- Do not repeat the same idea twice.
+- The hint must not reveal the full solution.
+- The solution must show the key reasoning or steps and the final answer.
+- Do not use markdown fences around the JSON.`;
+
+const RECALL_SYSTEM_PROMPT = `You are an expert tutor creating short active-recall prompts for one skill.
+
+Return ONLY a JSON object with exactly this shape:
+{
+  "cards": [
+    {
+      "question": "A short-answer recall question.",
+      "answer": "A concise but complete answer."
+    }
+  ]
+}
+
+Rules:
+- Generate exactly 3 cards.
+- Each card must test a different important idea.
+- Prefer questions that require explaining, applying, or connecting concepts.
+- Avoid yes/no questions.
+- Keep answers concise enough to reveal on screen.
+- Do not use markdown fences around the JSON.`;
+
+async function requestNodeJson(
+  systemPrompt: string,
+  node: SkillNode,
+  maxOutputTokens: number
+): Promise<unknown> {
+  const apiKey = loadGeminiApiKey();
+  if (!apiKey) {
+    throw new Error("Add a Gemini API key in Settings first.");
+  }
+
+  const endpoint = getGeminiEndpoint(loadGeminiModel());
+  const nodeContext = [
+    `Skill: ${node.title}`,
+    `Summary: ${node.description || "No summary provided."}`,
+    `User notes: ${node.notes.trim() || "No user notes."}`,
+  ].join("\n");
+
+  const response = await fetch(
+    `${endpoint}?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: nodeContext }],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.8,
+          maxOutputTokens,
+        },
+      }),
+    }
+  );
+
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 240);
+    throw new Error(
+      `Gemini request failed (${response.status}). ${detail || "Check your API key."}`
+    );
+  }
+
+  const data = (await response.json()) as GeminiResponse;
+  const raw = data.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text ?? "")
+    .join("")
+    .trim();
+
+  if (!raw) {
+    throw new Error("Gemini returned an empty response. Try again.");
+  }
+
+  try {
+    return parseJsonResponse(raw);
+  } catch {
+    throw new Error("Gemini returned invalid JSON. Try again.");
+  }
+}
+
+function normalizePracticeProblems(value: unknown): PracticeProblem[] {
+  const rawProblems = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value.problems)
+      ? value.problems
+      : [];
+
+  if (rawProblems.length !== 2) {
+    throw new Error("Gemini did not return exactly 2 practice problems.");
+  }
+
+  return rawProblems.map((raw, index) => {
+    if (!isRecord(raw)) {
+      throw new Error(`Practice problem ${index + 1} is malformed.`);
+    }
+
+    const title =
+      typeof raw.title === "string" && raw.title.trim()
+        ? raw.title.trim()
+        : `Problem ${index + 1}`;
+    const problem =
+      typeof raw.problem === "string" ? raw.problem.trim() : "";
+    const hint = typeof raw.hint === "string" ? raw.hint.trim() : "";
+    const solution =
+      typeof raw.solution === "string" ? raw.solution.trim() : "";
+
+    if (!problem || !hint || !solution) {
+      throw new Error(`Practice problem ${index + 1} is incomplete.`);
+    }
+
+    return { title, problem, hint, solution };
+  });
+}
+
+function normalizeRecallCards(value: unknown): RecallCard[] {
+  const rawCards = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value.cards)
+      ? value.cards
+      : [];
+
+  if (rawCards.length !== 3) {
+    throw new Error("Gemini did not return exactly 3 recall cards.");
+  }
+
+  return rawCards.map((raw, index) => {
+    if (!isRecord(raw)) {
+      throw new Error(`Recall card ${index + 1} is malformed.`);
+    }
+
+    const question =
+      typeof raw.question === "string" ? raw.question.trim() : "";
+    const answer = typeof raw.answer === "string" ? raw.answer.trim() : "";
+
+    if (!question || !answer) {
+      throw new Error(`Recall card ${index + 1} is incomplete.`);
+    }
+
+    return { question, answer };
+  });
+}
+
+export async function generatePracticeProblems(
+  node: SkillNode
+): Promise<PracticeProblem[]> {
+  const parsed = await requestNodeJson(PRACTICE_SYSTEM_PROMPT, node, 4096);
+  return normalizePracticeProblems(parsed);
+}
+
+export async function generateRecallCards(
+  node: SkillNode
+): Promise<RecallCard[]> {
+  const parsed = await requestNodeJson(RECALL_SYSTEM_PROMPT, node, 2048);
+  return normalizeRecallCards(parsed);
+}

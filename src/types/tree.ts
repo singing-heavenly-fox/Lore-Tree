@@ -13,6 +13,10 @@ export interface SkillNode {
   links: string[]; // URLs
   resourceUrl?: string;
   mastered?: boolean;
+  subQuests?: { id: string; text: string; done: boolean }[];
+  minutesStudied?: number;
+  lastReviewedAt?: number;
+  reviewStage?: number;
 }
 
 export interface SkillEdge {
