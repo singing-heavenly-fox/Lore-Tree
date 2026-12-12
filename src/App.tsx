@@ -1,18 +1,34 @@
-// Connects state between TreeCanvas, NodeDrawer, and TopBar
+// Connects state between TreeCanvas, NodeDrawer, TopBar, and GenerateModal
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { sampleTree } from "./data/sampleTree";
 import { layoutTree } from "./utils/layout";
 import {
-  loadProgress,
-  loadTree,
-  saveProgress,
-  saveTree,
+  loadProfile,
+  loadProgressMap,
+  loadResourceUrls,
+  loadTreeLibrary,
+  saveProfile,
+  saveProgressMap,
+  saveResourceUrls,
+  saveTreeLibrary,
+  type Profile,
+  type ProgressMap,
+  type TreeLibrary,
 } from "./utils/storage";
+import { copyTextToClipboard } from "./utils/clipboard";
 import { progressFromTree } from "./utils/tree";
+import { getLevel } from "./utils/profile";
+import { getTheme } from "./utils/themes";
 import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
-import type { SkillTree, UserProgress } from "./types/tree";
+import GenerateModal from "./components/GenerateModal";
+import ShopModal from "./components/ShopModal";
+import SkillEditorModal, {
+  type SkillEditorValues,
+} from "./components/SkillEditorModal";
+import { Plus } from "lucide-react";
+import type { SkillNode, SkillTree, UserProgress } from "./types/tree";
 
 const INITIAL_PROGRESS: UserProgress = {
   completed: [],
@@ -21,19 +37,107 @@ const INITIAL_PROGRESS: UserProgress = {
   links: {},
 };
 
+type SkillEditorState =
+  | { mode: "create" }
+  | { mode: "edit"; nodeId: string }
+  | null;
+
+function slugify(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "skill"
+  );
+}
+
+function uniqueNodeId(title: string, nodes: SkillNode[]): string {
+  const base = slugify(title);
+  let id = base;
+  let suffix = 2;
+  while (nodes.some((node) => node.id === id)) {
+    id = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return id;
+}
+
 export default function App() {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
-  const [activeTree, setActiveTree] = useState<SkillTree>(
-    () => loadTree() ?? sampleTree
+  const [generateOpen, setGenerateOpen] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [skillEditor, setSkillEditor] = useState<SkillEditorState>(null);
+  const [profile, setProfile] = useState<Profile>(() => loadProfile());
+  const [library, setLibrary] = useState<TreeLibrary>(() => {
+    const loaded = loadTreeLibrary();
+    return loaded.trees.length > 0
+      ? loaded
+      : { trees: [sampleTree], activeTreeId: sampleTree.id };
+  });
+
+  const activeTree =
+    library.trees.find((tree) => tree.id === library.activeTreeId) ??
+    library.trees[0] ??
+    sampleTree;
+
+  const [progressByTree, setProgressByTree] = useState<ProgressMap>(() =>
+    loadProgressMap(activeTree.id)
   );
-  const [progress, setProgress] = useState<UserProgress>(
-    () => loadProgress() ?? INITIAL_PROGRESS
+  const [resourceUrls, setResourceUrls] = useState<Record<string, string>>(
+    () => loadResourceUrls()
   );
 
-  // Persist progress whenever it changes
   useEffect(() => {
-    saveProgress(progress);
-  }, [progress]);
+    saveTreeLibrary(library);
+  }, [library]);
+
+  useEffect(() => {
+    saveProgressMap(progressByTree);
+  }, [progressByTree]);
+
+  useEffect(() => {
+    saveResourceUrls(resourceUrls);
+  }, [resourceUrls]);
+
+  useEffect(() => {
+    saveProfile(profile);
+  }, [profile]);
+
+  useEffect(() => {
+    const theme = getTheme(profile.activeTheme);
+    const root = document.documentElement;
+    root.dataset.theme = theme.id;
+    for (const [name, value] of Object.entries(theme.variables)) {
+      root.style.setProperty(name, value);
+    }
+  }, [profile.activeTheme]);
+
+  const progress = progressByTree[activeTree.id] ?? INITIAL_PROGRESS;
+
+  const updateProgress = useCallback(
+    (updater: (previous: UserProgress) => UserProgress) => {
+      setProgressByTree((previous) => ({
+        ...previous,
+        [activeTree.id]: updater(
+          previous[activeTree.id] ?? INITIAL_PROGRESS
+        ),
+      }));
+    },
+    [activeTree.id]
+  );
+
+  const updateActiveTree = useCallback(
+    (updater: (tree: SkillTree) => SkillTree) => {
+      setLibrary((previous) => ({
+        ...previous,
+        trees: previous.trees.map((tree) =>
+          tree.id === activeTree.id ? updater(tree) : tree
+        ),
+      }));
+    },
+    [activeTree.id]
+  );
 
   const completedSet = useMemo(
     () => new Set(progress.completed),
@@ -62,15 +166,12 @@ export default function App() {
     });
   }, [activeTree.nodes, completedSet, progress.notes, progress.links]);
 
-  const tree: SkillTree = useMemo(
-    () => ({
-      id: activeTree.id,
-      title: activeTree.title,
-      nodes: nodesWithStatus,
-      edges: activeTree.edges,
-    }),
-    [activeTree.id, activeTree.title, activeTree.edges, nodesWithStatus]
-  );
+  const tree: SkillTree = {
+    id: activeTree.id,
+    title: activeTree.title,
+    nodes: nodesWithStatus,
+    edges: activeTree.edges,
+  };
 
   // Re-run Dagre only when the tree structure changes (not on progress changes)
   const nodePositions = useMemo(() => {
@@ -98,91 +199,430 @@ export default function App() {
     (nodeId: string) => {
       const node = activeTree.nodes.find((n) => n.id === nodeId);
       if (!node || completedSet.has(nodeId)) return;
+      const allPrerequisitesComplete = node.prerequisites.every((prerequisite) =>
+        completedSet.has(prerequisite)
+      );
+      if (!allPrerequisitesComplete) return;
 
-      setProgress((prev) => ({
-        completed: [...prev.completed, nodeId],
-        xp: prev.xp + node.xp,
-        notes: prev.notes,
-        links: prev.links,
+      updateProgress((previous) => ({
+        completed: [...previous.completed, nodeId],
+        xp: previous.xp + node.xp,
+        notes: previous.notes,
+        links: previous.links,
       }));
+
+      setProfile((previous) => {
+        if (previous.rewardedNodeIds.includes(nodeId)) return previous;
+        return {
+          ...previous,
+          lifetimeXp: previous.lifetimeXp + node.xp,
+          spendableXp: previous.spendableXp + node.xp,
+          rewardedNodeIds: [...previous.rewardedNodeIds, nodeId],
+        };
+      });
+
       setDrawerNodeId(null);
     },
-    [activeTree.nodes, completedSet]
+    [activeTree.nodes, completedSet, updateProgress]
   );
 
-  const handleSaveNotes = useCallback((nodeId: string, notes: string) => {
-    setProgress((prev) => ({
-      ...prev,
-      notes: { ...prev.notes, [nodeId]: notes },
-    }));
-  }, []);
+  const handleSaveNotes = useCallback(
+    (nodeId: string, notes: string) => {
+      updateProgress((previous) => ({
+        ...previous,
+        notes: { ...previous.notes, [nodeId]: notes },
+      }));
+    },
+    [updateProgress]
+  );
 
-  const handleAddLink = useCallback((nodeId: string, link: string) => {
-    setProgress((prev) => ({
-      ...prev,
-      links: {
-        ...prev.links,
-        [nodeId]: [...(prev.links[nodeId] ?? []), link],
-      },
-    }));
-  }, []);
+  const handleAddLink = useCallback(
+    (nodeId: string, link: string) => {
+      updateProgress((previous) => ({
+        ...previous,
+        links: {
+          ...previous.links,
+          [nodeId]: [...(previous.links[nodeId] ?? []), link],
+        },
+      }));
+    },
+    [updateProgress]
+  );
 
-  const handleRemoveLink = useCallback((nodeId: string, link: string) => {
-    setProgress((prev) => ({
-      ...prev,
-      links: {
-        ...prev.links,
-        [nodeId]: (prev.links[nodeId] ?? []).filter((l) => l !== link),
-      },
-    }));
-  }, []);
+  const handleRemoveLink = useCallback(
+    (nodeId: string, link: string) => {
+      updateProgress((previous) => ({
+        ...previous,
+        links: {
+          ...previous.links,
+          [nodeId]: (previous.links[nodeId] ?? []).filter(
+            (saved) => saved !== link
+          ),
+        },
+      }));
+    },
+    [updateProgress]
+  );
 
-  const handleImportTree = useCallback((imported: SkillTree) => {
-    setActiveTree(imported);
-    saveTree(imported);
-    setProgress(progressFromTree(imported));
-    setDrawerNodeId(null);
-  }, []);
+  const handleSaveResourceUrl = useCallback(
+    (url: string) => {
+      if (!drawerNodeId) return;
+      const key = `${activeTree.id}:${drawerNodeId}`;
 
-  const handleImportProgress = useCallback((imported: UserProgress) => {
-    setProgress(imported);
-  }, []);
+      setResourceUrls((previous) => {
+        const next = { ...previous };
+        if (url.trim()) {
+          next[key] = url;
+        } else {
+          delete next[key];
+        }
+        return next;
+      });
+    },
+    [activeTree.id, drawerNodeId]
+  );
 
-  const handleExport = useCallback(async () => {
-    const json = JSON.stringify(tree, null, 2);
+  const handleSaveSkill = useCallback(
+    (values: SkillEditorValues) => {
+      if (!skillEditor) return;
 
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(json);
+      if (skillEditor.mode === "create") {
+        const newNodeId = uniqueNodeId(values.title, activeTree.nodes);
+
+        updateActiveTree((tree) => {
+          const prerequisites = values.prerequisites.filter((id) =>
+            tree.nodes.some((node) => node.id === id)
+          );
+          const unlocks = values.unlocks.filter(
+            (id) =>
+              id !== newNodeId && tree.nodes.some((node) => node.id === id)
+          );
+          const newNode: SkillNode = {
+            id: newNodeId,
+            title: values.title,
+            description: values.description,
+            xp: values.xp,
+            prerequisites,
+            status: "Locked",
+            notes: "",
+            links: [],
+          };
+
+          const nodes = tree.nodes.map((node) =>
+            unlocks.includes(node.id) &&
+            !node.prerequisites.includes(newNodeId)
+              ? {
+                  ...node,
+                  prerequisites: [...node.prerequisites, newNodeId],
+                }
+              : node
+          );
+
+          const edges = [...tree.edges];
+          const edgeKeys = new Set(
+            edges.map((edge) => `${edge.source}->${edge.target}`)
+          );
+          const addEdge = (source: string, target: string) => {
+            const key = `${source}->${target}`;
+            if (edgeKeys.has(key)) return;
+            edgeKeys.add(key);
+            edges.push({ source, target });
+          };
+          for (const prerequisite of prerequisites) {
+            addEdge(prerequisite, newNodeId);
+          }
+          for (const target of unlocks) {
+            addEdge(newNodeId, target);
+          }
+
+          return { ...tree, nodes: [...nodes, newNode], edges };
+        });
+
+        setDrawerNodeId(newNodeId);
+      } else {
+        const nodeId = skillEditor.nodeId;
+
+        updateActiveTree((tree) => {
+          if (!tree.nodes.some((node) => node.id === nodeId)) return tree;
+
+          const prerequisites = values.prerequisites.filter(
+            (id) =>
+              id !== nodeId && tree.nodes.some((node) => node.id === id)
+          );
+          const unlocks = values.unlocks.filter(
+            (id) => id !== nodeId && tree.nodes.some((node) => node.id === id)
+          );
+
+          const nodes = tree.nodes.map((node) => {
+            if (node.id === nodeId) {
+              return {
+                ...node,
+                title: values.title,
+                description: values.description,
+                xp: values.xp,
+                prerequisites,
+              };
+            }
+
+            const hasIncoming = node.prerequisites.includes(nodeId);
+            const shouldUnlock = unlocks.includes(node.id);
+            if (shouldUnlock && !hasIncoming) {
+              return {
+                ...node,
+                prerequisites: [...node.prerequisites, nodeId],
+              };
+            }
+            if (!shouldUnlock && hasIncoming) {
+              return {
+                ...node,
+                prerequisites: node.prerequisites.filter(
+                  (prerequisite) => prerequisite !== nodeId
+                ),
+              };
+            }
+            return node;
+          });
+
+          const edges = tree.edges.filter(
+            (edge) => edge.source !== nodeId && edge.target !== nodeId
+          );
+          const edgeKeys = new Set(
+            edges.map((edge) => `${edge.source}->${edge.target}`)
+          );
+          const addEdge = (source: string, target: string) => {
+            const key = `${source}->${target}`;
+            if (edgeKeys.has(key)) return;
+            edgeKeys.add(key);
+            edges.push({ source, target });
+          };
+          for (const prerequisite of prerequisites) {
+            addEdge(prerequisite, nodeId);
+          }
+          for (const target of unlocks) {
+            addEdge(nodeId, target);
+          }
+
+          return { ...tree, nodes, edges };
+        });
+      }
+
+      setSkillEditor(null);
+    },
+    [activeTree.nodes, skillEditor, updateActiveTree]
+  );
+
+  const handleDeleteNode = useCallback((nodeId: string) => {
+    const node = activeTree.nodes.find((candidate) => candidate.id === nodeId);
+    if (
+      node &&
+      !window.confirm(`Delete "${node.title}" from this tree?`)
+    ) {
       return;
     }
 
-    // Fallback for browsers without the Clipboard API
-    const textarea = document.createElement("textarea");
-    textarea.value = json;
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-    document.execCommand("copy");
-    document.body.removeChild(textarea);
-  }, [tree]);
+    updateActiveTree((tree) => ({
+      ...tree,
+      nodes: tree.nodes
+        .filter((candidate) => candidate.id !== nodeId)
+        .map((candidate) => ({
+          ...candidate,
+          prerequisites: candidate.prerequisites.filter(
+            (prerequisite) => prerequisite !== nodeId
+          ),
+        })),
+      edges: tree.edges.filter(
+        (edge) => edge.source !== nodeId && edge.target !== nodeId
+      ),
+    }));
+
+    setProgressByTree((previous) => {
+      const current = previous[activeTree.id];
+      if (!current) return previous;
+      const notes = { ...current.notes };
+      const links = { ...current.links };
+      delete notes[nodeId];
+      delete links[nodeId];
+      return {
+        ...previous,
+        [activeTree.id]: {
+          ...current,
+          completed: current.completed.filter((id) => id !== nodeId),
+          notes,
+          links,
+        },
+      };
+    });
+
+    setResourceUrls((previous) => {
+      const next = { ...previous };
+      delete next[`${activeTree.id}:${nodeId}`];
+      return next;
+    });
+
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+  }, [activeTree.id, activeTree.nodes, updateActiveTree]);
+
+  const handleAddTree = useCallback((nextTree: SkillTree) => {
+    setLibrary((previous) => {
+      const exists = previous.trees.some((tree) => tree.id === nextTree.id);
+      const trees = exists
+        ? previous.trees.map((tree) =>
+            tree.id === nextTree.id ? nextTree : tree
+          )
+        : [...previous.trees, nextTree];
+      return { trees, activeTreeId: nextTree.id };
+    });
+    setProgressByTree((previous) => ({
+      ...previous,
+      [nextTree.id]: progressFromTree(nextTree),
+    }));
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+  }, []);
+
+  const handleSelectTree = useCallback((treeId: string) => {
+    setLibrary((previous) =>
+      previous.trees.some((tree) => tree.id === treeId)
+        ? { ...previous, activeTreeId: treeId }
+        : previous
+    );
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+  }, []);
+
+  const handleDeleteTree = useCallback((treeId: string) => {
+    setLibrary((previous) => {
+      const trees = previous.trees.filter((tree) => tree.id !== treeId);
+      if (trees.length === 0) {
+        return { trees: [sampleTree], activeTreeId: sampleTree.id };
+      }
+      return {
+        trees,
+        activeTreeId:
+          previous.activeTreeId === treeId
+            ? trees[0].id
+            : previous.activeTreeId,
+      };
+    });
+
+    setProgressByTree((previous) => {
+      const next = { ...previous };
+      delete next[treeId];
+      return next;
+    });
+
+    setResourceUrls((previous) => {
+      const next = { ...previous };
+      for (const key of Object.keys(next)) {
+        if (key.startsWith(`${treeId}:`)) delete next[key];
+      }
+      return next;
+    });
+
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+  }, []);
+
+  const handleLoadSampleTree = useCallback(() => {
+    setLibrary((previous) => {
+      const exists = previous.trees.some((tree) => tree.id === sampleTree.id);
+      return {
+        trees: exists
+          ? previous.trees.map((tree) =>
+              tree.id === sampleTree.id ? sampleTree : tree
+            )
+          : [sampleTree, ...previous.trees],
+        activeTreeId: sampleTree.id,
+      };
+    });
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+  }, []);
+
+  const handleImportProgress = useCallback(
+    (imported: UserProgress) => {
+      updateProgress(() => imported);
+    },
+    [updateProgress]
+  );
+
+  const handleExport = useCallback(async () => {
+    const exportTree: SkillTree = {
+      id: activeTree.id,
+      title: activeTree.title,
+      nodes: nodesWithStatus,
+      edges: activeTree.edges,
+    };
+    await copyTextToClipboard(JSON.stringify(exportTree, null, 2));
+  }, [activeTree.id, activeTree.title, activeTree.edges, nodesWithStatus]);
 
   // Smart reset: clear completion for the current tree, but keep it loaded.
   const handleReset = useCallback(() => {
-    setProgress(INITIAL_PROGRESS);
+    updateProgress(() => INITIAL_PROGRESS);
     setDrawerNodeId(null);
+  }, [updateProgress]);
+
+  const handleGeneratedTree = useCallback(
+    (generated: SkillTree) => {
+      handleAddTree(generated);
+      setGenerateOpen(false);
+    },
+    [handleAddTree]
+  );
+
+  const handleUnlockTheme = useCallback((themeId: string) => {
+    const theme = getTheme(themeId);
+    setProfile((previous) => {
+      if (previous.unlockedThemes.includes(themeId)) return previous;
+      if (previous.spendableXp < theme.cost) return previous;
+      return {
+        ...previous,
+        spendableXp: previous.spendableXp - theme.cost,
+        unlockedThemes: [...previous.unlockedThemes, themeId],
+        activeTheme: themeId,
+      };
+    });
+  }, []);
+
+  const handleEquipTheme = useCallback((themeId: string) => {
+    setProfile((previous) =>
+      previous.unlockedThemes.includes(themeId)
+        ? { ...previous, activeTheme: themeId }
+        : previous
+    );
   }, []);
 
   const currentNode = tree.nodes.find((n) => n.id === drawerNodeId);
+  const currentResourceUrl = drawerNodeId
+    ? (resourceUrls[`${activeTree.id}:${drawerNodeId}`] ?? "")
+    : "";
+  const editorNode =
+    skillEditor?.mode === "edit"
+      ? (activeTree.nodes.find((node) => node.id === skillEditor.nodeId) ??
+        null)
+      : null;
+  const editorKey = skillEditor
+    ? `${activeTree.id}:${skillEditor.mode}:${
+        skillEditor.mode === "edit" ? skillEditor.nodeId : "new"
+      }`
+    : "closed";
 
   return (
     <div className="h-screen w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden">
       <TopBar
-        treeTitle={activeTree.title}
+        trees={library.trees}
+        activeTreeId={activeTree.id}
+        level={getLevel(profile.lifetimeXp)}
+        onOpenShop={() => setShopOpen(true)}
         completed={completedCount}
         total={activeTree.nodes.length}
         xp={totalXp}
-        onImportTree={handleImportTree}
+        onSelectTree={handleSelectTree}
+        onDeleteTree={handleDeleteTree}
+        onLoadSampleTree={handleLoadSampleTree}
+        onNewTree={() => setGenerateOpen(true)}
+        onImportTree={handleAddTree}
         onImportProgress={handleImportProgress}
         onExport={handleExport}
         onReset={handleReset}
@@ -196,6 +636,13 @@ export default function App() {
               setDrawerNodeId((prev) => (prev === nodeId ? null : nodeId));
             }}
           />
+          <button
+            onClick={() => setSkillEditor({ mode: "create" })}
+            className="absolute left-3 top-3 z-10 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 backdrop-blur text-[11px] font-semibold text-rpg-accent shadow-lg hover:bg-rpg-accent/15 hover:border-rpg-accent/60 transition"
+          >
+            <Plus className="h-4 w-4" />
+            Add Skill
+          </button>
         </div>
         <NodeDrawer
           node={currentNode ?? null}
@@ -210,12 +657,51 @@ export default function App() {
           onRemoveLink={(link) => {
             if (drawerNodeId) handleRemoveLink(drawerNodeId, link);
           }}
+          resourceUrl={currentResourceUrl}
+          onSaveResourceUrl={handleSaveResourceUrl}
+          onEditSkill={() => {
+            if (drawerNodeId) {
+              setSkillEditor({ mode: "edit", nodeId: drawerNodeId });
+            }
+          }}
+          onDeleteSkill={() => {
+            if (drawerNodeId) handleDeleteNode(drawerNodeId);
+          }}
           onMarkComplete={() => {
             if (drawerNodeId) handleMarkComplete(drawerNodeId);
           }}
           isCompleted={completedSet.has(drawerNodeId ?? "")}
+          isLocked={currentNode?.status === "Locked"}
         />
       </div>
+
+      <GenerateModal
+        isOpen={generateOpen}
+        onClose={() => setGenerateOpen(false)}
+        onTreeGenerated={handleGeneratedTree}
+      />
+
+      {skillEditor && (skillEditor.mode === "create" || editorNode) && (
+        <SkillEditorModal
+          key={editorKey}
+          mode={skillEditor.mode}
+          node={editorNode}
+          allNodes={activeTree.nodes}
+          onClose={() => setSkillEditor(null)}
+          onSave={handleSaveSkill}
+          onDelete={
+            editorNode ? () => handleDeleteNode(editorNode.id) : undefined
+          }
+        />
+      )}
+
+      <ShopModal
+        isOpen={shopOpen}
+        onClose={() => setShopOpen(false)}
+        profile={profile}
+        onUnlockTheme={handleUnlockTheme}
+        onEquipTheme={handleEquipTheme}
+      />
     </div>
   );
 }

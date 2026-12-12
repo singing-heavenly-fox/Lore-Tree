@@ -18,21 +18,21 @@ export default function SkillNode({ data }: SkillNodeProps) {
       bg: "bg-rpg-panel/60",
       glow: "shadow-[0_0_14px_rgba(75,85,99,0.25)]",
       text: "text-rpg-text-dimmed",
-      cursor: "cursor-not-allowed",
+      cursor: "cursor-pointer hover:border-rpg-border-hover hover:shadow-[0_0_20px_rgba(75,85,99,0.35)]",
     },
     Available: {
-      border: "border-cyan-500/60",
-      bg: "bg-cyan-500/5",
-      glow: "shadow-[0_0_22px_rgba(6,182,212,0.35)] ring-1 ring-cyan-500/50",
-      text: "text-cyan-300",
-      cursor: "cursor-pointer hover:shadow-[0_0_28px_rgba(6,182,212,0.45)] hover:border-cyan-400/70",
+      border: "border-[color:var(--color-rpg-accent)]",
+      bg: "bg-[var(--color-rpg-accent-glow)]",
+      glow: "shadow-[0_0_22px_var(--color-rpg-accent-glow)] ring-1 ring-[color:var(--color-rpg-accent)]",
+      text: "text-[color:var(--color-rpg-accent)]",
+      cursor: "cursor-pointer hover:shadow-[0_0_28px_var(--color-rpg-accent-glow)] hover:border-[color:var(--color-rpg-accent)]",
     },
     Completed: {
-      border: "border-rpg-success/50",
-      bg: "bg-rpg-success-glow",
-      glow: "shadow-[0_0_18px_rgba(52,211,153,0.25)] ring-1 ring-rpg-success/40",
+      border: "border-[color:var(--color-rpg-success)]",
+      bg: "bg-[var(--color-rpg-success-glow)]",
+      glow: "shadow-[0_0_18px_var(--color-rpg-success-glow)] ring-1 ring-[color:var(--color-rpg-success)]",
       text: "text-rpg-text",
-      cursor: "cursor-pointer hover:shadow-[0_0_24px_rgba(52,211,153,0.35)]",
+      cursor: "cursor-pointer hover:shadow-[0_0_24px_var(--color-rpg-success-glow)]",
     },
   };
 
@@ -40,27 +40,35 @@ export default function SkillNode({ data }: SkillNodeProps) {
 
   return (
     <div
-      className={`w-[260px] rounded-2xl border p-5 relative overflow-hidden ${s.bg} ${s.border} ${s.glow} ${s.cursor} transition-all duration-300`}
+      className={`group w-[260px] select-none rounded-2xl border p-5 relative overflow-hidden ${s.bg} ${s.border} ${s.glow} ${s.cursor} transition-all duration-300 hover:-translate-y-0.5`}
     >
-      <div className="absolute top-0 left-0 right-0 h-1.5" />
+      <div
+        className="absolute top-0 left-0 right-0 h-1.5"
+        style={{
+          background:
+            node.status === "Locked"
+              ? "var(--color-rpg-border)"
+              : node.status === "Available"
+                ? "linear-gradient(90deg, transparent, var(--color-rpg-accent), transparent)"
+                : "linear-gradient(90deg, transparent, var(--color-rpg-success), transparent)",
+        }}
+      />
       {/* Glowing corner flourishes */}
-      <div className={`absolute top-2 left-2 w-3 h-3 border-t border-l ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_rgba(6,182,212,0.45)]" : ""}`} />
-      <div className={`absolute top-2 right-2 w-3 h-3 border-t border-r ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_rgba(6,182,212,0.45)]" : ""}`} />
-      <div className={`absolute bottom-2 left-2 w-3 h-3 border-b border-l ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_rgba(6,182,212,0.45)]" : ""}`} />
-      <div className={`absolute bottom-2 right-2 w-3 h-3 border-b border-r ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_rgba(6,182,212,0.45)]" : ""}`} />
+      <div className={`absolute top-2 left-2 w-3 h-3 border-t border-l ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_var(--color-rpg-accent-glow)]" : ""}`} />
+      <div className={`absolute top-2 right-2 w-3 h-3 border-t border-r ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_var(--color-rpg-accent-glow)]" : ""}`} />
+      <div className={`absolute bottom-2 left-2 w-3 h-3 border-b border-l ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_var(--color-rpg-accent-glow)]" : ""}`} />
+      <div className={`absolute bottom-2 right-2 w-3 h-3 border-b border-r ${s.border} ${node.status === "Available" ? "shadow-[0_0_12px_var(--color-rpg-accent-glow)]" : ""}`} />
 
       <div className="flex items-center gap-2 mb-1">
-        <h3 className="text-sm font-semibold tracking-tight {s.text}">
+        <h3
+          className={`text-sm font-semibold tracking-tight truncate ${s.text}`}
+          title={node.title}
+        >
           {node.title}
         </h3>
         {node.status === "Completed" && (
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-rpg-success/20 text-rpg-success text-[10px] font-bold border border-rpg-success/40">
             ✔
-          </span>
-        )}
-        {node.status === "Available" && (
-          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-cyan-500/10 text-cyan-400 text-[10px] font-bold border border-cyan-500/50 shadow-[0_0_10px_rgba(6,182,212,0.35)]">
-            READY
           </span>
         )}
       </div>

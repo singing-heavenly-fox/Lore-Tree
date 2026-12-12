@@ -4,8 +4,10 @@ import {
   ReactFlow,
   ReactFlowProvider,
   Controls,
+  MiniMap,
   Background,
   BackgroundVariant,
+  MarkerType,
   useReactFlow,
   type Node,
   type Edge,
@@ -48,9 +50,15 @@ function TreeCanvasInner({
         type: "smoothstep",
         animated: false,
         style: {
-          stroke: "#253045",
+          stroke: "#475569",
           strokeWidth: 2,
-          opacity: 0.5,
+          opacity: 0.65,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: "#475569",
+          width: 18,
+          height: 18,
         },
       })),
     [tree.edges]
@@ -94,6 +102,17 @@ function TreeCanvasInner({
           color="#334155"
         />
         <Controls showZoom={true} />
+        <MiniMap
+          pannable
+          zoomable
+          nodeColor={(node) => {
+            const status = (node.data as NodeData).node.status;
+            if (status === "Completed") return "var(--color-rpg-success)";
+            if (status === "Available") return "var(--color-rpg-accent)";
+            return "#334155";
+          }}
+          maskColor="rgba(2, 6, 23, 0.7)"
+        />
       </ReactFlow>
     </div>
   );

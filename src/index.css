@@ -31,3 +31,93 @@ body {
   min-height: 100svh;
   background-color: #0b0f19;
 }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #253045 transparent;
+}
+
+button:not(:disabled),
+a,
+[role="button"],
+summary,
+label[for],
+select,
+input[type="checkbox"],
+input[type="radio"],
+input[type="file"] {
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled {
+  cursor: not-allowed;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #253045;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #374151;
+}
+
+.react-flow__controls {
+  overflow: hidden;
+  border: 1px solid #253045;
+  border-radius: 12px;
+  background: #111827;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.react-flow__controls-button {
+  border-bottom: 1px solid #253045;
+  background: #111827;
+  color: #94a3b8;
+  fill: #94a3b8;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+
+.react-flow__controls-button:hover {
+  background: #172136;
+  color: #e2e8f0;
+  fill: #e2e8f0;
+}
+
+.react-flow__minimap {
+  overflow: hidden;
+  border: 1px solid var(--color-rpg-border);
+  border-radius: 12px;
+  background: var(--color-rpg-panel);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.react-flow__minimap-mask {
+  fill: rgba(2, 6, 23, 0.7);
+}
+
+.react-flow__attribution {
+  background: transparent;
+}
+
+.react-flow__attribution a {
+  color: #475569;
+}
+
+.react-flow__edge-path {
+  transition: stroke 0.2s ease, opacity 0.2s ease;
+}
