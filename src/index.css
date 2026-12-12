@@ -10,31 +10,41 @@
   --color-rpg-text: #e2e8f0;
   --color-rpg-text-dim: #94a3b8;
   --color-rpg-text-dimmed: #64748b;
-  --color-rpg-accent: #818cf8;
-  --color-rpg-accent-glow: rgba(129, 140, 248, 0.12);
+  --color-rpg-accent: #22d3ee;
+  --color-rpg-accent-glow: rgba(34, 211, 238, 0.14);
   --color-rpg-success: #34d399;
   --color-rpg-success-glow: rgba(52, 211, 153, 0.12);
   --color-rpg-warning: #fbbf24;
   --color-rpg-warning-glow: rgba(251, 191, 36, 0.12);
 }
 
+html {
+  color-scheme: dark;
+}
+
 body {
   margin: 0;
-  background-color: #0b0f19;
-  color: #e2e8f0;
+  background-color: var(--color-rpg-bg);
+  color: var(--color-rpg-text);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     sans-serif;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 #root {
   min-height: 100svh;
-  background-color: #0b0f19;
+  background-color: var(--color-rpg-bg);
+}
+
+::selection {
+  background: var(--color-rpg-accent);
+  color: var(--color-rpg-bg);
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: #253045 transparent;
+  scrollbar-color: var(--color-rpg-border) transparent;
 }
 
 button:not(:disabled),
@@ -54,6 +64,16 @@ input:disabled {
   cursor: not-allowed;
 }
 
+input,
+textarea,
+select {
+  color-scheme: dark;
+}
+
+.react-flow__node {
+  transition: opacity 0.2s ease;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -64,12 +84,12 @@ input:disabled {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #253045;
+  background: var(--color-rpg-border);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #374151;
+  background: var(--color-rpg-border-hover);
 }
 
 .react-flow,
@@ -79,17 +99,17 @@ input:disabled {
 
 .react-flow__controls {
   overflow: hidden;
-  border: 1px solid #253045;
+  border: 1px solid var(--color-rpg-border);
   border-radius: 12px;
-  background: #111827;
+  background: var(--color-rpg-panel);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 }
 
 .react-flow__controls-button {
-  border-bottom: 1px solid #253045;
-  background: #111827;
-  color: #94a3b8;
-  fill: #94a3b8;
+  border-bottom: 1px solid var(--color-rpg-border);
+  background: var(--color-rpg-panel);
+  color: var(--color-rpg-text-dim);
+  fill: var(--color-rpg-text-dim);
   transition: background 0.15s ease, color 0.15s ease;
 }
 
@@ -98,9 +118,9 @@ input:disabled {
 }
 
 .react-flow__controls-button:hover {
-  background: #172136;
-  color: #e2e8f0;
-  fill: #e2e8f0;
+  background: var(--color-rpg-panel-hover);
+  color: var(--color-rpg-text);
+  fill: var(--color-rpg-text);
 }
 
 .react-flow__minimap {
@@ -120,7 +140,7 @@ input:disabled {
 }
 
 .react-flow__attribution a {
-  color: #475569;
+  color: var(--color-rpg-text-dimmed);
 }
 
 .react-flow__edge-path {

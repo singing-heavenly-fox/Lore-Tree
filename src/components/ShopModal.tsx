@@ -533,7 +533,8 @@ export default function ShopModal({
             </div>
             <p className="text-[10px] leading-relaxed text-rpg-text-dimmed">
               This erases every tree, note, XP total, theme or pattern
-              unlock, streak, and shield. Your Gemini API key stays saved. Type{" "}
+              unlock, streak, and shield. Your AI provider and YouTube API
+              settings stay saved. Type{" "}
               <span className="font-mono font-bold text-red-300">
                 RESET EVERYTHING
               </span>{" "}

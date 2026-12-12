@@ -20,18 +20,21 @@ import type { SkillTree } from "../types/tree";
 import { copyTextToClipboard } from "../utils/clipboard";
 import {
   buildAiPrompt,
-  DEFAULT_GEMINI_MODEL,
   findYouTubeUrl,
   generateSkillTreeFromText,
   getCleanYouTubeUrl,
   isOnlyYouTubeUrl,
-  loadGeminiApiKey,
-  loadGeminiModel,
   loadYouTubeApiKey,
-  saveGeminiApiKey,
-  saveGeminiModel,
   saveYouTubeApiKey,
 } from "../utils/aiGenerator";
+import { loadAIConfig, saveAIConfig } from "../utils/storage";
+import {
+  AI_PROVIDER_ORDER,
+  AI_PROVIDER_PRESETS,
+  type AIConfig,
+  type AIProviderId,
+  type AIProviderSettings,
+} from "../utils/providers";
 import { extractPdfText } from "../utils/pdf";
 
 interface GenerateModalProps {
@@ -49,10 +52,15 @@ export default function GenerateModal({
   const [pdfName, setPdfName] = useState("");
   const [pdfBusy, setPdfBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [apiKey, setApiKey] = useState(() => loadGeminiApiKey());
-  const [apiKeyDraft, setApiKeyDraft] = useState(() => loadGeminiApiKey());
-  const [model, setModel] = useState(() => loadGeminiModel());
-  const [modelDraft, setModelDraft] = useState(() => loadGeminiModel());
+  const [savedConfig, setSavedConfig] = useState<AIConfig>(() =>
+    loadAIConfig()
+  );
+  const [providerDraft, setProviderDraft] = useState<AIProviderId>(
+    savedConfig.activeProvider
+  );
+  const [providerDrafts, setProviderDrafts] = useState<
+    Record<AIProviderId, AIProviderSettings>
+  >(savedConfig.providers);
   const [youtubeApiKeyDraft, setYoutubeApiKeyDraft] = useState(() =>
     loadYouTubeApiKey()
   );
@@ -60,6 +68,14 @@ export default function GenerateModal({
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const draftPreset = AI_PROVIDER_PRESETS[providerDraft];
+  const draftSettings = providerDrafts[providerDraft];
+  const activePreset = AI_PROVIDER_PRESETS[savedConfig.activeProvider];
+  const activeSettings = savedConfig.providers[savedConfig.activeProvider];
+  const activeModel =
+    activeSettings.model.trim() || activePreset.defaultModel || "not set";
+  const activeApiKey = activeSettings.apiKey.trim();
 
   const handlePdfUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -103,12 +119,39 @@ export default function GenerateModal({
     setError("");
   };
 
+  const updateProviderDraft = (patch: Partial<AIProviderSettings>) => {
+    setProviderDrafts((previous) => ({
+      ...previous,
+      [providerDraft]: {
+        ...previous[providerDraft],
+        ...patch,
+      },
+    }));
+  };
+
+  const handleProviderChange = (nextProvider: AIProviderId) => {
+    const preset = AI_PROVIDER_PRESETS[nextProvider];
+    setProviderDraft(nextProvider);
+    setProviderDrafts((previous) => ({
+      ...previous,
+      [nextProvider]: {
+        ...previous[nextProvider],
+        model: previous[nextProvider].model || preset.defaultModel,
+        baseUrl:
+          previous[nextProvider].baseUrl ||
+          (nextProvider === "custom" ? "" : preset.baseUrl),
+      },
+    }));
+  };
+
   const handleSaveSettings = () => {
-    saveGeminiApiKey(apiKeyDraft);
-    saveGeminiModel(modelDraft);
+    const nextConfig: AIConfig = {
+      activeProvider: providerDraft,
+      providers: providerDrafts,
+    };
+    saveAIConfig(nextConfig);
+    setSavedConfig(nextConfig);
     saveYouTubeApiKey(youtubeApiKeyDraft);
-    setApiKey(apiKeyDraft.trim());
-    setModel(modelDraft.trim() || DEFAULT_GEMINI_MODEL);
     setSettingsOpen(false);
   };
 
@@ -127,7 +170,7 @@ export default function GenerateModal({
     setError("");
     setGenerating(true);
     try {
-      const tree = await generateSkillTreeFromText(sourceText, apiKey, model);
+      const tree = await generateSkillTreeFromText(sourceText);
       onTreeGenerated(tree);
       setSourceText("");
       setPdfName("");
@@ -157,7 +200,7 @@ export default function GenerateModal({
           <div className="flex items-center gap-1">
             <button
               onClick={() => setSettingsOpen((open) => !open)}
-              title="Gemini API settings"
+              title="AI provider settings"
               className={`w-7 h-7 rounded-lg flex items-center justify-center transition ${
                 settingsOpen
                   ? "bg-rpg-accent/15 text-rpg-accent"
@@ -180,27 +223,85 @@ export default function GenerateModal({
             <div className="rounded-xl border border-rpg-accent/30 bg-rpg-accent/5 p-3.5 space-y-3">
               <div className="space-y-2">
                 <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
-                  Gemini API key
+                  Provider
+                </label>
+                <select
+                  value={providerDraft}
+                  onChange={(event) =>
+                    handleProviderChange(event.target.value as AIProviderId)
+                  }
+                  style={{ colorScheme: "dark" }}
+                  className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/60 text-rpg-text text-sm focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                >
+                  {AI_PROVIDER_ORDER.map((providerId) => (
+                    <option key={providerId} value={providerId}>
+                      {AI_PROVIDER_PRESETS[providerId].label}
+                    </option>
+                  ))}
+                </select>
+                {providerDraft !== "custom" && (
+                  <p className="text-[9px] text-rpg-text-dimmed font-mono truncate">
+                    {draftPreset.baseUrl}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
+                  {draftPreset.label} API key{" "}
+                  {!draftPreset.requiresApiKey && (
+                    <span className="font-normal text-rpg-text-dimmed">
+                      (optional)
+                    </span>
+                  )}
                 </label>
                 <input
                   type="password"
-                  value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
-                  placeholder="AIza..."
+                  value={draftSettings.apiKey}
+                  onChange={(event) =>
+                    updateProviderDraft({ apiKey: event.target.value })
+                  }
+                  placeholder={
+                    providerDraft === "custom"
+                      ? "Optional for local Ollama"
+                      : providerDraft === "gemini"
+                        ? "AIza..."
+                        : "sk-..."
+                  }
                   className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/60 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
                 />
               </div>
+
               <div className="space-y-2">
                 <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
                   Model
                 </label>
                 <input
-                  value={modelDraft}
-                  onChange={(e) => setModelDraft(e.target.value)}
-                  placeholder={DEFAULT_GEMINI_MODEL}
+                  value={draftSettings.model}
+                  onChange={(event) =>
+                    updateProviderDraft({ model: event.target.value })
+                  }
+                  placeholder={draftPreset.defaultModel || "e.g. llama3.2"}
                   className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/60 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
                 />
               </div>
+
+              {providerDraft === "custom" && (
+                <div className="space-y-2">
+                  <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
+                    Base URL
+                  </label>
+                  <input
+                    value={draftSettings.baseUrl}
+                    onChange={(event) =>
+                      updateProviderDraft({ baseUrl: event.target.value })
+                    }
+                    placeholder="http://localhost:11434/v1"
+                    className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/60 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                  />
+                </div>
+              )}
+
               <div className="space-y-2">
                 <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
                   YouTube Data API key{" "}
@@ -216,10 +317,11 @@ export default function GenerateModal({
                   className="w-full p-3 rounded-xl border border-rpg-border bg-rpg-panel/60 text-rpg-text text-sm font-mono focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
                 />
               </div>
+
               <div className="flex items-center justify-between gap-3">
                 <p className="text-[10px] text-rpg-text-dimmed leading-relaxed">
-                  Stored only in this browser&apos;s localStorage. Never
-                  bundled into the app.
+                  Each provider is stored separately in this browser&apos;s
+                  localStorage. Never bundled into the app.
                 </p>
                 <button
                   onClick={handleSaveSettings}
@@ -304,27 +406,39 @@ export default function GenerateModal({
             </div>
           )}
 
-          {!apiKey && (
+          {!activeApiKey && savedConfig.activeProvider !== "custom" && (
             <p className="text-[10px] text-rpg-text-dimmed">
-              Add a Gemini API key with the gear icon to generate automatically,
-              or copy the AI prompt and run it yourself.
+              Add a {activePreset.label} API key with the gear icon to generate
+              automatically, or copy the AI prompt and run it yourself.
             </p>
           )}
         </div>
 
-        <div className="p-4 border-t border-rpg-border flex items-center justify-between gap-2">
-          <button
-            onClick={handleCopyPrompt}
-            disabled={!sourceText.trim()}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {copied ? (
-              <Check className="h-4 w-4 text-rpg-success" />
-            ) : (
-              <Copy className="h-4 w-4" />
-            )}
-            {copied ? "Prompt Copied" : "Copy AI Prompt"}
-          </button>
+        <div className="p-4 border-t border-rpg-border flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <button
+              onClick={handleCopyPrompt}
+              disabled={!sourceText.trim()}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {copied ? (
+                <Check className="h-4 w-4 text-rpg-success" />
+              ) : (
+                <Copy className="h-4 w-4" />
+              )}
+              {copied ? "Prompt Copied" : "Copy AI Prompt"}
+            </button>
+
+            <span
+              className="flex items-center gap-1 rounded-full border border-rpg-border bg-rpg-panel/50 px-2 py-1 text-[9px] text-rpg-text-dimmed max-w-[300px]"
+              title={`Using ${activePreset.label} · ${activeModel}`}
+            >
+              <Sparkles className="h-3 w-3 shrink-0 text-rpg-accent" />
+              <span className="truncate">
+                Using: {activePreset.label} · {activeModel}
+              </span>
+            </span>
+          </div>
 
           <div className="flex items-center gap-2">
             <button
@@ -335,7 +449,11 @@ export default function GenerateModal({
             </button>
             <button
               onClick={handleGenerate}
-              disabled={!sourceText.trim() || !apiKey || generating}
+              disabled={
+                !sourceText.trim() ||
+                generating ||
+                (!activeApiKey && savedConfig.activeProvider !== "custom")
+              }
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-medium text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
             >
               {generating ? (

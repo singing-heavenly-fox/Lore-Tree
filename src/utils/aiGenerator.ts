@@ -1,12 +1,17 @@
-// Gemini-powered SkillTree generation and boss-fight quizzes
+// Multi-provider AI generation for trees, quizzes, and recall tools
 import type { SkillNode, SkillTree } from "../types/tree";
 import { normalizeSkillTree } from "./tree";
 import { parseTimestampToSeconds, parseYouTubeUrl } from "./youtube";
+import { getActiveProvider, loadAIConfig, saveAIConfig } from "./storage";
+import {
+  AI_PROVIDER_PRESETS,
+  type AIProviderId,
+  type AIProviderSettings,
+} from "./providers";
 
-const API_KEY_STORAGE_KEY = "gemini-api-key";
-const MODEL_STORAGE_KEY = "gemini-model";
 const YOUTUBE_API_KEY_STORAGE_KEY = "youtube-data-api-key";
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_MODEL =
+  AI_PROVIDER_PRESETS.gemini.defaultModel;
 
 function getGeminiEndpoint(model: string): string {
   const selectedModel =
@@ -291,43 +296,45 @@ ${sourceText}`;
 }
 
 export function loadGeminiApiKey(): string {
-  try {
-    return localStorage.getItem(API_KEY_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
+  return loadAIConfig().providers.gemini.apiKey;
 }
 
 export function saveGeminiApiKey(apiKey: string): void {
-  const trimmed = apiKey.trim();
-  if (trimmed) {
-    localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
-  } else {
-    localStorage.removeItem(API_KEY_STORAGE_KEY);
-  }
+  const config = loadAIConfig();
+  config.providers.gemini = {
+    ...config.providers.gemini,
+    apiKey: apiKey.trim(),
+  };
+  saveAIConfig(config);
 }
 
 export function loadGeminiModel(): string {
-  try {
-    return localStorage.getItem(MODEL_STORAGE_KEY)?.trim() || DEFAULT_GEMINI_MODEL;
-  } catch {
-    return DEFAULT_GEMINI_MODEL;
-  }
+  return (
+    loadAIConfig().providers.gemini.model.trim() || DEFAULT_GEMINI_MODEL
+  );
 }
 
 export function saveGeminiModel(model: string): void {
-  const trimmed = model.trim();
-  if (trimmed) {
-    localStorage.setItem(MODEL_STORAGE_KEY, trimmed);
-  } else {
-    localStorage.removeItem(MODEL_STORAGE_KEY);
-  }
+  const config = loadAIConfig();
+  config.providers.gemini = {
+    ...config.providers.gemini,
+    model: model.trim() || DEFAULT_GEMINI_MODEL,
+  };
+  saveAIConfig(config);
 }
 
 interface GeminiResponse {
   candidates?: {
     content?: {
       parts?: { text?: string }[];
+    };
+  }[];
+}
+
+interface OpenAICompatibleResponse {
+  choices?: {
+    message?: {
+      content?: string;
     };
   }[];
 }
@@ -341,22 +348,201 @@ function parseJsonResponse(raw: string): unknown {
   return JSON.parse(withoutFence);
 }
 
-export async function generateSkillTreeFromText(
-  sourceText: string,
-  apiKey: string,
-  model: string = loadGeminiModel()
-): Promise<SkillTree> {
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey) {
-    throw new Error("Add a Gemini API key in Settings first.");
+interface StructuredJsonRequest {
+  systemPrompt: string;
+  userText: string;
+  geminiParts?: GeminiPart[];
+  maxOutputTokens?: number;
+  temperature?: number;
+}
+
+async function requestGeminiJson(
+  request: StructuredJsonRequest,
+  settings: AIProviderSettings,
+  model: string
+): Promise<unknown> {
+  const apiKey = settings.apiKey.trim();
+  if (!apiKey) {
+    throw new Error("Gemini API key is missing in Settings.");
   }
 
+  const endpoint = getGeminiEndpoint(model);
+  const parts = request.geminiParts ?? [{ text: request.userText }];
+  const maxOutputTokens = request.maxOutputTokens ?? 4096;
+  const temperature = request.temperature ?? 0.7;
+
+  const send = (requestParts: GeminiPart[], useGrounding = false) =>
+    fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: request.systemPrompt }],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: requestParts,
+          },
+        ],
+        ...(useGrounding ? { tools: [{ googleSearch: {} }] } : {}),
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature,
+          maxOutputTokens,
+        },
+      }),
+    });
+
+  let response = await send(parts);
+  const hasNativePart = parts.some((part) => "fileData" in part);
+
+  if (
+    !response.ok &&
+    hasNativePart &&
+    (response.status === 400 || response.status === 404)
+  ) {
+    const textOnlyParts: GeminiPart[] = [
+      {
+        text: `${request.userText}
+
+Native YouTube video input was unavailable. Use the title and channel metadata above as the authoritative subject.`,
+      },
+    ];
+    response = await send(textOnlyParts, true);
+    if (!response.ok) {
+      response = await send(textOnlyParts, false);
+    }
+  }
+
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 240);
+    throw new Error(
+      `Gemini request failed (${response.status}). ${detail || "Check your API key."}`
+    );
+  }
+
+  const data = (await response.json()) as GeminiResponse;
+  const raw = data.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text ?? "")
+    .join("")
+    .trim();
+
+  if (!raw) {
+    throw new Error("Gemini returned an empty response. Try again.");
+  }
+
+  try {
+    return parseJsonResponse(raw);
+  } catch {
+    throw new Error("Gemini returned invalid JSON. Try again.");
+  }
+}
+
+async function requestOpenAICompatibleJson(
+  providerId: AIProviderId,
+  settings: AIProviderSettings,
+  request: StructuredJsonRequest
+): Promise<unknown> {
+  const preset = AI_PROVIDER_PRESETS[providerId];
+  const apiKey = settings.apiKey.trim();
+  if (preset.requiresApiKey && !apiKey) {
+    throw new Error(`${preset.label} API key is missing in Settings.`);
+  }
+
+  const baseUrl = (settings.baseUrl || preset.baseUrl).replace(/\/+$/, "");
+  if (!baseUrl) {
+    throw new Error(
+      "Set a Base URL for the Custom provider (for example http://localhost:11434/v1)."
+    );
+  }
+
+  const model = settings.model.trim() || preset.defaultModel;
+  if (!model) {
+    throw new Error("Set a model name for the Custom provider in Settings.");
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (providerId === "openrouter") headers["X-Title"] = "LoreTree";
+
+  const body: Record<string, unknown> = {
+    model,
+    messages: [
+      { role: "system", content: request.systemPrompt },
+      { role: "user", content: request.userText },
+    ],
+    temperature: request.temperature ?? 0.7,
+    max_tokens: request.maxOutputTokens ?? 4096,
+    response_format: { type: "json_object" },
+  };
+
+  const send = (payload: Record<string, unknown>) =>
+    fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+
+  let response = await send(body);
+
+  if (response.status === 400) {
+    const detail = await response.text();
+    if (/response_format/i.test(detail)) {
+      const withoutFormat = { ...body };
+      delete withoutFormat.response_format;
+      response = await send(withoutFormat);
+    } else {
+      throw new Error(
+        `${preset.label} request failed (400). ${detail.slice(0, 240)}`
+      );
+    }
+  }
+
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 240);
+    throw new Error(
+      `${preset.label} request failed (${response.status}). ${detail || "Check your provider settings."}`
+    );
+  }
+
+  const data = (await response.json()) as OpenAICompatibleResponse;
+  const raw = data.choices?.[0]?.message?.content?.trim();
+  if (!raw) {
+    throw new Error(`${preset.label} returned an empty response. Try again.`);
+  }
+
+  try {
+    return parseJsonResponse(raw);
+  } catch {
+    throw new Error(`${preset.label} returned invalid JSON. Try again.`);
+  }
+}
+
+export async function requestStructuredJson(
+  request: StructuredJsonRequest
+): Promise<unknown> {
+  const { id, settings } = getActiveProvider();
+  const preset = AI_PROVIDER_PRESETS[id];
+  const model = settings.model.trim() || preset.defaultModel;
+
+  if (id === "gemini") {
+    return requestGeminiJson(request, settings, model);
+  }
+
+  return requestOpenAICompatibleJson(id, settings, request);
+}
+
+export async function generateSkillTreeFromText(
+  sourceText: string
+): Promise<SkillTree> {
   const trimmedText = sourceText.trim();
   if (!trimmedText) {
     throw new Error("Paste a syllabus or playlist before generating.");
   }
 
-  const endpoint = getGeminiEndpoint(model);
   const youtubeLink = findYouTubeUrl(trimmedText);
   let youtube: YouTubeMetadata | null = null;
 
@@ -422,84 +608,23 @@ URL: ${youtube.url}${chapterText}`
     : "";
   const textPart = `${trimmedText}${metadataText}`;
 
-  const parts: GeminiPart[] = [{ text: textPart }];
+  const geminiParts: GeminiPart[] = [{ text: textPart }];
   if (youtube) {
-    parts.push({ fileData: { fileUri: youtube.url } });
+    geminiParts.push({ fileData: { fileUri: youtube.url } });
   }
 
-  const requestTree = (requestParts: GeminiPart[], useGrounding: boolean) =>
-    fetch(`${endpoint}?key=${encodeURIComponent(trimmedKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: requestParts,
-          },
-        ],
-        ...(useGrounding ? { tools: [{ googleSearch: {} }] } : {}),
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.7,
-          maxOutputTokens: 8192,
-        },
-      }),
-    });
-
-  let response = await requestTree(parts, false);
-
-  // Some models reject native YouTube fileData. Retry text-only with the
-  // fetched title/channel, using Google Search grounding when available.
-  if (
-    !response.ok &&
-    youtube &&
-    (response.status === 400 || response.status === 404)
-  ) {
-    const textOnlyParts: GeminiPart[] = [
-      {
-        text: `${textPart}
-
-Native YouTube video input was unavailable. Use the title and channel metadata above as the authoritative subject.`,
-      },
-    ];
-    response = await requestTree(textOnlyParts, true);
-    if (!response.ok) {
-      response = await requestTree(textOnlyParts, false);
-    }
-  }
-
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 240);
-    throw new Error(
-      `Gemini request failed (${response.status}). ${detail || "Check your API key."}`
-    );
-  }
-
-  const data = (await response.json()) as GeminiResponse;
-  const raw = data.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? "")
-    .join("")
-    .trim();
-
-  if (!raw) {
-    throw new Error("Gemini returned an empty response. Try again.");
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = parseJsonResponse(raw);
-  } catch {
-    throw new Error("Gemini returned invalid JSON. Try again.");
-  }
+  const parsed = await requestStructuredJson({
+    systemPrompt,
+    userText: textPart,
+    geminiParts,
+    maxOutputTokens: 8192,
+    temperature: 0.7,
+  });
 
   const tree = normalizeSkillTree(parsed);
   if (!tree) {
     throw new Error(
-      "Gemini returned JSON that is not a valid SkillTree (it needs an id, title, and nodes)."
+      "The AI returned JSON that is not a valid SkillTree (it needs an id, title, and nodes)."
     );
   }
 
@@ -589,12 +714,6 @@ export async function generateNodeQuiz(
   node: SkillNode,
   treeTitle: string
 ): Promise<QuizQuestion[]> {
-  const apiKey = loadGeminiApiKey();
-  if (!apiKey) {
-    throw new Error("Add a Gemini API key in Settings first.");
-  }
-
-  const endpoint = getGeminiEndpoint(loadGeminiModel());
   const nodeContext = [
     `Tree: ${treeTitle}`,
     `Skill: ${node.title}`,
@@ -602,53 +721,12 @@ export async function generateNodeQuiz(
     `User notes: ${node.notes.trim() || "No user notes."}`,
   ].join("\n");
 
-  const response = await fetch(
-    `${endpoint}?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: QUIZ_SYSTEM_PROMPT }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: nodeContext }],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.8,
-          maxOutputTokens: 2048,
-        },
-      }),
-    }
-  );
-
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 240);
-    throw new Error(
-      `Gemini request failed (${response.status}). ${detail || "Check your API key."}`
-    );
-  }
-
-  const data = (await response.json()) as GeminiResponse;
-  const raw = data.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? "")
-    .join("")
-    .trim();
-
-  if (!raw) {
-    throw new Error("Gemini returned an empty quiz. Try again.");
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = parseJsonResponse(raw);
-  } catch {
-    throw new Error("Gemini returned invalid quiz JSON. Try again.");
-  }
+  const parsed = await requestStructuredJson({
+    systemPrompt: QUIZ_SYSTEM_PROMPT,
+    userText: nodeContext,
+    maxOutputTokens: 2048,
+    temperature: 0.8,
+  });
 
   return normalizeQuiz(parsed);
 }
@@ -713,64 +791,18 @@ async function requestNodeJson(
   node: SkillNode,
   maxOutputTokens: number
 ): Promise<unknown> {
-  const apiKey = loadGeminiApiKey();
-  if (!apiKey) {
-    throw new Error("Add a Gemini API key in Settings first.");
-  }
-
-  const endpoint = getGeminiEndpoint(loadGeminiModel());
   const nodeContext = [
     `Skill: ${node.title}`,
     `Summary: ${node.description || "No summary provided."}`,
     `User notes: ${node.notes.trim() || "No user notes."}`,
   ].join("\n");
 
-  const response = await fetch(
-    `${endpoint}?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: nodeContext }],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.8,
-          maxOutputTokens,
-        },
-      }),
-    }
-  );
-
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 240);
-    throw new Error(
-      `Gemini request failed (${response.status}). ${detail || "Check your API key."}`
-    );
-  }
-
-  const data = (await response.json()) as GeminiResponse;
-  const raw = data.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? "")
-    .join("")
-    .trim();
-
-  if (!raw) {
-    throw new Error("Gemini returned an empty response. Try again.");
-  }
-
-  try {
-    return parseJsonResponse(raw);
-  } catch {
-    throw new Error("Gemini returned invalid JSON. Try again.");
-  }
+  return requestStructuredJson({
+    systemPrompt,
+    userText: nodeContext,
+    maxOutputTokens,
+    temperature: 0.8,
+  });
 }
 
 function normalizePracticeProblems(value: unknown): PracticeProblem[] {

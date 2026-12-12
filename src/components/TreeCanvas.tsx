@@ -50,6 +50,8 @@ const FILTERS: { id: NodeFilter; label: string }[] = [
   { id: "has-notes", label: "Has Notes" },
 ];
 
+const NODE_TYPES = { skillNode: SkillNodeComponent };
+
 function loadFxEnabled(): boolean {
   try {
     const saved = localStorage.getItem(FX_STORAGE_KEY);
@@ -274,7 +276,7 @@ function TreeCanvasInner({
         <ReactFlow
           nodes={nodes}
           edges={edges}
-          nodeTypes={{ skillNode: SkillNodeComponent }}
+          nodeTypes={NODE_TYPES}
           onNodeClick={(_event, node) => onNodeClick(node.id)}
           fitView
           panOnScroll

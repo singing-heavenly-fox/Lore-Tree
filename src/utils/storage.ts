@@ -3,12 +3,24 @@ import type { SkillTree, UserProgress } from "../types/tree";
 import { normalizeSkillTree } from "./tree";
 import { DEFAULT_THEME_ID } from "./themes";
 import { DEFAULT_PATTERN_ID } from "./patterns";
+import {
+  AI_PROVIDER_ORDER,
+  AI_PROVIDER_PRESETS,
+  createDefaultAIConfig,
+  isAIProviderId,
+  type AIConfig,
+  type AIProviderId,
+  type AIProviderSettings,
+} from "./providers";
 
 const LIBRARY_STORAGE_KEY = "skill-tree-library";
 const LEGACY_TREE_STORAGE_KEY = "skill-tree";
 const PROGRESS_STORAGE_KEY = "skill-tree-progress";
 const RESOURCE_URLS_STORAGE_KEY = "skill-tree-resource-urls";
 const PROFILE_STORAGE_KEY = "skill-tree-profile";
+const AI_CONFIG_STORAGE_KEY = "ai-provider-settings";
+const LEGACY_GEMINI_KEY_STORAGE_KEY = "gemini-api-key";
+const LEGACY_GEMINI_MODEL_STORAGE_KEY = "gemini-model";
 
 export interface Profile {
   lifetimeXp: number;
@@ -325,6 +337,107 @@ export function hardResetAll(): void {
   localStorage.removeItem(PROGRESS_STORAGE_KEY);
   localStorage.removeItem(RESOURCE_URLS_STORAGE_KEY);
   localStorage.removeItem(PROFILE_STORAGE_KEY);
+}
+
+function normalizeProviderSettings(
+  value: unknown,
+  providerId: AIProviderId,
+  fallback: AIProviderSettings
+): AIProviderSettings {
+  const preset = AI_PROVIDER_PRESETS[providerId];
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return fallback;
+  }
+
+  const record = value as Record<string, unknown>;
+  return {
+    apiKey:
+      typeof record.apiKey === "string" ? record.apiKey : fallback.apiKey,
+    model:
+      typeof record.model === "string" && record.model.trim()
+        ? record.model
+        : preset.defaultModel,
+    baseUrl:
+      typeof record.baseUrl === "string"
+        ? record.baseUrl
+        : providerId === "custom"
+          ? ""
+          : preset.baseUrl,
+  };
+}
+
+export function loadAIConfig(): AIConfig {
+  const fallback = createDefaultAIConfig();
+
+  try {
+    const raw = localStorage.getItem(AI_CONFIG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        const providerRecord =
+          record.providers &&
+          typeof record.providers === "object" &&
+          !Array.isArray(record.providers)
+            ? (record.providers as Record<string, unknown>)
+            : {};
+
+        const providers = {} as Record<AIProviderId, AIProviderSettings>;
+        for (const providerId of AI_PROVIDER_ORDER) {
+          providers[providerId] = normalizeProviderSettings(
+            providerRecord[providerId],
+            providerId,
+            fallback.providers[providerId]
+          );
+        }
+
+        return {
+          activeProvider: isAIProviderId(record.activeProvider)
+            ? record.activeProvider
+            : fallback.activeProvider,
+          providers,
+        };
+      }
+    }
+  } catch {
+    // Fall through to legacy migration / defaults.
+  }
+
+  // One-time migration of the old Gemini-only settings.
+  try {
+    const legacyKey =
+      localStorage.getItem(LEGACY_GEMINI_KEY_STORAGE_KEY)?.trim() ?? "";
+    const legacyModel =
+      localStorage.getItem(LEGACY_GEMINI_MODEL_STORAGE_KEY)?.trim() ?? "";
+    if (legacyKey || legacyModel) {
+      const migrated = createDefaultAIConfig();
+      migrated.providers.gemini = {
+        apiKey: legacyKey,
+        model: legacyModel || AI_PROVIDER_PRESETS.gemini.defaultModel,
+        baseUrl: AI_PROVIDER_PRESETS.gemini.baseUrl,
+      };
+      saveAIConfig(migrated);
+      return migrated;
+    }
+  } catch {
+    // Ignore storage failures and use defaults.
+  }
+
+  return fallback;
+}
+
+export function saveAIConfig(config: AIConfig): void {
+  localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify(config));
+}
+
+export function getActiveProvider(config: AIConfig = loadAIConfig()): {
+  id: AIProviderId;
+  settings: AIProviderSettings;
+} {
+  return {
+    id: config.activeProvider,
+    settings: config.providers[config.activeProvider],
+  };
 }
 
 export interface LoreTreeBackup {
