@@ -159,6 +159,9 @@ export default function LorebookModal({
       null
   );
   const [notesMode, setNotesMode] = useState<"edit" | "preview">("preview");
+  const [mobileNotesOpen, setMobileNotesOpen] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressFlipRef = useRef(false);
 
   const [cramFilter, setCramFilter] = useState<CramFilter>("all");
   const [deck, setDeck] = useState<CramCard[]>(() => buildDeck(tree, "all"));
@@ -574,10 +577,10 @@ export default function LorebookModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
 
-      <div className="relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl">
+      <div className="relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0">
         <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -628,8 +631,26 @@ export default function LorebookModal({
 
         {activeTab === "notes" ? (
           <div className="flex flex-1 min-h-0 flex-col">
+            <button
+              onClick={() => setMobileNotesOpen((open) => !open)}
+              className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-rpg-border bg-rpg-panel/60 px-4 text-[10px] font-bold text-rpg-text md:hidden"
+            >
+              <span className="flex items-center gap-1.5">
+                <FileText className="h-3.5 w-3.5 text-rpg-accent" />
+                All Notes ({writtenNotes.length})
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${
+                  mobileNotesOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
             <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-hidden">
-              <aside className="lg:col-span-4 min-h-0 overflow-y-auto border-b lg:border-b-0 lg:border-r border-rpg-border p-4 space-y-3">
+              <aside
+                className={`lg:col-span-4 min-h-0 overflow-y-auto border-b lg:border-b-0 lg:border-r border-rpg-border p-4 space-y-3 max-md:max-h-[45vh] ${
+                  mobileNotesOpen ? "" : "max-md:hidden"
+                }`}
+              >
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-rpg-text-dimmed" />
@@ -683,6 +704,7 @@ export default function LorebookModal({
                         onClick={() => {
                           setSelectedNodeId(node.id);
                           setContinuousView(false);
+                          setMobileNotesOpen(false);
                         }}
                         className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left transition ${
                           selectedNodeId === node.id && !continuousView
@@ -1131,7 +1153,7 @@ export default function LorebookModal({
                     </button>
                     <button
                       onClick={onClose}
-                      className="px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
+                      className="px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                     >
                       Close
                     </button>
@@ -1152,8 +1174,39 @@ export default function LorebookModal({
                   </button>
 
                   <div
-                    onClick={() => setFlipped((previous) => !previous)}
-                    className="cram-card h-full w-full cursor-pointer select-none"
+                    onClick={() => {
+                      if (suppressFlipRef.current) {
+                        suppressFlipRef.current = false;
+                        return;
+                      }
+                      setFlipped((previous) => !previous);
+                    }}
+                    onTouchStart={(event) => {
+                      const touch = event.touches[0];
+                      touchStartRef.current = {
+                        x: touch.clientX,
+                        y: touch.clientY,
+                      };
+                    }}
+                    onTouchEnd={(event) => {
+                      const start = touchStartRef.current;
+                      touchStartRef.current = null;
+                      if (!start || !flipped || !currentCard || complete) return;
+
+                      const touch = event.changedTouches[0];
+                      const dx = touch.clientX - start.x;
+                      const dy = touch.clientY - start.y;
+                      if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy)) {
+                        return;
+                      }
+
+                      suppressFlipRef.current = true;
+                      window.setTimeout(() => {
+                        suppressFlipRef.current = false;
+                      }, 350);
+                      handleGrade(dx < 0 ? "again" : "good");
+                    }}
+                    className="cram-card h-full w-full cursor-pointer select-none touch-pan-y"
                   >
                     <div
                       className={`cram-card-inner relative h-full w-full ${
@@ -1252,7 +1305,7 @@ export default function LorebookModal({
                 <button
                   onClick={() => setFlipped(true)}
                   disabled={!currentCard || complete}
-                  className="w-full px-4 py-2.5 rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                  className="w-full px-4 py-2.5 rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition max-md:min-h-[48px]"
                 >
                   Reveal Answer (Space)
                 </button>
@@ -1260,19 +1313,19 @@ export default function LorebookModal({
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     onClick={() => handleGrade("again")}
-                    className="px-3 py-2 rounded-lg border border-red/30 bg-red/5 text-[10px] font-bold text-red-400 hover:bg-red/10 transition"
+                    className="px-3 py-2 rounded-lg border border-red/30 bg-red/5 text-[10px] font-bold text-red-400 hover:bg-red/10 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
                     1 · Again
                   </button>
                   <button
                     onClick={() => handleGrade("good")}
-                    className="px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
+                    className="px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
                     2 · Good
                   </button>
                   <button
                     onClick={() => handleGrade("easy")}
-                    className="px-3 py-2 rounded-lg border border-rpg-success/40 bg-rpg-success/10 text-[10px] font-bold text-rpg-success hover:bg-rpg-success/20 transition"
+                    className="px-3 py-2 rounded-lg border border-rpg-success/40 bg-rpg-success/10 text-[10px] font-bold text-rpg-success hover:bg-rpg-success/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
                     3 · Easy
                   </button>

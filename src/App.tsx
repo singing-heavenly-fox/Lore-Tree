@@ -53,9 +53,18 @@ import type { ShopItemKind } from "./data/shopCatalog";
 import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
+import MobileQuestFeed from "./components/MobileQuestFeed";
+import { useIsMobile } from "./utils/useMediaQuery";
 import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
 import type { SkillEditorValues } from "./components/SkillEditorModal";
-import { Plus } from "lucide-react";
+import {
+  BookOpen,
+  ListChecks,
+  Map as MapIcon,
+  Plus,
+  Store,
+  UserRound,
+} from "lucide-react";
 
 // Modals and the world map are only needed on demand, so keep them out of the
 // initial bundle.
@@ -169,6 +178,8 @@ export default function App() {
   const [shopOpen, setShopOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mainView, setMainView] = useState<"tree" | "world">("tree");
+  const [mobilePane, setMobilePane] = useState<"feed" | "map">("feed");
+  const isMobile = useIsMobile();
   const [lorebookOpen, setLorebookOpen] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{
     nodeId: string;
@@ -1988,7 +1999,7 @@ export default function App() {
         dailyChestReady={dailyChestReady}
         onReset={handleReset}
       />
-      <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden">
+      <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
         {mainView === "world" ? (
           <Suspense fallback={null}>
             <WorldMap
@@ -2007,34 +2018,54 @@ export default function App() {
         ) : (
           <>
         <div className="flex-1 relative">
-          <TreeCanvas
-            tree={tree}
-            nodePositions={nodePositions}
-            onNodeClick={(nodeId) => {
-              setDrawerNodeId((prev) => (prev === nodeId ? null : nodeId));
-            }}
-            onNodeOpen={(nodeId) => setDrawerNodeId(nodeId)}
-            onConnectNodes={handleConnectNodes}
-            onDisconnectNodes={handleDisconnectNodes}
-            onOpenLorebook={() => setLorebookOpen(true)}
-            focusRequest={focusRequest}
-            onAutoLayout={handleAutoLayout}
-            layoutNonce={layoutNonce}
-            canPrestige={canPrestige}
-            onPrestige={() => handlePrestigeTree(activeTree.id)}
-            activeTheme={profile.activeTheme}
-            activePattern={profile.activePattern}
-            equippedFrame={profile.equippedFrame ?? "classic"}
-            equippedEdge={profile.equippedEdge ?? "dashed-pulse"}
-            atmospherePaused={atmospherePaused}
-          />
-          <button
-            onClick={() => setSkillEditor({ mode: "create" })}
-            className="absolute left-3 top-28 sm:top-24 z-10 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 backdrop-blur text-[11px] font-semibold text-rpg-accent shadow-lg hover:bg-rpg-accent/15 hover:border-rpg-accent/60 transition"
-          >
-            <Plus className="h-4 w-4" />
-            Add Skill
-          </button>
+          {isMobile && mobilePane === "feed" ? (
+            <MobileQuestFeed
+              tree={tree}
+              onOpenNode={(nodeId) => setDrawerNodeId(nodeId)}
+              onNewTree={() => setGenerateOpen(true)}
+              onShowMap={() => setMobilePane("map")}
+            />
+          ) : (
+            <>
+              <TreeCanvas
+                tree={tree}
+                nodePositions={nodePositions}
+                onNodeClick={(nodeId) => {
+                  setDrawerNodeId((prev) => (prev === nodeId ? null : nodeId));
+                }}
+                onNodeOpen={(nodeId) => setDrawerNodeId(nodeId)}
+                onConnectNodes={handleConnectNodes}
+                onDisconnectNodes={handleDisconnectNodes}
+                onOpenLorebook={() => setLorebookOpen(true)}
+                focusRequest={focusRequest}
+                onAutoLayout={handleAutoLayout}
+                layoutNonce={layoutNonce}
+                canPrestige={canPrestige}
+                onPrestige={() => handlePrestigeTree(activeTree.id)}
+                activeTheme={profile.activeTheme}
+                activePattern={profile.activePattern}
+                equippedFrame={profile.equippedFrame ?? "classic"}
+                equippedEdge={profile.equippedEdge ?? "dashed-pulse"}
+                atmospherePaused={atmospherePaused}
+              />
+              <button
+                onClick={() => setSkillEditor({ mode: "create" })}
+                className="absolute left-3 top-28 sm:top-24 z-10 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 backdrop-blur text-[11px] font-semibold text-rpg-accent shadow-lg hover:bg-rpg-accent/15 hover:border-rpg-accent/60 transition"
+              >
+                <Plus className="h-4 w-4" />
+                Add Skill
+              </button>
+              {isMobile && (
+                <button
+                  onClick={() => setMobilePane("feed")}
+                  className="absolute bottom-3 left-3 z-10 flex items-center gap-1.5 rounded-xl border border-rpg-border bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-text shadow-lg backdrop-blur"
+                >
+                  <ListChecks className="h-3.5 w-3.5 text-rpg-accent" />
+                  Feed
+                </button>
+              )}
+            </>
+          )}
         </div>
         <NodeDrawer
           key={drawerNodeId ?? "closed"}
@@ -2107,6 +2138,71 @@ export default function App() {
           </>
         )}
       </div>
+
+      <nav
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-rpg-border bg-rpg-panel/95 backdrop-blur md:hidden"
+        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+        aria-label="Mobile navigation"
+      >
+        <div className="grid grid-cols-5">
+          {[
+            {
+              key: "skills",
+              label: "Skills",
+              icon: <ListChecks className="h-5 w-5" />,
+              active: mainView === "tree",
+              badge: rustyCount > 0,
+              action: () => setMainView("tree"),
+            },
+            {
+              key: "atlas",
+              label: "Atlas",
+              icon: <MapIcon className="h-5 w-5" />,
+              active: mainView === "world",
+              badge: false,
+              action: () => setMainView("world"),
+            },
+            {
+              key: "lorebook",
+              label: "Lorebook",
+              icon: <BookOpen className="h-5 w-5" />,
+              active: lorebookOpen,
+              badge: false,
+              action: () => setLorebookOpen(true),
+            },
+            {
+              key: "armory",
+              label: "Armory",
+              icon: <Store className="h-5 w-5" />,
+              active: shopOpen,
+              badge: false,
+              action: () => setShopOpen(true),
+            },
+            {
+              key: "profile",
+              label: "Profile",
+              icon: <UserRound className="h-5 w-5" />,
+              active: profileOpen,
+              badge: dailyChestReady,
+              action: () => setProfileOpen(true),
+            },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              onClick={tab.action}
+              className={`relative flex min-h-[56px] flex-col items-center justify-center gap-1 px-1 text-[9px] font-bold transition ${
+                tab.active ? "text-rpg-accent" : "text-rpg-text-dimmed"
+              }`}
+            >
+              {tab.icon}
+              {tab.label}
+              {tab.badge && (
+                <span className="absolute right-[calc(50%-20px)] top-2 h-1.5 w-1.5 rounded-full bg-rpg-warning" />
+              )}
+            </button>
+          ))}
+        </div>
+      </nav>
 
       <Suspense fallback={null}>
         {generateOpen && (

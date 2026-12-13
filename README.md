@@ -4,6 +4,8 @@
 
 All app data is stored in your browser's `localStorage`, and AI features call your chosen provider directly. There is no account system or cloud backend.
 
+![LoreTree skill tree canvas](../screenshots/skill-tree-canvas.jpg)
+
 ---
 
 ## ✨ Features
@@ -20,14 +22,54 @@ All app data is stored in your browser's `localStorage`, and AI features call yo
 - 🧠 **AI active recall** — generated practice problems and recall cards
 - 🛡️ **Spaced repetition** — rusty-node detection, Reforge reviews, and streak shields
 - 🏅 **Global profile** — lifetime XP, spendable XP, levels, ranks, streaks, and shields
-- 🎨 **Theme shop** — multiple colour themes that restyle the whole interface
-- 🌌 **Pattern shop** — animated atmosphere patterns for the canvas
+- 🎨 **The LoreTree Armory** — 5-tier rarity shop (Common → Mythic) for themes, atmosphere, node frames, connector animations, titles, and sigils
+- 🌌 **Atmosphere patterns** — animated canvas particles that follow your equipped theme
 - 📊 **90-day activity heatmap** and streak protection
 - 💾 **Offline backups** — download/restore `.loretree.json` save files
-- 📝 **Markdown notes export** for the active tree
+- 📝 **Markdown notes export** and compiled cheat sheets
 - 🤖 **Multi-provider AI** — Gemini, OpenRouter, Groq, OpenAI, or a custom OpenAI-compatible endpoint
 - 📄 **AI tree generation** from syllabus text, PDFs, or YouTube links
+- 📱 **Mobile-first responsive shell** — compact top bar, thumb-friendly bottom navigation, and full-screen touch modals below 768px
+- 📜 **Mobile Quest Feed** — collapsible Available / Rusty / Completed / Locked sections with a Feed ↔ Map toggle
+- 🧹 **Self-cleaning trees** — transitive prerequisite reduction runs after AI generation and on Auto-Layout
 - 🖥️ **FX toggle** for lower-powered devices
+- ⚡ **Performance-minded rendering** — memoized nodes/edges, lazy-loaded modals, and background effects that pause when a modal opens
+
+---
+
+## 📸 Screenshots
+
+### 🗺️ World Atlas
+
+![World Atlas](../screenshots/world-atlas.jpg)
+
+### 🌳 Skill Tree Canvas
+
+![Skill tree canvas](../screenshots/skill-tree-canvas.jpg)
+
+### 👤 Character Sheet
+
+![Character sheet](../screenshots/character-sheet.png)
+
+### 🏪 The LoreTree Armory
+
+![LoreTree Armory](../screenshots/armory.png)
+
+### 📖 Lorebook
+
+![Lorebook](../screenshots/lorebook.png)
+
+### 📝 Study Drawer & Notes
+
+![Node study drawer](../screenshots/node-study-notes.png)
+
+![Notes preview](../screenshots/node-notes-preview.png)
+
+### ✏️ Skill Editing
+
+![Customize skill](../screenshots/customize-skill.png)
+
+![Add skill](../screenshots/add-skill.png)
 
 ---
 
@@ -161,14 +203,14 @@ LoreTree is local-first. These keys are used in the browser:
 
 ### 🔐 Backups
 
-Use the header **Export** menu to:
+Use the header **⋯** overflow menu to:
 
 - Copy the active tree JSON
 - Copy a full backup JSON
 - Download a full `.loretree.json` backup
-- Export active tree notes as Markdown
+- Compile a cheat sheet (export active tree notes as Markdown)
 
-Restore a backup from **Import → Load file**, or from the **Restore Save** section in the Profile/Shop modal.
+Restore a backup from **Import data → Load file**, or from the **Restore Save** section in the Profile modal.
 
 > Backups intentionally exclude all AI provider keys and the YouTube Data API key.
 
@@ -203,7 +245,7 @@ Each node has a title, description, XP value, prerequisites, status, notes, link
 - Completing a skill grants its XP to both lifetime and spendable totals.
 - Passing a boss-fight quiz with at least 2/3 marks the node **Mastered**.
 - Mastery grants an extra **+50% XP** once per node.
-- Spendable XP is used in the theme and pattern shops.
+- Spendable XP is used in the LoreTree Armory for themes, atmosphere patterns, node frames, connector animations, titles, and sigils.
 
 ### 🛡️ Spaced repetition
 
@@ -221,6 +263,18 @@ Each node has a title, description, XP value, prerequisites, status, notes, link
 - Colour themes override CSS variables for the entire UI.
 - Animated patterns control the canvas particle shapes and physics.
 - Both are saved in the global profile and included in backups.
+- Armory items are grouped into five tiers: Common, Rare, Epic, Legendary, and Mythic. Legendary and Mythic themes sit at the top of the progression ladder.
+
+### 📱 Mobile
+
+Below 768px LoreTree switches to a native-app-style shell:
+
+- A 52px top bar with the realm selector, live timer/2× XP pills, and overflow actions.
+- A five-tab bottom navigation bar: Skills, Atlas, Lorebook, Armory, Profile.
+- The Skills tab defaults to the Mobile Quest Feed (Available, Rusty, Completed, Locked) with a Feed ↔ Map toggle for the pinch-zoom React Flow canvas.
+- Modals become full-screen touch sheets, with dedicated mobile tab bars in the study drawer and swipe gestures on cram cards.
+
+The desktop layout at 768px and above is unchanged.
 
 ### 🖼️ Canvas atmosphere
 
@@ -238,7 +292,7 @@ Each node has a title, description, XP value, prerequisites, status, notes, link
 2. PDF text is extracted client-side with `pdfjs-dist`.
 3. YouTube metadata and chapters are fetched when possible.
 4. The cleaned context is sent to the active AI provider through `requestStructuredJson()` with a strict JSON SkillTree prompt.
-5. The response is normalized and validated before being added to the library.
+5. The response is normalized, validated, and transitively reduced (redundant prerequisite links are removed) before being added to the library.
 
 ---
 
@@ -249,24 +303,34 @@ skill-tree-app/
 ├─ src/
 │  ├─ components/
 │  │  ├─ ActivityHeatmap.tsx
+│  │  ├─ AppErrorBoundary.tsx
 │  │  ├─ CanvasAtmosphere.tsx
 │  │  ├─ FocusTimer.tsx
 │  │  ├─ GenerateModal.tsx
+│  │  ├─ LorebookModal.tsx
+│  │  ├─ MobileQuestFeed.tsx
 │  │  ├─ NodeDrawer.tsx
+│  │  ├─ ProfileModal.tsx
 │  │  ├─ QuizModal.tsx
 │  │  ├─ ShopModal.tsx
+│  │  ├─ SigilIcon.tsx
 │  │  ├─ SkillEditorModal.tsx
 │  │  ├─ SkillNode.tsx
 │  │  ├─ TopBar.tsx
-│  │  └─ TreeCanvas.tsx
+│  │  ├─ TreeCanvas.tsx
+│  │  ├─ WorldMap.tsx
+│  │  └─ XpToastLayer.tsx
 │  ├─ data/
-│  │  └─ sampleTree.ts
+│  │  ├─ sampleTree.ts
+│  │  └─ shopCatalog.ts
 │  ├─ types/
 │  │  └─ tree.ts
 │  ├─ utils/
 │  │  ├─ aiGenerator.ts
 │  │  ├─ clipboard.ts
+│  │  ├─ cosmetics.ts
 │  │  ├─ download.ts
+│  │  ├─ focusTimer.ts
 │  │  ├─ layout.ts
 │  │  ├─ markdown.ts
 │  │  ├─ notesExport.ts
@@ -275,9 +339,11 @@ skill-tree-app/
 │  │  ├─ profile.ts
 │  │  ├─ providers.ts
 │  │  ├─ review.ts
+│  │  ├─ soundFx.ts
 │  │  ├─ storage.ts
 │  │  ├─ themes.ts
 │  │  ├─ tree.ts
+│  │  ├─ useMediaQuery.ts
 │  │  └─ youtube.ts
 │  ├─ App.tsx
 │  ├─ main.tsx

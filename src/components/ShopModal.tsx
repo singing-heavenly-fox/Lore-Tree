@@ -198,7 +198,7 @@ const ShopItemCard = memo(function ShopItemCard({
           {canPreview && (
             <button
               onClick={() => onPreview(kind, item.id)}
-              className={`px-2 py-1.5 rounded-lg border text-[9px] font-bold transition ${
+              className={`px-2 py-1.5 rounded-lg border text-[9px] font-bold transition max-md:min-h-[44px] max-md:px-3 ${
                 previewing
                   ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
                   : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
@@ -211,7 +211,7 @@ const ShopItemCard = memo(function ShopItemCard({
           {kind === "consumable" && canUse && (
             <button
               onClick={() => onUse(item.id)}
-              className="px-2.5 py-1.5 rounded-lg border border-rpg-success/40 bg-rpg-success/10 text-[9px] font-bold text-rpg-success hover:bg-rpg-success/20 transition"
+              className="px-2.5 py-1.5 rounded-lg border border-rpg-success/40 bg-rpg-success/10 text-[9px] font-bold text-rpg-success hover:bg-rpg-success/20 transition max-md:min-h-[44px] max-md:px-3"
             >
               {item.id === "double-xp-elixir" ? "Activate" : "Use"}
             </button>
@@ -221,7 +221,7 @@ const ShopItemCard = memo(function ShopItemCard({
             <button
               onClick={() => onEquip(kind, item.id)}
               disabled={equipped}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/60 text-[9px] font-bold text-rpg-text hover:bg-rpg-panel-hover disabled:opacity-40 disabled:cursor-not-allowed transition"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/60 text-[9px] font-bold text-rpg-text hover:bg-rpg-panel-hover disabled:opacity-40 disabled:cursor-not-allowed transition max-md:min-h-[44px] max-md:px-3"
             >
               {equipped ? (
                 <Check className="h-3 w-3" />
@@ -234,7 +234,7 @@ const ShopItemCard = memo(function ShopItemCard({
             <button
               onClick={() => onBuy(kind, item.id, item.cost)}
               disabled={!canAfford}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition max-md:min-h-[44px] max-md:px-3"
             >
               <Lock className="h-3 w-3" />
               Buy
@@ -569,7 +569,7 @@ export default function ShopModal({
       style={previewTheme.variables as CSSProperties}
     >
       <div
-        className="relative w-[190px] shrink-0 rounded-2xl border p-3"
+        className="relative w-[190px] shrink-0 rounded-2xl border p-3 max-md:hidden"
         style={{
           borderColor: "var(--color-rpg-accent)",
           background: "var(--color-rpg-panel)",
@@ -744,10 +744,10 @@ export default function ShopModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={closeShop} />
 
-      <div className="relative flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl">
+      <div className="relative flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-rpg-border px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -796,7 +796,7 @@ export default function ShopModal({
         </div>
 
         {previewStage && (
-          <div className="shrink-0 border-b border-rpg-border bg-rpg-panel/70 px-4 py-3 sm:px-6">
+          <div className="shrink-0 border-b border-rpg-border bg-rpg-panel/70 px-4 py-3 sm:px-6 max-md:max-h-[110px] max-md:overflow-hidden">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                 Live Preview

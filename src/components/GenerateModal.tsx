@@ -235,7 +235,7 @@ export default function GenerateModal({
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[620px] max-w-[calc(100vw-2rem)] max-h-[85vh] rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl flex flex-col">
+      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[620px] max-w-[calc(100vw-2rem)] max-h-[85vh] rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl flex flex-col max-md:left-0 max-md:top-0 max-md:h-[100dvh] max-md:max-h-none max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:rounded-none max-md:border-0">
         <div className="p-4 border-b border-rpg-border flex items-center justify-between">
           <h2 className="text-sm font-bold text-rpg-text tracking-tight flex items-center gap-1.5">
             <Sparkles className="h-4 w-4 text-rpg-accent" />

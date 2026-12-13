@@ -254,13 +254,13 @@ export default function TopBar({
 
   return (
     <div className="sticky top-0 z-40 border-b border-rpg-border bg-rpg-panel/80 backdrop-blur-md">
-      <div className="flex min-h-16 flex-wrap items-center gap-2 px-2 py-2 sm:gap-3 sm:px-3">
+      <div className="flex min-h-[52px] flex-nowrap items-center gap-2 px-2 py-1 md:min-h-16 md:flex-wrap md:gap-3 md:px-3 md:py-2">
         {/* Left: navigation */}
         <div className="flex min-w-0 shrink-0 items-center gap-2">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent shadow-[0_0_18px_var(--color-rpg-accent-glow)]">
             <TreePine className="h-5 w-5" />
           </div>
-          <h1 className="hidden shrink-0 text-base font-bold tracking-tight text-rpg-text sm:block">
+          <h1 className="hidden shrink-0 text-base font-bold tracking-tight text-rpg-text md:block">
             LoreTree
           </h1>
 
@@ -269,7 +269,7 @@ export default function TopBar({
               onClick={() => setSwitcherOpen((open) => !open)}
               className="flex min-w-0 items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-xs font-medium text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover"
             >
-              <span className="block max-w-[200px] truncate">
+              <span className="block max-w-[150px] truncate md:max-w-[200px]">
                 {activeTree?.title ?? "No tree loaded"}
               </span>
               <ChevronDown
@@ -285,7 +285,7 @@ export default function TopBar({
                   className="fixed inset-0 z-40"
                   onClick={() => setSwitcherOpen(false)}
                 />
-                <div className="absolute left-0 top-full z-50 mt-2 w-[300px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel shadow-2xl">
+                <div className="absolute left-0 top-full z-50 mt-2 w-[300px] max-w-[calc(100vw-5rem)] overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel shadow-2xl md:max-w-[calc(100vw-2rem)]">
                   <div className="border-b border-rpg-border px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                     Your Trees
                   </div>
@@ -348,7 +348,7 @@ export default function TopBar({
 
           {(activeTree?.prestigeLevel ?? 0) > 0 && (
             <span
-              className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning"
+              className="hidden shrink-0 items-center gap-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning md:flex"
               title={`Prestige level ${activeTree?.prestigeLevel}`}
             >
               ★ {activeTree?.prestigeLevel}
@@ -357,7 +357,7 @@ export default function TopBar({
 
           <button
             onClick={onToggleWorldMap}
-            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-[11px] font-medium text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover"
+            className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-[11px] font-medium text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover md:flex"
             title="Toggle the Realm Hub world map"
           >
             <MapIcon className="h-3.5 w-3.5 text-rpg-accent" />
@@ -395,7 +395,7 @@ export default function TopBar({
         <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             onClick={onOpenProfile}
-            className="relative flex shrink-0 items-center gap-1.5 rounded-full border border-rpg-accent/40 bg-rpg-accent/10 px-2.5 py-1.5 text-[11px] font-bold text-rpg-accent transition hover:border-rpg-accent/60 hover:bg-rpg-accent/20"
+            className="relative hidden shrink-0 items-center gap-1.5 rounded-full border border-rpg-accent/40 bg-rpg-accent/10 px-2.5 py-1.5 text-[11px] font-bold text-rpg-accent transition hover:border-rpg-accent/60 hover:bg-rpg-accent/20 md:flex"
             title="Open character sheet"
           >
             <SigilIcon id={equippedSigil} className="h-3.5 w-3.5" />
@@ -411,7 +411,7 @@ export default function TopBar({
 
           <button
             onClick={onOpenShop}
-            className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-[11px] font-bold text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover"
+            className="hidden shrink-0 items-center gap-1 rounded-full border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-[11px] font-bold text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover md:flex"
             title="Open the LoreTree Armory"
           >
             <Gem className="h-3.5 w-3.5 text-rpg-accent" />
@@ -420,7 +420,7 @@ export default function TopBar({
 
           <button
             onClick={onNewTree}
-            className="flex items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-3 py-2 text-[11px] font-medium text-rpg-accent transition hover:bg-rpg-accent/20"
+            className="hidden items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-3 py-2 text-[11px] font-medium text-rpg-accent transition hover:bg-rpg-accent/20 md:flex"
           >
             <Wand2 className="h-4 w-4" />
             <span className="hidden sm:inline">New Tree</span>
@@ -435,7 +435,7 @@ export default function TopBar({
             }}
             title={muted ? "Unmute sound effects" : "Mute sound effects"}
             aria-label={muted ? "Unmute sound effects" : "Mute sound effects"}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition ${
+            className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition md:flex ${
               muted
                 ? "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
                 : "border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent hover:bg-rpg-accent/20"
@@ -447,6 +447,27 @@ export default function TopBar({
               <Volume2 className="h-4 w-4" />
             )}
           </button>
+
+          <div className="flex items-center gap-1 md:hidden">
+            {doubleXpRemaining > 0 && (
+              <span className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/50 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning">
+                <Zap className="h-3 w-3" />
+                {formatTimerClock(Math.ceil(doubleXpRemaining / 1000))}
+              </span>
+            )}
+            {focusTimer && (
+              <button
+                onClick={onFocusTimerClick}
+                title="Reopen the focus timer node"
+                className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning"
+              >
+                <Clock3 className="h-3 w-3" />
+                <span className="font-mono tabular-nums">
+                  {formatTimerClock(focusTimer.secondsLeft)}
+                </span>
+              </button>
+            )}
+          </div>
 
           <div className="relative" ref={overflowRef}>
             <button
@@ -561,28 +582,6 @@ export default function TopBar({
           </div>
         </div>
 
-        {/* Mobile progress row */}
-        <div className="flex w-full items-center gap-2 md:hidden">
-          {progressBlock}
-          {doubleXpRemaining > 0 && (
-            <span className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/50 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning">
-              <Zap className="h-3 w-3" />
-              2× {formatTimerClock(Math.ceil(doubleXpRemaining / 1000))}
-            </span>
-          )}
-          {focusTimer && (
-            <button
-              onClick={onFocusTimerClick}
-              title="Reopen the focus timer node"
-              className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning"
-            >
-              <Clock3 className="h-3 w-3" />
-              <span className="font-mono tabular-nums">
-                {formatTimerClock(focusTimer.secondsLeft)}
-              </span>
-            </button>
-          )}
-        </div>
       </div>
 
       {/* Import modal */}

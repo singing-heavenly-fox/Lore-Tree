@@ -1,5 +1,6 @@
 // Centered study modal for a skill: video, resources, notes, and actions
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowRight,
@@ -165,6 +166,9 @@ export default function NodeDrawer({
   const [toolsTab, setToolsTab] = useState<"subquests" | "recall" | "links">(
     "subquests"
   );
+  const [mobileTab, setMobileTab] = useState<
+    "notes" | "subquests" | "recall" | "links"
+  >("notes");
   const [notesMode, setNotesMode] = useState<"write" | "preview">("write");
   const [notesHelpOpen, setNotesHelpOpen] = useState(false);
   const notesRef = useRef<HTMLTextAreaElement>(null);
@@ -208,7 +212,15 @@ export default function NodeDrawer({
 
   const youtube = parseYouTubeUrl(resourceUrl);
   const embedUrl = youtube
-    ? `https://www.youtube-nocookie.com/embed/${youtube.videoId}?start=${youtube.startSeconds}&rel=0`
+    ? `https://www.youtube-nocookie.com/embed/${youtube.videoId}?${new URLSearchParams(
+        {
+          start: String(youtube.startSeconds),
+          rel: "0",
+          playsinline: "1",
+          enablejsapi: "1",
+          modestbranding: "1",
+        }
+      ).toString()}`
     : null;
   const hasVideo = Boolean(youtube && embedUrl);
   const isRusty = isNodeRusty(node);
@@ -344,11 +356,11 @@ export default function NodeDrawer({
     });
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
 
-      <div className="relative w-full max-w-6xl h-[88vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl">
+      <div className="relative w-full max-w-6xl h-[88vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0">
         {/* Compact header */}
         <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -384,7 +396,7 @@ export default function NodeDrawer({
             </p>
           </div>
 
-          <div className="hidden sm:flex shrink-0 items-center gap-2 px-3 py-1.5 rounded-xl border border-rpg-border bg-rpg-panel/50">
+          <div className="hidden md:flex shrink-0 items-center gap-2 px-3 py-1.5 rounded-xl border border-rpg-border bg-rpg-panel/50">
             <span className="text-[10px] font-bold text-rpg-text-dimmed uppercase tracking-wider">
               XP Reward
             </span>
@@ -400,11 +412,11 @@ export default function NodeDrawer({
         </div>
 
         {/* Responsive split body */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden max-md:flex max-md:flex-col">
           <div
             className={`${
               hasVideo ? "lg:col-span-7" : "lg:col-span-5"
-            } min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5 border-b border-rpg-border lg:border-b-0 lg:border-r`}
+            } min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5 border-b border-rpg-border lg:border-b-0 lg:border-r max-md:shrink-0 max-md:overflow-visible`}
           >
             {hasVideo && youtube && embedUrl ? (
               <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 overflow-hidden">
@@ -438,6 +450,22 @@ export default function NodeDrawer({
                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                         allowFullScreen
                         referrerPolicy="strict-origin-when-cross-origin"
+                        onLoad={(event) => {
+                          // Mobile embeds sometimes ignore ?start= until the
+                          // player is ready, so nudge it once via the IFrame API.
+                          if (youtube.startSeconds <= 0) return;
+                          const player = event.currentTarget.contentWindow;
+                          window.setTimeout(() => {
+                            player?.postMessage(
+                              JSON.stringify({
+                                event: "command",
+                                func: "seekTo",
+                                args: [youtube.startSeconds, true],
+                              }),
+                              "*"
+                            );
+                          }, 700);
+                        }}
                       />
                     </div>
                   </div>
@@ -480,6 +508,35 @@ export default function NodeDrawer({
               onResume={onResumeFocusTimer}
               onReset={onResetFocusTimer}
             />
+
+            <div className="flex items-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel p-1 md:hidden">
+              {(
+                [
+                  { id: "notes", label: "Notes" },
+                  {
+                    id: "subquests",
+                    label: `Sub-Quests (${(node.subQuests ?? []).length})`,
+                  },
+                  { id: "recall", label: "AI Recall" },
+                  { id: "links", label: `Links (${node.links.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => {
+                    setMobileTab(tab.id);
+                    if (tab.id !== "notes") setToolsTab(tab.id);
+                  }}
+                  className={`flex min-h-[44px] flex-1 items-center justify-center rounded-lg px-1 text-[9px] font-bold transition ${
+                    mobileTab === tab.id
+                      ? "bg-rpg-accent/15 text-rpg-accent"
+                      : "text-rpg-text-dimmed"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
 
             {(!hasVideo || !resourceUrl || videoSourceOpen) && (
             <div className="space-y-2">
@@ -543,7 +600,7 @@ export default function NodeDrawer({
             </div>
             )}
 
-            <div className="flex items-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel/50 p-1">
+            <div className="hidden items-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel/50 p-1 md:flex">
               <button
                 onClick={() => setToolsTab("subquests")}
                 className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[10px] font-bold transition ${
@@ -583,6 +640,7 @@ export default function NodeDrawer({
               </button>
             </div>
 
+            <div className={mobileTab === "notes" ? "max-md:hidden" : ""}>
             {toolsTab === "links" && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -885,16 +943,19 @@ export default function NodeDrawer({
               )}
             </div>
             )}
+            </div>
           </div>
 
           {/* Notes column */}
           <div
             className={`${
               hasVideo ? "lg:col-span-5" : "lg:col-span-7"
-            } relative flex h-full min-h-0 flex-col overflow-hidden p-4 sm:p-6`}
+            } relative flex h-full min-h-0 flex-col overflow-hidden p-4 sm:p-6 max-md:h-auto max-md:shrink-0 max-md:overflow-visible max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] ${
+              mobileTab === "notes" ? "" : "max-md:hidden"
+            }`}
           >
             <div
-              className={`flex flex-1 min-h-0 flex-col ${
+              className={`flex flex-1 min-h-0 flex-col max-md:flex-none ${
                 feynmanOpen
                   ? "blur-sm opacity-50 pointer-events-none select-none"
                   : ""
@@ -924,10 +985,6 @@ export default function NodeDrawer({
 
                   {notesHelpOpen && (
                     <>
-                      <div
-                        className="fixed inset-0 z-20"
-                        onClick={() => setNotesHelpOpen(false)}
-                      />
                       <div className="notes-help absolute left-0 top-full mt-2 z-30 w-[min(360px,calc(100vw-3rem))] rounded-xl border border-rpg-accent/30 bg-rpg-panel p-3 text-[10px] text-rpg-text-dimmed shadow-2xl space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold uppercase tracking-wider text-rpg-accent">
@@ -1114,12 +1171,12 @@ export default function NodeDrawer({
                   ref={notesRef}
                   value={node.notes}
                   onChange={(e) => onSaveNotes(e.target.value)}
-                  className="flex-1 min-h-0 w-full resize-none overflow-y-auto p-4 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm leading-relaxed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                  className="flex-1 min-h-0 w-full resize-none overflow-y-auto p-4 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm leading-relaxed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition max-md:min-h-[40vh]"
                   placeholder="Jot down what you learned..."
                 />
               </div>
             ) : (
-              <div className="notes-preview flex-1 min-h-0 overflow-y-auto p-4 rounded-xl border border-rpg-border bg-rpg-panel/40">
+              <div className="notes-preview flex-1 min-h-0 overflow-y-auto p-4 rounded-xl border border-rpg-border bg-rpg-panel/40 max-md:min-h-[40vh]">
                 {node.notes.trim() ? (
                   <div
                     dangerouslySetInnerHTML={{
@@ -1350,6 +1407,7 @@ export default function NodeDrawer({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
