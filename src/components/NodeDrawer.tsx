@@ -1,6 +1,7 @@
 // Centered study modal for a skill: video, resources, notes, and actions
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   Bold,
   Brain,
@@ -10,6 +11,7 @@ import {
   Code,
   Code2,
   ExternalLink,
+  GraduationCap,
   Heading1,
   Heading2,
   Italic,
@@ -21,6 +23,7 @@ import {
   PlayCircle,
   Plus,
   Save,
+  Send,
   Sparkles,
   Trash2,
   X,
@@ -28,13 +31,16 @@ import {
 } from "lucide-react";
 import type { SkillNode } from "../types/tree";
 import {
+  generateFeynmanFeedback,
   generatePracticeProblems,
   generateRecallCards,
+  type FeynmanFeedback,
   type PracticeProblem,
   type RecallCard,
 } from "../utils/aiGenerator";
 import { hasUnclosedCodeFence, renderMarkdown } from "../utils/markdown";
 import { isNodeRusty } from "../utils/review";
+import type { FocusTimerState } from "../utils/focusTimer";
 import FocusTimer from "./FocusTimer";
 import {
   formatTimestamp,
@@ -53,7 +59,13 @@ interface NodeDrawerProps {
   onAddSubQuest: (text: string) => void;
   onToggleSubQuest: (subQuestId: string) => void;
   onDeleteSubQuest: (subQuestId: string) => void;
-  onFocusComplete: (minutes: number) => void;
+  onFeynmanPassed: () => void;
+  onSaveRecallCards: (cards: { front: string; back: string }[]) => void;
+  focusTimer: FocusTimerState | null;
+  onStartFocusTimer: (minutes: number) => void;
+  onPauseFocusTimer: () => void;
+  onResumeFocusTimer: () => void;
+  onResetFocusTimer: () => void;
   resourceUrl: string;
   onSaveResourceUrl: (url: string) => void;
   onEditSkill: () => void;
@@ -115,7 +127,13 @@ export default function NodeDrawer({
   onAddSubQuest,
   onToggleSubQuest,
   onDeleteSubQuest,
-  onFocusComplete,
+  onFeynmanPassed,
+  onSaveRecallCards,
+  focusTimer,
+  onStartFocusTimer,
+  onPauseFocusTimer,
+  onResumeFocusTimer,
+  onResetFocusTimer,
   resourceUrl,
   onSaveResourceUrl,
   onEditSkill,
@@ -129,6 +147,10 @@ export default function NodeDrawer({
   const [newLink, setNewLink] = useState("");
   const [newSubQuest, setNewSubQuest] = useState("");
   const [watchOpen, setWatchOpen] = useState(true);
+  const [videoSourceOpen, setVideoSourceOpen] = useState(false);
+  const [toolsTab, setToolsTab] = useState<"subquests" | "recall" | "links">(
+    "subquests"
+  );
   const [notesMode, setNotesMode] = useState<"write" | "preview">("write");
   const [notesHelpOpen, setNotesHelpOpen] = useState(false);
   const notesRef = useRef<HTMLTextAreaElement>(null);
@@ -141,10 +163,21 @@ export default function NodeDrawer({
   const [openSolutions, setOpenSolutions] = useState<Record<number, boolean>>(
     {}
   );
-  const [recallCards, setRecallCards] = useState<RecallCard[] | null>(null);
+  const [recallCards, setRecallCards] = useState<RecallCard[] | null>(() =>
+    node?.recallCards?.map((card) => ({
+      question: card.front,
+      answer: card.back,
+    })) ?? null
+  );
   const [recallLoading, setRecallLoading] = useState(false);
   const [recallError, setRecallError] = useState("");
   const [openAnswers, setOpenAnswers] = useState<Record<number, boolean>>({});
+  const [feynmanOpen, setFeynmanOpen] = useState(false);
+  const [feynmanExplanation, setFeynmanExplanation] = useState("");
+  const [feynmanLoading, setFeynmanLoading] = useState(false);
+  const [feynmanError, setFeynmanError] = useState("");
+  const [feynmanFeedback, setFeynmanFeedback] =
+    useState<FeynmanFeedback | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -191,6 +224,12 @@ export default function NodeDrawer({
     try {
       const generated = await generateRecallCards(node);
       setRecallCards(generated);
+      onSaveRecallCards(
+        generated.map((card) => ({
+          front: card.question,
+          back: card.answer,
+        }))
+      );
       setOpenAnswers({});
     } catch (err) {
       setRecallError(
@@ -198,6 +237,25 @@ export default function NodeDrawer({
       );
     } finally {
       setRecallLoading(false);
+    }
+  };
+
+  const handleFeynmanSubmit = async () => {
+    setFeynmanLoading(true);
+    setFeynmanError("");
+    try {
+      const feedback = await generateFeynmanFeedback(
+        node,
+        feynmanExplanation
+      );
+      setFeynmanFeedback(feedback);
+      if (feedback.score >= 7) onFeynmanPassed();
+    } catch (err) {
+      setFeynmanError(
+        err instanceof Error ? err.message : "Could not grade that explanation."
+      );
+    } finally {
+      setFeynmanLoading(false);
     }
   };
 
@@ -355,6 +413,23 @@ export default function NodeDrawer({
                     </div>
                   </div>
                 )}
+
+                {resourceUrl && (
+                  <button
+                    onClick={() => setVideoSourceOpen((open) => !open)}
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2 border-t border-rpg-border text-[10px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover/40 transition"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Link className="h-3 w-3" />
+                      Edit Video Source
+                    </span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform ${
+                        videoSourceOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                )}
               </div>
             ) : (
               <div className="rounded-xl border border-rpg-border bg-rpg-panel/40 p-3.5 space-y-1">
@@ -368,10 +443,16 @@ export default function NodeDrawer({
             )}
 
             <FocusTimer
+              nodeId={node.id}
               minutesStudied={node.minutesStudied ?? 0}
-              onComplete={onFocusComplete}
+              timer={focusTimer}
+              onStart={onStartFocusTimer}
+              onPause={onPauseFocusTimer}
+              onResume={onResumeFocusTimer}
+              onReset={onResetFocusTimer}
             />
 
+            {(!hasVideo || !resourceUrl || videoSourceOpen) && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
@@ -431,7 +512,49 @@ export default function NodeDrawer({
                 Saved for this node and kept in your browser.
               </p>
             </div>
+            )}
 
+            <div className="flex items-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel/50 p-1">
+              <button
+                onClick={() => setToolsTab("subquests")}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[10px] font-bold transition ${
+                  toolsTab === "subquests"
+                    ? "bg-rpg-accent/15 text-rpg-accent"
+                    : "text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover"
+                }`}
+              >
+                Sub-Quests
+                <span className="rounded-full border border-rpg-border bg-rpg-panel/60 px-1.5 py-0.5 text-[9px]">
+                  {(node.subQuests ?? []).filter((quest) => quest.done).length}/
+                  {(node.subQuests ?? []).length}
+                </span>
+              </button>
+              <button
+                onClick={() => setToolsTab("recall")}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[10px] font-bold transition ${
+                  toolsTab === "recall"
+                    ? "bg-rpg-accent/15 text-rpg-accent"
+                    : "text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover"
+                }`}
+              >
+                AI Recall
+              </button>
+              <button
+                onClick={() => setToolsTab("links")}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[10px] font-bold transition ${
+                  toolsTab === "links"
+                    ? "bg-rpg-accent/15 text-rpg-accent"
+                    : "text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover"
+                }`}
+              >
+                Links
+                <span className="rounded-full border border-rpg-border bg-rpg-panel/60 px-1.5 py-0.5 text-[9px]">
+                  {node.links.length}
+                </span>
+              </button>
+            </div>
+
+            {toolsTab === "links" && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
@@ -491,7 +614,9 @@ export default function NodeDrawer({
                 ))}
               </div>
             </div>
+            )}
 
+            {toolsTab === "subquests" && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
@@ -566,7 +691,9 @@ export default function NodeDrawer({
                 ))}
               </div>
             </div>
+            )}
 
+            {toolsTab === "recall" && (
             <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-rpg-text">
@@ -602,6 +729,19 @@ export default function NodeDrawer({
                     <Brain className="h-3.5 w-3.5" />
                   )}
                   Recall Cards
+                </button>
+                <button
+                  onClick={() => {
+                    setNotesHelpOpen(false);
+                    setFeynmanOpen(true);
+                    setFeynmanExplanation("");
+                    setFeynmanFeedback(null);
+                    setFeynmanError("");
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
+                >
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  Feynman Check
                 </button>
               </div>
 
@@ -698,14 +838,22 @@ export default function NodeDrawer({
                 </div>
               )}
             </div>
+            )}
           </div>
 
           {/* Notes column */}
           <div
             className={`${
               hasVideo ? "lg:col-span-5" : "lg:col-span-7"
-            } flex h-full min-h-0 flex-col overflow-hidden p-4 sm:p-6`}
+            } relative flex h-full min-h-0 flex-col overflow-hidden p-4 sm:p-6`}
           >
+            <div
+              className={`flex flex-1 min-h-0 flex-col ${
+                feynmanOpen
+                  ? "blur-sm opacity-50 pointer-events-none select-none"
+                  : ""
+              }`}
+            >
             <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
@@ -936,6 +1084,152 @@ export default function NodeDrawer({
                   <p className="text-xs text-rpg-text-dimmed">
                     Nothing to preview yet.
                   </p>
+                )}
+              </div>
+            )}
+            </div>
+
+            {feynmanOpen && (
+              <div className="absolute inset-3 z-20 flex flex-col overflow-y-auto rounded-2xl border border-rpg-accent/40 bg-rpg-panel/95 p-4 shadow-2xl backdrop-blur-md">
+                <div className="flex items-start justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-rpg-text flex items-center gap-1.5">
+                      <GraduationCap className="h-4 w-4 text-rpg-accent" />
+                      Feynman Check
+                    </h3>
+                    <p className="text-[10px] text-rpg-text-dimmed mt-0.5 leading-relaxed">
+                      Explain {node.title} in your own words (2–5 sentences) as
+                      if teaching a beginner.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setFeynmanOpen(false)}
+                    aria-label="Close Feynman check"
+                    className="w-7 h-7 shrink-0 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <textarea
+                  value={feynmanExplanation}
+                  onChange={(event) =>
+                    setFeynmanExplanation(event.target.value)
+                  }
+                  placeholder="Start with the big idea, then explain how it works..."
+                  className="mt-3 min-h-[120px] w-full resize-none p-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-xs leading-relaxed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                />
+
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-[9px] text-rpg-text-dimmed">
+                    Score 7+ earns a one-time +40 XP bonus.
+                  </span>
+                  <button
+                    onClick={() => void handleFeynmanSubmit()}
+                    disabled={!feynmanExplanation.trim() || feynmanLoading}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                  >
+                    {feynmanLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    Grade
+                  </button>
+                </div>
+
+                {feynmanError && (
+                  <p className="mt-2 text-[10px] text-red-400">
+                    {feynmanError}
+                  </p>
+                )}
+
+                {feynmanFeedback && (
+                  <div className="mt-3 space-y-2">
+                    <div className="flex items-end gap-2">
+                      <span
+                        className={`text-2xl font-bold ${
+                          feynmanFeedback.score >= 7
+                            ? "text-rpg-success"
+                            : "text-rpg-warning"
+                        }`}
+                      >
+                        {feynmanFeedback.score}/10
+                      </span>
+                      <span className="pb-1 text-[10px] text-rpg-text-dimmed">
+                        {feynmanFeedback.score >= 7
+                          ? "Solid explanation"
+                          : "Keep refining"}
+                      </span>
+                    </div>
+
+                    {feynmanFeedback.nailed.length > 0 && (
+                      <div className="rounded-lg border border-rpg-success/30 bg-rpg-success/5 p-2">
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-rpg-success">
+                          Nailed
+                        </div>
+                        <ul className="mt-1 space-y-1">
+                          {feynmanFeedback.nailed.map((item, index) => (
+                            <li
+                              key={`${item}-${index}`}
+                              className="flex items-start gap-1.5 text-[10px] leading-relaxed text-rpg-text-dimmed"
+                            >
+                              <Check className="h-3 w-3 mt-0.5 shrink-0 text-rpg-success" />
+                              <span>{item}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {feynmanFeedback.missingOrWrong.length > 0 && (
+                      <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 p-2">
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                          Gaps / fix these
+                        </div>
+                        <ul className="mt-1 space-y-1">
+                          {feynmanFeedback.missingOrWrong.map(
+                            (item, index) => (
+                              <li
+                                key={`${item}-${index}`}
+                                className="flex items-start gap-1.5 text-[10px] leading-relaxed text-rpg-text-dimmed"
+                              >
+                                <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0 text-amber-300" />
+                                <span>{item}</span>
+                              </li>
+                            )
+                          )}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="rounded-lg border border-rpg-border bg-rpg-panel/50 p-2">
+                      <div className="text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                        Concise model answer
+                      </div>
+                      <p className="mt-1 text-[10px] leading-relaxed text-rpg-text-dimmed whitespace-pre-wrap">
+                        {feynmanFeedback.conciseModelAnswer}
+                      </p>
+                    </div>
+
+                    <div className="flex justify-end gap-2">
+                      <button
+                        onClick={() => {
+                          setFeynmanFeedback(null);
+                          setFeynmanExplanation("");
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[9px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover transition"
+                      >
+                        Try Again
+                      </button>
+                      <button
+                        onClick={() => setFeynmanOpen(false)}
+                        className="px-2.5 py-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             )}

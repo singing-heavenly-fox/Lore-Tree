@@ -1,5 +1,5 @@
-// Compact focus timer with presets and a completion chime
-import { useEffect, useRef, useState } from "react";
+// Compact focus timer controlled by persistent state in App
+import { useState } from "react";
 import {
   ChevronDown,
   Clock3,
@@ -7,102 +7,49 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
+import {
+  formatTimerClock,
+  primeFocusAudio,
+  type FocusTimerState,
+} from "../utils/focusTimer";
 
 interface FocusTimerProps {
+  nodeId: string;
   minutesStudied: number;
-  onComplete: (minutes: number) => void;
+  timer: FocusTimerState | null;
+  onStart: (minutes: number) => void;
+  onPause: () => void;
+  onResume: () => void;
+  onReset: () => void;
 }
 
 const PRESETS = [10, 15, 25, 50];
 
-function formatClock(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(
-    2,
-    "0"
-  )}`;
-}
-
-function playChime(context: AudioContext): void {
-  if (context.state === "suspended") void context.resume();
-
-  const now = context.currentTime;
-  [523.25, 659.25, 783.99].forEach((frequency, index) => {
-    const start = now + index * 0.16;
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-
-    oscillator.type = "sine";
-    oscillator.frequency.value = frequency;
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(0.08, start + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.9);
-
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start(start);
-    oscillator.stop(start + 1);
-  });
-}
-
 export default function FocusTimer({
+  nodeId,
   minutesStudied,
-  onComplete,
+  timer,
+  onStart,
+  onPause,
+  onResume,
+  onReset,
 }: FocusTimerProps) {
   const [open, setOpen] = useState(false);
   const [durationMinutes, setDurationMinutes] = useState(25);
-  const [remainingSeconds, setRemainingSeconds] = useState(25 * 60);
   const [customMinutes, setCustomMinutes] = useState("30");
-  const [running, setRunning] = useState(false);
-  const audioContextRef = useRef<AudioContext | null>(null);
 
-  useEffect(() => {
-    if (!running) return;
-
-    const interval = window.setInterval(() => {
-      setRemainingSeconds((previous) => Math.max(0, previous - 1));
-    }, 1000);
-
-    return () => window.clearInterval(interval);
-  }, [running]);
-
-  useEffect(() => {
-    if (!running || remainingSeconds > 0) return;
-
-    const timeout = window.setTimeout(() => {
-      setRunning(false);
-      if (audioContextRef.current) {
-        playChime(audioContextRef.current);
-      }
-      onComplete(durationMinutes);
-    }, 0);
-
-    return () => window.clearTimeout(timeout);
-  }, [running, remainingSeconds, durationMinutes, onComplete]);
-
-  useEffect(
-    () => () => {
-      const context = audioContextRef.current;
-      if (context) void context.close();
-    },
-    []
+  const active = timer?.nodeId === nodeId ? timer : null;
+  const isRunning = active?.isRunning ?? false;
+  const displaySeconds = active ? active.secondsLeft : durationMinutes * 60;
+  const displayDuration = active ? active.durationMinutes : durationMinutes;
+  const totalSeconds = Math.max(1, displayDuration * 60);
+  const percent = Math.round(
+    ((totalSeconds - displaySeconds) / totalSeconds) * 100
   );
-
-  const ensureAudioContext = () => {
-    if (!audioContextRef.current) {
-      const AudioContextClass = window.AudioContext;
-      if (AudioContextClass) {
-        audioContextRef.current = new AudioContextClass();
-      }
-    }
-    void audioContextRef.current?.resume();
-  };
 
   const applyPreset = (minutes: number) => {
     setDurationMinutes(minutes);
-    setRemainingSeconds(minutes * 60);
-    setRunning(false);
+    if (active) onReset();
   };
 
   const applyCustom = () => {
@@ -113,22 +60,18 @@ export default function FocusTimer({
   };
 
   const toggleRunning = () => {
-    ensureAudioContext();
-    if (remainingSeconds === 0) {
-      setRemainingSeconds(durationMinutes * 60);
+    if (active) {
+      if (active.isRunning) {
+        onPause();
+      } else {
+        onResume();
+      }
+      return;
     }
-    setRunning((previous) => !previous);
-  };
 
-  const reset = () => {
-    setRunning(false);
-    setRemainingSeconds(durationMinutes * 60);
+    primeFocusAudio();
+    onStart(durationMinutes);
   };
-
-  const totalSeconds = durationMinutes * 60;
-  const percent = Math.round(
-    ((totalSeconds - remainingSeconds) / totalSeconds) * 100
-  );
 
   return (
     <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 overflow-hidden">
@@ -139,9 +82,19 @@ export default function FocusTimer({
         <span className="flex items-center gap-2 text-xs font-bold text-rpg-text">
           <Clock3 className="h-4 w-4 text-rpg-accent" />
           Focus Timer
+          {active && (
+            <span className="text-[9px] font-bold uppercase tracking-wider text-rpg-accent">
+              {isRunning ? "Running" : "Paused"}
+            </span>
+          )}
         </span>
         <span className="flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
           {minutesStudied}m logged
+          {active && (
+            <span className="font-mono font-bold text-rpg-accent">
+              {formatTimerClock(displaySeconds)}
+            </span>
+          )}
           <ChevronDown
             className={`h-3.5 w-3.5 transition-transform ${
               open ? "rotate-180" : ""
@@ -158,7 +111,7 @@ export default function FocusTimer({
                 key={minutes}
                 onClick={() => applyPreset(minutes)}
                 className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-bold transition ${
-                  durationMinutes === minutes
+                  displayDuration === minutes
                     ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
                     : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover"
                 }`}
@@ -200,7 +153,7 @@ export default function FocusTimer({
 
           <div className="rounded-xl border border-rpg-border bg-rpg-panel/50 p-3 text-center">
             <div className="text-3xl font-bold font-mono tabular-nums text-rpg-text">
-              {formatClock(remainingSeconds)}
+              {formatTimerClock(displaySeconds)}
             </div>
             <div className="mt-2 h-1.5 w-full rounded-full overflow-hidden bg-rpg-panel border border-rpg-border">
               <div
@@ -215,7 +168,7 @@ export default function FocusTimer({
               onClick={toggleRunning}
               className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
             >
-              {running ? (
+              {isRunning ? (
                 <>
                   <Pause className="h-3.5 w-3.5" />
                   Pause
@@ -223,18 +176,26 @@ export default function FocusTimer({
               ) : (
                 <>
                   <Play className="h-3.5 w-3.5" />
-                  Start
+                  {active ? "Resume" : "Start"}
                 </>
               )}
             </button>
             <button
-              onClick={reset}
-              className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition"
+              onClick={onReset}
+              disabled={!active}
+              className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover disabled:opacity-40 disabled:cursor-not-allowed transition"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Reset
             </button>
           </div>
+
+          {timer && !active && (
+            <p className="text-[9px] text-rpg-text-dimmed">
+              A focus timer is running on another node. Starting this one will
+              replace it.
+            </p>
+          )}
         </div>
       )}
     </div>

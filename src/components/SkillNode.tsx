@@ -163,8 +163,20 @@ export default function SkillNode({ data }: SkillNodeProps) {
         )}
       </div>
 
-      <Handle type="source" position={Position.Bottom} id="bottom" />
-      <Handle type="target" position={Position.Top} id="top" />
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        id="bottom"
+        isConnectable={true}
+        className="!pointer-events-auto !h-5 !w-5 !rounded-full !border-2 !border-rpg-panel !bg-[var(--color-rpg-accent)] !opacity-0 !shadow-[0_0_12px_var(--color-rpg-accent-glow)] !transition-all !cursor-crosshair group-hover:!opacity-100 hover:!h-6 hover:!w-6"
+      />
+      <Handle
+        type="target"
+        position={Position.Top}
+        id="top"
+        isConnectable={true}
+        className="!pointer-events-auto !h-5 !w-5 !rounded-full !border-2 !border-rpg-panel !bg-[var(--color-rpg-accent)] !opacity-0 !shadow-[0_0_12px_var(--color-rpg-accent-glow)] !transition-all !cursor-crosshair group-hover:!opacity-100 hover:!h-6 hover:!w-6"
+      />
     </div>
   );
 }

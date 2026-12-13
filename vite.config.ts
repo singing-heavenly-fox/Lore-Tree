@@ -1,6 +1,10 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+const execFileAsync = promisify(execFile);
 
 interface YouTubeChapter {
   timeLabel: string;
@@ -111,6 +115,241 @@ function extractPlayerResponse(
   }
 }
 
+function collectObjectsWithKey(
+  value: unknown,
+  key: string,
+  found: Record<string, unknown>[]
+): void {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectObjectsWithKey(item, key, found);
+    return;
+  }
+
+  const record = value as Record<string, unknown>;
+  const match = record[key];
+  if (match && typeof match === "object" && !Array.isArray(match)) {
+    found.push(match as Record<string, unknown>);
+  }
+  for (const child of Object.values(record)) {
+    collectObjectsWithKey(child, key, found);
+  }
+}
+
+function readYouTubeText(value: unknown): string {
+  if (!value || typeof value !== "object") return "";
+  const record = value as Record<string, unknown>;
+  if (typeof record.simpleText === "string") return record.simpleText;
+  if (Array.isArray(record.runs)) {
+    return record.runs
+      .map((run) => {
+        if (!run || typeof run !== "object") return "";
+        const text = (run as Record<string, unknown>).text;
+        return typeof text === "string" ? text : "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function decodeJsStringLiteral(value: string): string {
+  let result = "";
+
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (char !== "\\") {
+      result += char;
+      continue;
+    }
+
+    const next = value[index + 1];
+    if (next === undefined) {
+      result += "\\";
+      break;
+    }
+    index += 1;
+
+    if (next === "x") {
+      const hex = value.slice(index + 1, index + 3);
+      if (/^[0-9a-f]{2}$/i.test(hex)) {
+        result += String.fromCharCode(parseInt(hex, 16));
+        index += 2;
+      } else {
+        result += "\\x";
+      }
+    } else if (next === "u") {
+      const hex = value.slice(index + 1, index + 5);
+      if (/^[0-9a-f]{4}$/i.test(hex)) {
+        result += String.fromCharCode(parseInt(hex, 16));
+        index += 4;
+      } else {
+        result += "\\u";
+      }
+    } else if (next === "n") {
+      result += "\n";
+    } else if (next === "r") {
+      result += "\r";
+    } else if (next === "t") {
+      result += "\t";
+    } else if (next === "b") {
+      result += "\b";
+    } else if (next === "f") {
+      result += "\f";
+    } else {
+      result += next;
+    }
+  }
+
+  return result;
+}
+
+function extractInitialData(
+  html: string
+): Record<string, unknown> | null {
+  const marker = html.match(
+    /(?:var\s+ytInitialData|window\[["']ytInitialData["']\])\s*=\s*/
+  );
+  if (!marker || marker.index === undefined) return null;
+
+  let cursor = marker.index + marker[0].length;
+  while (cursor < html.length && /\s/.test(html[cursor])) cursor += 1;
+
+  let json: string | null = null;
+
+  if (html[cursor] === "{") {
+    json = extractBalancedJson(html, cursor);
+  } else if (html[cursor] === "'" || html[cursor] === '"') {
+    const quote = html[cursor];
+    const stringStart = cursor + 1;
+    let stringEnd = stringStart;
+    let escaped = false;
+
+    for (; stringEnd < html.length; stringEnd += 1) {
+      const char = html[stringEnd];
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === quote) {
+        break;
+      }
+    }
+
+    if (stringEnd < html.length) {
+      json = decodeJsStringLiteral(
+        html.slice(stringStart, stringEnd)
+      );
+    }
+  }
+
+  if (!json) return null;
+
+  try {
+    return JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function parsePlaylistVideoRenderer(
+  renderer: Record<string, unknown>
+): { videoId: string; title: string; durationSeconds: number } | null {
+  const videoId =
+    typeof renderer.videoId === "string" ? renderer.videoId : "";
+  if (!videoId) return null;
+
+  const lengthSeconds =
+    typeof renderer.lengthSeconds === "string"
+      ? Number(renderer.lengthSeconds)
+      : typeof renderer.lengthSeconds === "number"
+        ? renderer.lengthSeconds
+        : 0;
+
+  return {
+    videoId,
+    title: readYouTubeText(renderer.title) || "Untitled video",
+    durationSeconds:
+      Number.isFinite(lengthSeconds) && lengthSeconds > 0
+        ? Math.floor(lengthSeconds)
+        : timestampToSeconds(readYouTubeText(renderer.lengthText)),
+  };
+}
+
+function parseIsoDuration(value: string): number {
+  const match = value.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
+  if (!match) return 0;
+  return (
+    (Number(match[1]) || 0) * 3600 +
+    (Number(match[2]) || 0) * 60 +
+    (Number(match[3]) || 0)
+  );
+}
+
+function findContinuationToken(value: unknown): string | null {
+  const commands: Record<string, unknown>[] = [];
+  collectObjectsWithKey(value, "continuationCommand", commands);
+  for (const command of commands) {
+    if (typeof command.token === "string" && command.token) {
+      return command.token;
+    }
+  }
+  return null;
+}
+
+function parsePlaylistData(initialData: Record<string, unknown>): {
+  playlistTitle: string;
+  author: string;
+  videos: {
+    videoId: string;
+    title: string;
+    durationSeconds: number;
+  }[];
+} {
+  const metadataObjects: Record<string, unknown>[] = [];
+  collectObjectsWithKey(
+    initialData,
+    "playlistMetadataRenderer",
+    metadataObjects
+  );
+  const playlistTitle =
+    typeof metadataObjects[0]?.title === "string"
+      ? metadataObjects[0].title
+      : "YouTube playlist";
+
+  const ownerObjects: Record<string, unknown>[] = [];
+  collectObjectsWithKey(initialData, "ownerText", ownerObjects);
+  const author = readYouTubeText(ownerObjects[0]) || "Unknown channel";
+
+  const renderers: Record<string, unknown>[] = [];
+  collectObjectsWithKey(initialData, "playlistVideoRenderer", renderers);
+
+  const videos = renderers
+    .map(parsePlaylistVideoRenderer)
+    .filter(
+      (
+        video
+      ): video is {
+        videoId: string;
+        title: string;
+        durationSeconds: number;
+      } => video !== null
+    );
+
+  return { playlistTitle, author, videos };
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_match, code: string) =>
+      String.fromCharCode(Number(code))
+    );
+}
+
 function youtubeMetaPlugin(): Plugin {
   return {
     name: "loretree-youtube-meta",
@@ -194,6 +433,453 @@ function youtubeMetaPlugin(): Plugin {
           );
         }
       });
+
+      server.middlewares.use(
+        "/api/yt-playlist",
+        async (request, response) => {
+          const requestUrl = new URL(
+            request.url ?? "",
+            "http://localhost"
+          );
+          const playlistId =
+            requestUrl.searchParams.get("list")?.trim() ?? "";
+          const dataApiKey =
+            requestUrl.searchParams.get("key")?.trim() ?? "";
+
+          response.setHeader("Content-Type", "application/json");
+          response.setHeader("Cache-Control", "no-store");
+
+          if (!/^[A-Za-z0-9_-]+$/.test(playlistId)) {
+            response.statusCode = 400;
+            response.end(
+              JSON.stringify({ error: "Missing or invalid playlist id." })
+            );
+            return;
+          }
+
+          const debugErrors: string[] = [];
+          const desktopUserAgent =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+          const watchUrl = `https://www.youtube.com/playlist?list=${playlistId}`;
+
+          let playlistTitle = "YouTube playlist";
+          let author = "Unknown channel";
+          let videos: {
+            videoId: string;
+            title: string;
+            durationSeconds: number;
+          }[] = [];
+          let source: "html" | "yt-dlp" | "youtube-api" | "rss" = "rss";
+
+          const seenVideoIds = new Set<string>();
+          const addVideos = (
+            items: {
+              videoId: string;
+              title: string;
+              durationSeconds: number;
+            }[]
+          ) => {
+            for (const item of items) {
+              if (!item.videoId || seenVideoIds.has(item.videoId)) continue;
+              seenVideoIds.add(item.videoId);
+              videos.push(item);
+            }
+          };
+
+          // Primary: the public playlist HTML page + InnerTube continuations.
+          try {
+            const htmlResponse = await fetch(watchUrl, {
+              headers: {
+                "User-Agent": desktopUserAgent,
+                "Accept-Language": "en-US,en;q=0.9",
+                Cookie: "CONSENT=YES+cb; SOCS=CAI;",
+              },
+            });
+
+            if (!htmlResponse.ok) {
+              throw new Error(
+                `Playlist page responded with ${htmlResponse.status}.`
+              );
+            }
+
+            const html = await htmlResponse.text();
+            const initialData = extractInitialData(html);
+            if (!initialData) {
+              throw new Error(
+                "Could not extract ytInitialData from the playlist page."
+              );
+            }
+
+            const parsed = parsePlaylistData(initialData);
+            playlistTitle = parsed.playlistTitle;
+            author = parsed.author;
+            addVideos(parsed.videos);
+
+            if (videos.length === 0) {
+              throw new Error(
+                "Playlist page contained no playlistVideoRenderer entries."
+              );
+            }
+
+            source = "html";
+
+            const apiKey = html.match(
+              /"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/
+            )?.[1];
+            const clientVersion = html.match(
+              /"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/
+            )?.[1];
+            let continuationToken = findContinuationToken(initialData);
+            let pageCount = 0;
+
+            while (
+              continuationToken &&
+              apiKey &&
+              clientVersion &&
+              videos.length < 100 &&
+              pageCount < 10
+            ) {
+              try {
+                const continuationResponse = await fetch(
+                  `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(
+                    apiKey
+                  )}`,
+                  {
+                    method: "POST",
+                    headers: {
+                      "User-Agent": desktopUserAgent,
+                      "Content-Type": "application/json",
+                      "Accept-Language": "en-US,en;q=0.9",
+                    },
+                    body: JSON.stringify({
+                      context: {
+                        client: {
+                          clientName: "WEB",
+                          clientVersion,
+                        },
+                      },
+                      continuation: continuationToken,
+                    }),
+                  }
+                );
+
+                if (!continuationResponse.ok) {
+                  debugErrors.push(
+                    `HTML continuation: responded with ${continuationResponse.status}.`
+                  );
+                  break;
+                }
+
+                const continuationData =
+                  (await continuationResponse.json()) as Record<
+                    string,
+                    unknown
+                  >;
+                const renderers: Record<string, unknown>[] = [];
+                collectObjectsWithKey(
+                  continuationData,
+                  "playlistVideoRenderer",
+                  renderers
+                );
+                addVideos(
+                  renderers
+                    .map(parsePlaylistVideoRenderer)
+                    .filter(
+                      (
+                        video
+                      ): video is {
+                        videoId: string;
+                        title: string;
+                        durationSeconds: number;
+                      } => video !== null
+                    )
+                );
+
+                continuationToken =
+                  findContinuationToken(continuationData);
+                pageCount += 1;
+              } catch (error) {
+                debugErrors.push(
+                  `HTML continuation: ${
+                    error instanceof Error ? error.message : "failed"
+                  }`
+                );
+                break;
+              }
+            }
+          } catch (error) {
+            debugErrors.push(
+              `HTML: ${error instanceof Error ? error.message : "failed"}`
+            );
+          }
+
+          // Fallback 1: optional local yt-dlp.
+          if (videos.length === 0) {
+            try {
+              const { stdout } = await execFileAsync(
+                "yt-dlp",
+                [
+                  "--flat-playlist",
+                  "--dump-single-json",
+                  "--no-warnings",
+                  watchUrl,
+                ],
+                {
+                  shell: true,
+                  timeout: 15000,
+                  maxBuffer: 20 * 1024 * 1024,
+                }
+              );
+              const data = JSON.parse(stdout) as {
+                title?: string;
+                uploader?: string;
+                channel?: string;
+                entries?: {
+                  id?: string;
+                  title?: string;
+                  duration?: number;
+                }[];
+              };
+              const entries = (data.entries ?? [])
+                .map((entry) => ({
+                  videoId: entry.id ?? "",
+                  title: entry.title?.trim() || "Untitled video",
+                  durationSeconds: Math.round(entry.duration || 0),
+                }))
+                .filter((entry) => entry.videoId);
+
+              if (entries.length > 0) {
+                playlistTitle = data.title ?? playlistTitle;
+                author =
+                  data.uploader ?? data.channel ?? author;
+                addVideos(entries);
+                source = "yt-dlp";
+              }
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException).code;
+              const message =
+                error instanceof Error ? error.message : "failed";
+              const notInstalled =
+                code === "ENOENT" ||
+                /not recognized|not found|no such file/i.test(message);
+              if (!notInstalled) {
+                debugErrors.push(`yt-dlp: ${message}`);
+              }
+            }
+          }
+
+          // Fallback 2: YouTube Data API v3 when a key is provided.
+          if (videos.length === 0 && dataApiKey) {
+            try {
+              const collected: { videoId: string; title: string }[] = [];
+              let channelTitle = "";
+              let pageToken = "";
+
+              for (let page = 0; page < 2; page += 1) {
+                const itemsResponse = await fetch(
+                  `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
+                    playlistId
+                  )}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}&key=${encodeURIComponent(
+                    dataApiKey
+                  )}`
+                );
+                if (!itemsResponse.ok) {
+                  throw new Error(
+                    `YouTube Data API responded with ${itemsResponse.status}.`
+                  );
+                }
+
+                const itemsData = (await itemsResponse.json()) as {
+                  nextPageToken?: string;
+                  items?: {
+                    snippet?: {
+                      title?: string;
+                      channelTitle?: string;
+                      resourceId?: { videoId?: string };
+                    };
+                  }[];
+                };
+
+                if (!channelTitle) {
+                  channelTitle =
+                    itemsData.items?.[0]?.snippet?.channelTitle ?? "";
+                }
+
+                for (const item of itemsData.items ?? []) {
+                  const videoId =
+                    item.snippet?.resourceId?.videoId ?? "";
+                  if (!videoId) continue;
+                  collected.push({
+                    videoId,
+                    title:
+                      item.snippet?.title?.trim() || "Untitled video",
+                  });
+                }
+
+                pageToken = itemsData.nextPageToken ?? "";
+                if (!pageToken || collected.length >= 100) break;
+              }
+
+              if (collected.length === 0) {
+                throw new Error("YouTube Data API returned no videos.");
+              }
+
+              const durationById = new Map<string, number>();
+              const videoIds = [
+                ...new Set(collected.map((item) => item.videoId)),
+              ].slice(0, 100);
+
+              for (let index = 0; index < videoIds.length; index += 50) {
+                const chunk = videoIds.slice(index, index + 50);
+                const durationsResponse = await fetch(
+                  `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(
+                    chunk.join(",")
+                  )}&key=${encodeURIComponent(dataApiKey)}`
+                );
+                if (!durationsResponse.ok) continue;
+
+                const durationsData = (await durationsResponse.json()) as {
+                  items?: {
+                    id?: string;
+                    contentDetails?: { duration?: string };
+                  }[];
+                };
+                for (const item of durationsData.items ?? []) {
+                  if (item.id && item.contentDetails?.duration) {
+                    durationById.set(
+                      item.id,
+                      parseIsoDuration(item.contentDetails.duration)
+                    );
+                  }
+                }
+              }
+
+              playlistTitle = "YouTube Playlist";
+              author = channelTitle || author;
+              addVideos(
+                collected.map((item) => ({
+                  ...item,
+                  durationSeconds: durationById.get(item.videoId) ?? 0,
+                }))
+              );
+              source = "youtube-api";
+            } catch (error) {
+              debugErrors.push(
+                `YouTube API: ${
+                  error instanceof Error ? error.message : "failed"
+                }`
+              );
+            }
+          }
+
+          // Last resort: the public RSS feed (normally only 15 entries).
+          if (videos.length === 0) {
+            try {
+              const feedResponse = await fetch(
+                `https://www.youtube.com/feeds/videos.xml?playlist_id=${playlistId}`,
+                {
+                  headers: { "User-Agent": desktopUserAgent },
+                }
+              );
+              if (!feedResponse.ok) {
+                throw new Error(
+                  `RSS feed responded with ${feedResponse.status}.`
+                );
+              }
+
+              const xml = await feedResponse.text();
+              const entries = [
+                ...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g),
+              ];
+              const rssVideos = entries
+                .map((entry) => {
+                  const body = entry[1];
+                  const videoId =
+                    body
+                      .match(/<yt:videoId>([^<]+)<\/yt:videoId>/)?.[1]
+                      ?.trim() ?? "";
+                  if (!videoId) return null;
+                  const title =
+                    body.match(/<title>([^<]*)<\/title>/)?.[1] ?? "";
+                  return {
+                    videoId,
+                    title:
+                      decodeXmlEntities(title) || "Untitled video",
+                    durationSeconds: 0,
+                  };
+                })
+                .filter(
+                  (
+                    video
+                  ): video is {
+                    videoId: string;
+                    title: string;
+                    durationSeconds: number;
+                  } => video !== null
+                );
+
+              if (rssVideos.length === 0) {
+                throw new Error("RSS feed contained no video entries.");
+              }
+
+              const feedTitle = xml.match(
+                /<title>([^<]*)<\/title>/
+              )?.[1];
+              const feedAuthor = xml.match(
+                /<author>[\s\S]*?<name>([^<]*)<\/name>/
+              )?.[1];
+
+              playlistTitle = decodeXmlEntities(
+                feedTitle ?? playlistTitle
+              );
+              author = decodeXmlEntities(feedAuthor ?? author);
+              addVideos(rssVideos);
+              source = "rss";
+            } catch (error) {
+              debugErrors.push(
+                `RSS: ${
+                  error instanceof Error ? error.message : "failed"
+                }`
+              );
+            }
+          }
+
+          videos = videos.slice(0, 100);
+          const truncatedAt15 = source === "rss";
+
+          if (videos.length === 0) {
+            response.statusCode = 502;
+            response.end(
+              JSON.stringify({
+                error:
+                  debugErrors.join(" | ") ||
+                  "Could not fetch YouTube playlist.",
+                source,
+                totalCount: 0,
+                truncatedAt15,
+                debugErrors,
+              })
+            );
+            return;
+          }
+
+          response.statusCode = 200;
+          response.end(
+            JSON.stringify({
+              source,
+              playlistTitle,
+              author,
+              totalCount: videos.length,
+              truncatedAt15,
+              debugErrors,
+              videos: videos.map((video, index) => ({
+                index: index + 1,
+                ...video,
+              })),
+            })
+          );
+        }
+      );
     },
   };
 }

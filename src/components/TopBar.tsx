@@ -4,11 +4,14 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Clock3,
   Code2,
   Copy,
   Crown,
   FileDown,
   FileText,
+  MoreHorizontal,
+  Pause,
   RotateCcw,
   ScrollText,
   Share2,
@@ -19,6 +22,10 @@ import {
 } from "lucide-react";
 import type { SkillTree, UserProgress } from "../types/tree";
 import { normalizeSkillTree } from "../utils/tree";
+import {
+  formatTimerClock,
+  type FocusTimerState,
+} from "../utils/focusTimer";
 
 interface TopBarProps {
   trees: SkillTree[];
@@ -39,6 +46,8 @@ interface TopBarProps {
   onCopyBackup: () => void | Promise<void>;
   onDownloadBackup: () => void;
   onExportNotes: () => void;
+  focusTimer: FocusTimerState | null;
+  onFocusTimerClick: () => void;
   onReset: () => void;
 }
 
@@ -61,6 +70,8 @@ export default function TopBar({
   onCopyBackup,
   onDownloadBackup,
   onExportNotes,
+  focusTimer,
+  onFocusTimerClick,
   onReset,
 }: TopBarProps) {
   const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
@@ -70,6 +81,8 @@ export default function TopBar({
   const [importJson, setImportJson] = useState("");
   const [importError, setImportError] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const [resetConfirm, setResetConfirm] = useState(false);
   const [copied, setCopied] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
 
@@ -264,6 +277,20 @@ export default function TopBar({
             <Crown className="h-3.5 w-3.5" />
             Lv. {level}
           </button>
+
+          {focusTimer && (
+            <button
+              onClick={onFocusTimerClick}
+              title="Reopen the focus timer node"
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2.5 py-1.5 text-[11px] font-bold text-rpg-warning hover:bg-rpg-warning/20 hover:border-rpg-warning/60 transition"
+            >
+              <Clock3 className="h-3.5 w-3.5" />
+              <span className="font-mono tabular-nums">
+                {formatTimerClock(focusTimer.secondsLeft)}
+              </span>
+              {!focusTimer.isRunning && <Pause className="h-3 w-3" />}
+            </button>
+          )}
         </div>
 
         <div className="order-3 w-full sm:order-none sm:flex-1 sm:max-w-[380px] space-y-1.5">
@@ -366,12 +393,69 @@ export default function TopBar({
             )}
           </div>
 
-          <button
-            onClick={onReset}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red/30 bg-rpg-panel/50 text-[11px] font-medium text-red-400 hover:bg-red/10 hover:border-red/50 transition"
-          >
-            <RotateCcw className="h-4 w-4" /> Reset
-          </button>
+          <div className="relative">
+            <button
+              onClick={() => {
+                setOverflowOpen((open) => !open);
+                setResetConfirm(false);
+                setExportOpen(false);
+                setSwitcherOpen(false);
+              }}
+              title="More actions"
+              aria-label="More actions"
+              className="flex items-center justify-center w-9 h-9 rounded-lg border border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+
+            {overflowOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => {
+                    setOverflowOpen(false);
+                    setResetConfirm(false);
+                  }}
+                />
+                <div className="absolute right-0 top-full z-50 mt-2 w-[240px] rounded-xl border border-rpg-border bg-rpg-panel p-1.5 shadow-2xl">
+                  {resetConfirm ? (
+                    <div className="p-2 space-y-2">
+                      <p className="text-[10px] leading-relaxed text-rpg-text-dimmed">
+                        Reset completion, notes, and XP for this tree? This
+                        cannot be undone.
+                      </p>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          onClick={() => setResetConfirm(false)}
+                          className="px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[10px] font-medium text-rpg-text hover:bg-rpg-panel-hover transition"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={() => {
+                            onReset();
+                            setOverflowOpen(false);
+                            setResetConfirm(false);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-red/40 bg-red/10 text-[10px] font-bold text-red-400 hover:bg-red/20 transition"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setResetConfirm(true)}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11px] font-medium text-red-400 hover:bg-red/10 transition"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset this tree's progress
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

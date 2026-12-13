@@ -1,7 +1,12 @@
 // Multi-provider AI generation for trees, quizzes, and recall tools
 import type { SkillNode, SkillTree } from "../types/tree";
 import { normalizeSkillTree } from "./tree";
-import { parseTimestampToSeconds, parseYouTubeUrl } from "./youtube";
+import {
+  isOnlyYouTubePlaylistUrl,
+  parseTimestampToSeconds,
+  parseYouTubePlaylistUrl,
+  parseYouTubeUrl,
+} from "./youtube";
 import { getActiveProvider, loadAIConfig, saveAIConfig } from "./storage";
 import {
   AI_PROVIDER_PRESETS,
@@ -32,6 +37,29 @@ export interface YouTubeMetadata {
   authorName: string;
   description: string;
   chapters: ChapterMarker[];
+}
+
+export interface PlaylistVideo {
+  index: number;
+  videoId: string;
+  title: string;
+  durationSeconds: number;
+}
+
+export type PlaylistSource =
+  | "browse"
+  | "html"
+  | "yt-dlp"
+  | "rss"
+  | "youtube-api";
+
+export interface YouTubePlaylistContext {
+  playlistId: string;
+  title: string;
+  author: string;
+  source: PlaylistSource;
+  debugErrors: string[];
+  videos: PlaylistVideo[];
 }
 
 const YOUTUBE_URL_PATTERN =
@@ -224,6 +252,217 @@ export async function fetchYouTubeContext(
   }
 }
 
+function parseIsoDuration(value: string): number {
+  const match = value.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
+  if (!match) return 0;
+  return (
+    (Number(match[1]) || 0) * 3600 +
+    (Number(match[2]) || 0) * 60 +
+    (Number(match[3]) || 0)
+  );
+}
+
+function normalizePlaylistVideos(value: unknown): PlaylistVideo[] {
+  if (!Array.isArray(value)) return [];
+
+  return value
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const record = item as Record<string, unknown>;
+      const videoId =
+        typeof record.videoId === "string" ? record.videoId.trim() : "";
+      if (!videoId) return null;
+
+      return {
+        index: 0,
+        videoId,
+        title:
+          typeof record.title === "string" && record.title.trim()
+            ? record.title.trim()
+            : "Untitled video",
+        durationSeconds:
+          typeof record.durationSeconds === "number" &&
+          Number.isFinite(record.durationSeconds)
+            ? Math.max(0, Math.floor(record.durationSeconds))
+            : 0,
+      };
+    })
+    .filter((video): video is PlaylistVideo => video !== null)
+    .map((video, index) => ({ ...video, index: index + 1 }));
+}
+
+export async function fetchYouTubePlaylistContext(
+  playlistId: string
+): Promise<YouTubePlaylistContext | null> {
+  let lastError: string | undefined;
+  const apiKey = loadYouTubeApiKey() || loadGeminiApiKey();
+
+  try {
+    const response = await fetch(
+      `/api/yt-playlist?list=${encodeURIComponent(playlistId)}${
+        apiKey ? `&key=${encodeURIComponent(apiKey)}` : ""
+      }`
+    );
+    if (response.ok) {
+      const data = (await response.json()) as {
+        source?: string;
+        playlistTitle?: string;
+        author?: string;
+        videos?: unknown;
+        debugErrors?: unknown;
+      };
+      const videos = normalizePlaylistVideos(data.videos);
+      if (videos.length > 0) {
+        const source: PlaylistSource =
+          data.source === "browse" ||
+          data.source === "html" ||
+          data.source === "yt-dlp" ||
+          data.source === "rss"
+            ? data.source
+            : "html";
+        const debugErrors = Array.isArray(data.debugErrors)
+          ? data.debugErrors.filter(
+              (entry): entry is string => typeof entry === "string"
+            )
+          : [];
+        return {
+          playlistId,
+          title: data.playlistTitle?.trim() || "YouTube playlist",
+          author: data.author?.trim() || "Unknown channel",
+          source,
+          debugErrors,
+          videos,
+        };
+      }
+      lastError = "Playlist middleware returned no videos.";
+    } else {
+      let detail = "";
+      try {
+        const data = (await response.json()) as { error?: string };
+        detail = data.error ?? "";
+      } catch {
+        // The response was not JSON.
+      }
+      lastError = detail
+        ? `Playlist middleware: ${detail}`
+        : `Playlist middleware responded with ${response.status}.`;
+    }
+  } catch (err) {
+    lastError = `Playlist middleware: ${
+      err instanceof Error ? err.message : "unavailable"
+    }`;
+  }
+
+  if (!apiKey) {
+    throw new Error(
+      lastError || "Could not fetch YouTube playlist metadata."
+    );
+  }
+
+  try {
+    const collected: { videoId: string; title: string }[] = [];
+    let channelTitle = "";
+    let pageToken = "";
+
+    for (let page = 0; page < 2; page += 1) {
+      const itemsResponse = await fetch(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
+          playlistId
+        )}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}&key=${encodeURIComponent(
+          apiKey
+        )}`
+      );
+      if (!itemsResponse.ok) {
+        throw new Error(
+          `YouTube Data API responded with ${itemsResponse.status}.`
+        );
+      }
+
+      const itemsData = (await itemsResponse.json()) as {
+        nextPageToken?: string;
+        items?: {
+          snippet?: {
+            title?: string;
+            channelTitle?: string;
+            resourceId?: { videoId?: string };
+          };
+          contentDetails?: { videoId?: string };
+        }[];
+      };
+
+      if (!channelTitle) {
+        channelTitle = itemsData.items?.[0]?.snippet?.channelTitle ?? "";
+      }
+
+      for (const item of itemsData.items ?? []) {
+        const videoId =
+          item.contentDetails?.videoId ??
+          item.snippet?.resourceId?.videoId ??
+          "";
+        if (!videoId) continue;
+        collected.push({
+          videoId,
+          title: item.snippet?.title?.trim() || "Untitled video",
+        });
+      }
+
+      pageToken = itemsData.nextPageToken ?? "";
+      if (!pageToken || collected.length >= 100) break;
+    }
+
+    const items = collected.slice(0, 100);
+    if (items.length === 0) {
+      throw new Error("YouTube Data API returned no playlist videos.");
+    }
+
+    const videoIds = items.map((item) => item.videoId).join(",");
+    const durationsResponse = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(
+        videoIds
+      )}&key=${encodeURIComponent(apiKey)}`
+    );
+
+    const durationById = new Map<string, number>();
+    if (durationsResponse.ok) {
+      const durationsData = (await durationsResponse.json()) as {
+        items?: {
+          id?: string;
+          contentDetails?: { duration?: string };
+        }[];
+      };
+      for (const item of durationsData.items ?? []) {
+        if (item.id && item.contentDetails?.duration) {
+          durationById.set(
+            item.id,
+            parseIsoDuration(item.contentDetails.duration)
+          );
+        }
+      }
+    }
+
+    return {
+      playlistId,
+      title: "YouTube Playlist",
+      author: channelTitle || "Unknown channel",
+      source: "youtube-api",
+      debugErrors: [],
+      videos: items.map((item, index) => ({
+        index: index + 1,
+        videoId: item.videoId,
+        title: item.title,
+        durationSeconds: durationById.get(item.videoId) ?? 0,
+      })),
+    };
+  } catch (err) {
+    throw new Error(
+      `${lastError ? `${lastError} | ` : ""}YouTube Data API: ${
+        err instanceof Error ? err.message : "failed"
+      }`,
+      { cause: err }
+    );
+  }
+}
+
 type GeminiPart =
   | { text: string }
   | { fileData: { fileUri: string } };
@@ -277,7 +516,7 @@ The JSON must have exactly this shape:
 
 Rules:
 - Leave resourceUrl as an empty string unless source-link instructions are provided.
-- Generate 10 to 20 nodes in total.
+- Follow the node-count instruction for this request.
 - Include exactly one final boss/capstone node that depends on the ends of the main branches.
 - Foundation nodes must have an empty prerequisites array.
 - Prerequisites must reference node ids that exist in the same JSON. Never self-reference. Never create cycles.
@@ -535,18 +774,284 @@ export async function requestStructuredJson(
   return requestOpenAICompatibleJson(id, settings, request);
 }
 
+function slugifyPlaylistTitle(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "video"
+  );
+}
+
+function defaultPlaylistXp(durationSeconds: number): number {
+  const minutes = Math.max(0, durationSeconds) / 60;
+  return Math.min(120, Math.max(50, 50 + Math.round(minutes * 1.5)));
+}
+
+function parsePrerequisiteIndex(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? value : null;
+  }
+  if (typeof value !== "string") return null;
+
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+
+  const match =
+    trimmed.match(/(?:node|video)[-_ ]?(\d+)/i) ??
+    trimmed.match(/^v(\d+)/i) ??
+    trimmed.match(/(\d+)$/);
+  return match ? Number(match[1]) : null;
+}
+
+async function generateEnrichedPlaylistTree(
+  playlist: YouTubePlaylistContext,
+  videos: PlaylistVideo[]
+): Promise<SkillTree> {
+  const makeNodeId = (video: PlaylistVideo) =>
+    `v${video.index}-${slugifyPlaylistTitle(video.title).slice(0, 36)}`;
+
+  const nodes: SkillNode[] = videos.map((video, position) => ({
+    id: makeNodeId(video),
+    title: video.title,
+    description: `Study "${video.title}" from ${playlist.title}.`,
+    xp: defaultPlaylistXp(video.durationSeconds),
+    prerequisites:
+      position === 0 ? [] : [makeNodeId(videos[position - 1])],
+    status: "Locked",
+    notes: "",
+    links: [],
+    resourceUrl: `https://www.youtube.com/watch?v=${video.videoId}`,
+  }));
+
+  const nodeIdByIndex = new Map(
+    videos.map((video) => [video.index, makeNodeId(video)])
+  );
+
+  const chunkSize = 20;
+  const handledIndexes = new Set<number>();
+
+  for (let offset = 0; offset < videos.length; offset += chunkSize) {
+    const chunk = videos.slice(offset, offset + chunkSize);
+    const chunkIndexes = new Set(chunk.map((video) => video.index));
+
+    const systemPrompt = `You are enriching a YouTube playlist study tree.
+
+Return ONLY a JSON object with this shape:
+{
+  "items": [
+    {
+      "index": 1,
+      "summary": "A concise one-sentence summary.",
+      "xp": 80,
+      "prerequisites": []
+    }
+  ]
+}
+
+Rules:
+- Return exactly one item for every video index in this batch.
+- Never omit an index.
+- summary must be concise and specific to that video title.
+- xp must be an integer from 50 to 120, scaled lightly by duration.
+- prerequisites may be earlier video indexes as numbers, numeric strings, or ids like "node-2" / "video-2".
+- Never reference the current index or a later index.
+- Put intro/overview videos first as 1-2 root nodes.
+- Split distinct concepts or algorithms into 2-4 parallel branches instead of chaining episode 1 -> 2 -> 3 linearly. For example, branch Selection Sort, Bubble Sort, Insertion Sort, and Count Sort off an intro/comparison node.
+- Only chain strictly sequential pairs within a branch, such as Theory -> Practice or Template-1 -> Template-2.
+- Converge related branches into final review/capstone nodes where appropriate.
+- Do not return nodes, ids, titles, or URLs; TypeScript already owns those.`;
+
+    const userText = `Playlist: "${playlist.title}" by ${playlist.author}
+Batch: ${offset + 1}-${offset + chunk.length} of ${videos.length}
+Videos in this batch (index | title | durationSeconds):
+${chunk
+  .map(
+    (video) =>
+      `${video.index}. ${video.title} | ${video.durationSeconds}s`
+  )
+  .join("\n")}
+
+Return items only for these indexes: ${[...chunkIndexes].join(", ")}.`;
+
+    try {
+      const parsed = await requestStructuredJson({
+        systemPrompt,
+        userText,
+        maxOutputTokens: 8192,
+        temperature: 0.6,
+      });
+
+      const rawItems =
+        isRecord(parsed) && Array.isArray(parsed.items)
+          ? parsed.items
+          : Array.isArray(parsed)
+            ? parsed
+            : [];
+
+      for (const raw of rawItems) {
+        if (!isRecord(raw)) continue;
+
+        const index = Number(raw.index);
+        if (!Number.isInteger(index) || !chunkIndexes.has(index)) continue;
+
+        const nodeIndex = nodes.findIndex(
+          (node) => node.id === nodeIdByIndex.get(index)
+        );
+        if (nodeIndex === -1) continue;
+
+        const summary =
+          typeof raw.summary === "string" ? raw.summary.trim() : "";
+        const xp =
+          typeof raw.xp === "number" && Number.isFinite(raw.xp)
+            ? Math.min(120, Math.max(50, Math.floor(raw.xp)))
+            : null;
+
+        const rawPrerequisites = Array.isArray(raw.prerequisites)
+          ? raw.prerequisites
+          : null;
+        const hasPrerequisiteField = rawPrerequisites !== null;
+        const prerequisiteIndexes = (rawPrerequisites ?? [])
+          .map(parsePrerequisiteIndex)
+          .filter(
+            (value): value is number =>
+              value !== null && value >= 1 && value < index
+          );
+        const prerequisiteIds = [
+          ...new Set(
+            prerequisiteIndexes
+              .map((value) => nodeIdByIndex.get(value))
+              .filter((id): id is string => Boolean(id))
+          ),
+        ];
+
+        nodes[nodeIndex] = {
+          ...nodes[nodeIndex],
+          ...(summary ? { description: summary } : {}),
+          ...(xp !== null ? { xp } : {}),
+          ...(hasPrerequisiteField
+            ? { prerequisites: prerequisiteIds }
+            : {}),
+        };
+        handledIndexes.add(index);
+      }
+    } catch {
+      // Keep deterministic defaults for this batch.
+    }
+  }
+
+  // Only fill a sequential prerequisite when the AI skipped an index
+  // entirely. Invalid/self/forward refs are intentionally dropped instead of
+  // collapsing the whole playlist back into a straight line.
+  for (const video of videos) {
+    if (handledIndexes.has(video.index)) continue;
+
+    const nodeId = nodeIdByIndex.get(video.index);
+    const position = nodes.findIndex((node) => node.id === nodeId);
+    if (position > 0 && nodes[position].prerequisites.length === 0) {
+      nodes[position] = {
+        ...nodes[position],
+        prerequisites: [nodes[position - 1].id],
+      };
+    }
+  }
+  if (nodes.length > 0) {
+    nodes[0] = { ...nodes[0], prerequisites: [] };
+  }
+
+  const edges: SkillTree["edges"] = [];
+  const edgeKeys = new Set<string>();
+  for (const node of nodes) {
+    for (const prerequisite of node.prerequisites) {
+      const key = `${prerequisite}->${node.id}`;
+      if (edgeKeys.has(key)) continue;
+      edgeKeys.add(key);
+      edges.push({ source: prerequisite, target: node.id });
+    }
+  }
+
+  const tree = normalizeSkillTree({
+    id: `yt-playlist-${playlist.playlistId}`,
+    title: `${playlist.title} Study Path`,
+    nodes,
+    edges,
+  });
+
+  if (!tree) {
+    throw new Error("Could not build the playlist tree. Try again.");
+  }
+
+  return tree;
+}
+
+function isLinearTree(tree: SkillTree): boolean {
+  if (tree.nodes.length < 5) return false;
+
+  const incoming = new Map(tree.nodes.map((node) => [node.id, 0]));
+  const outgoing = new Map(tree.nodes.map((node) => [node.id, 0]));
+
+  for (const edge of tree.edges) {
+    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+    outgoing.set(edge.source, (outgoing.get(edge.source) ?? 0) + 1);
+  }
+
+  const roots = [...incoming.values()].filter((count) => count === 0).length;
+  return (
+    roots === 1 &&
+    [...incoming.values()].every((count) => count <= 1) &&
+    [...outgoing.values()].every((count) => count <= 1)
+  );
+}
+
+export interface PlaylistInfo {
+  source: PlaylistSource;
+  count: number;
+  truncatedAt15: boolean;
+  debugErrors: string[];
+}
+
+export interface GenerationStats {
+  requestedMax: number;
+  generatedCount: number;
+}
+
+export interface GenerateTreeOptions {
+  maxNodes?: number;
+  onNotice?: (message: string) => void;
+  onPlaylistInfo?: (info: PlaylistInfo) => void;
+  onGenerationStats?: (stats: GenerationStats) => void;
+}
+
 export async function generateSkillTreeFromText(
-  sourceText: string
+  sourceText: string,
+  options: GenerateTreeOptions = {}
 ): Promise<SkillTree> {
   const trimmedText = sourceText.trim();
   if (!trimmedText) {
     throw new Error("Paste a syllabus or playlist before generating.");
   }
 
-  const youtubeLink = findYouTubeUrl(trimmedText);
+  const playlistLink = parseYouTubePlaylistUrl(trimmedText);
+  const youtubeLink = playlistLink ? null : findYouTubeUrl(trimmedText);
   let youtube: YouTubeMetadata | null = null;
+  let playlist: YouTubePlaylistContext | null = null;
 
-  if (youtubeLink) {
+  if (playlistLink) {
+    try {
+      playlist = await fetchYouTubePlaylistContext(playlistLink.playlistId);
+    } catch (err) {
+      if (isOnlyYouTubePlaylistUrl(trimmedText)) {
+        throw err;
+      }
+    }
+
+    if (!playlist && isOnlyYouTubePlaylistUrl(trimmedText)) {
+      throw new Error(
+        "Could not fetch metadata for that YouTube playlist. Paste the playlist titles or chapter timestamps so LoreTree can follow the real subject instead of guessing."
+      );
+    }
+  } else if (youtubeLink) {
     const parsedLink = parseYouTubeUrl(youtubeLink.clean);
     if (parsedLink) {
       youtube = await fetchYouTubeContext(parsedLink.videoId);
@@ -582,6 +1087,10 @@ YouTube-specific rules:
 - Treat that title and channel as the authoritative subject. Do not invent a different topic.
 - Set every node's "resourceUrl" to "${youtube.url}".
 - A chapter list is provided below as [timestamp in seconds -> topic]. Every node whose topic matches a chapter MUST append that exact timestamp: "${youtube.url}&t=<seconds>".
+- Treat chapters as topics, not as a forced sequence. Put the 1-2 intro/overview chapters as root nodes.
+- Split the remaining topics into 2-4 parallel branches by concept or algorithm. Only chain strictly sequential topics inside a branch.
+- Converge related branches into a final review/capstone node. Prefer convergence nodes with 2+ prerequisites.
+- Do NOT create one long chain where every node has exactly one parent and one child.
 - Never invent a timestamp. If a node has no matching chapter, use the plain video URL.${
         chapters.length === 0
           ? "\n- No chapter timestamps were provided, so do not add &t= to any node."
@@ -589,7 +1098,96 @@ YouTube-specific rules:
       }`
     : "";
 
-  const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${youtubeRules}`;
+  if (playlist) {
+    options.onPlaylistInfo?.({
+      source: playlist.source,
+      count: playlist.videos.length,
+      truncatedAt15: playlist.source === "rss",
+      debugErrors: playlist.debugErrors,
+    });
+  }
+
+  const maxNodes = options.maxNodes;
+  const playlistVideos = playlist?.videos ?? [];
+  const averageDurationSeconds =
+    playlistVideos.length > 0
+      ? playlistVideos.reduce(
+          (total, video) => total + video.durationSeconds,
+          0
+        ) / playlistVideos.length
+      : 0;
+  const oneVideoPerNode =
+    Boolean(playlist) && averageDurationSeconds <= 30 * 60;
+  const longLectureMode =
+    Boolean(playlist) && averageDurationSeconds > 45 * 60;
+
+  const videoLimit = oneVideoPerNode
+    ? Math.min(100, playlistVideos.length, maxNodes ?? 60)
+    : Math.min(100, playlistVideos.length);
+  const cappedVideos = playlistVideos.slice(0, videoLimit);
+  const playlistCapped = playlistVideos.length > cappedVideos.length;
+
+  if (playlistCapped) {
+    options.onNotice?.(
+      `Showing ${cappedVideos.length} of ${playlistVideos.length} playlist videos${
+        maxNodes ? " (Max Skills setting)" : ""
+      }.`
+    );
+  }
+
+  const nodeLimit = maxNodes ?? 20;
+
+  if (playlist && oneVideoPerNode) {
+    const enriched = await generateEnrichedPlaylistTree(playlist, cappedVideos);
+    options.onGenerationStats?.({
+      requestedMax: cappedVideos.length,
+      generatedCount: enriched.nodes.length,
+    });
+    return enriched;
+  }
+
+  const playlistVideoLines = cappedVideos
+    .map(
+      (video) =>
+        `${video.index}. ${video.title} | videoId=${video.videoId} | duration=${video.durationSeconds}s`
+    )
+    .join("\n");
+
+  const playlistRules = playlist
+    ? oneVideoPerNode
+      ? `
+
+YouTube playlist mode: ONE VIDEO PER NODE.
+- The playlist is "${playlist.title}" by ${playlist.author}.
+- Create exactly ${cappedVideos.length} video nodes, one for every listed video.
+- Every video node id MUST begin with "v{index}-" using the exact index from the list (v1-, v2-, v3-, ...). Never merge, skip, or duplicate a video.
+- Give each video node a concise summary of what the video likely teaches.
+- Scale XP lightly by duration, keeping every video node between 50 and 120 XP.
+- Build a branching DAG: chain strictly sequential episodes, branch independent or parallel subtopics, and converge at milestone/capstone nodes.
+- Do not invent or change video ids. resourceUrl will be attached deterministically in TypeScript.`
+      : `
+
+YouTube playlist mode: GROUPED LECTURES.
+- The playlist is "${playlist.title}" by ${playlist.author}.
+- The average video is ${Math.round(
+          averageDurationSeconds / 60
+        )} minutes long.${longLectureMode ? " These are long lectures, so use chapter-level synthesis." : ""}
+- Group related videos into coherent skill nodes instead of creating one node per video.
+- Generate at most ${nodeLimit} nodes.
+- Prefer milestones and capstones that summarize multi-video arcs.
+- Do not invent video ids or timestamps.`
+    : "";
+
+  const nodeLimitRules = playlist
+    ? ""
+    : `
+
+Node count for this request:
+- Target exactly ${nodeLimit} nodes.
+- You may go 1-2 below only if the source genuinely lacks enough distinct concepts.
+- Do not exceed ${nodeLimit} nodes.`;
+
+  const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${youtubeRules}${playlistRules}${nodeLimitRules}`;
   const chapterText =
     chapters.length > 0
       ? `\n\nYouTube chapters (timestamp in seconds -> topic):\n${chapters
@@ -598,18 +1196,40 @@ YouTube-specific rules:
       : youtube
         ? "\n\nNo chapter timestamps were provided."
         : "";
+  const playlistText = playlist
+    ? `
+
+YouTube playlist metadata (authoritative):
+Title: ${playlist.title}
+Author: ${playlist.author}
+URL: https://www.youtube.com/playlist?list=${playlist.playlistId}
+${
+  playlistCapped
+    ? `Showing ${cappedVideos.length} of ${playlist.videos.length} videos.\n`
+    : ""
+}Videos (index | title | videoId | durationSeconds):
+${playlistVideoLines}`
+    : "";
+  const descriptionExcerpt =
+    youtube?.description.trim().slice(0, 1800) ?? "";
   const metadataText = youtube
     ? `
 
 YouTube video metadata (authoritative):
 Title: ${youtube.title}
 Channel: ${youtube.authorName}
-URL: ${youtube.url}${chapterText}`
-    : "";
+URL: ${youtube.url}${
+        descriptionExcerpt
+          ? `\nDescription excerpt:\n${descriptionExcerpt}`
+          : ""
+      }${chapterText}`
+    : playlistText;
   const textPart = `${trimmedText}${metadataText}`;
 
   const geminiParts: GeminiPart[] = [{ text: textPart }];
-  if (youtube) {
+  // Native video processing is much slower. Only send the video itself when
+  // we have no useful description or chapter text to work from.
+  if (youtube && chapters.length === 0 && !descriptionExcerpt) {
     geminiParts.push({ fileData: { fileUri: youtube.url } });
   }
 
@@ -621,13 +1241,93 @@ URL: ${youtube.url}${chapterText}`
     temperature: 0.7,
   });
 
-  const tree = normalizeSkillTree(parsed);
+  let tree = normalizeSkillTree(parsed);
   if (!tree) {
     throw new Error(
       "The AI returned JSON that is not a valid SkillTree (it needs an id, title, and nodes)."
     );
   }
 
+  // Single-video generations often collapse into one long chain. Give the
+  // model one corrective pass with an explicit branching requirement.
+  if (youtube && chapters.length > 0 && isLinearTree(tree)) {
+    const repairPrompt = `${systemPrompt}
+
+CORRECTION REQUIRED:
+- Your previous tree was one long linear chain.
+- Regenerate it with 2-4 parallel branches rooted in the intro/overview topics.
+- Only chain strictly sequential topics inside a branch.
+- Converge the branches into a capstone with multiple prerequisites.
+- Do not give every node exactly one parent and one child.`;
+
+    const repairedParsed = await requestStructuredJson({
+      systemPrompt: repairPrompt,
+      userText: textPart,
+      geminiParts,
+      maxOutputTokens: 8192,
+      temperature: 0.7,
+    });
+    const repaired = normalizeSkillTree(repairedParsed);
+    if (repaired) tree = repaired;
+  }
+
+  if (playlist && oneVideoPerNode) {
+    const videoByIndex = new Map(
+      cappedVideos.map((video) => [video.index, video])
+    );
+    const nodeByIndex = new Map<number, SkillNode>();
+
+    for (const treeNode of tree.nodes) {
+      const match = treeNode.id.match(/^v(\d+)-/i);
+      if (!match) continue;
+
+      const index = Number(match[1]);
+      const video = videoByIndex.get(index);
+      if (!video) {
+        throw new Error(
+          "The AI invented a playlist video index. Try generating again."
+        );
+      }
+      if (nodeByIndex.has(index)) {
+        throw new Error(
+          "The AI created duplicate nodes for the same playlist video. Try generating again."
+        );
+      }
+      nodeByIndex.set(index, treeNode);
+    }
+
+    const missingVideos = cappedVideos.filter(
+      (video) => !nodeByIndex.has(video.index)
+    );
+    if (missingVideos.length > 0) {
+      throw new Error(
+        `The AI skipped ${missingVideos.length} playlist video(s). Try generating again.`
+      );
+    }
+
+    tree = {
+      ...tree,
+      title: playlistCapped
+        ? `${tree.title} (${cappedVideos.length} of ${playlistVideos.length} videos)`
+        : tree.title,
+      nodes: tree.nodes.map((treeNode) => {
+        const match = treeNode.id.match(/^v(\d+)-/i);
+        if (!match) return treeNode;
+        const video = videoByIndex.get(Number(match[1]));
+        return video
+          ? {
+              ...treeNode,
+              resourceUrl: `https://www.youtube.com/watch?v=${video.videoId}`,
+            }
+          : treeNode;
+      }),
+    };
+  }
+
+  options.onGenerationStats?.({
+    requestedMax: nodeLimit,
+    generatedCount: tree.nodes.length,
+  });
   return tree;
 }
 
@@ -879,4 +1579,89 @@ export async function generateRecallCards(
 ): Promise<RecallCard[]> {
   const parsed = await requestNodeJson(RECALL_SYSTEM_PROMPT, node, 2048);
   return normalizeRecallCards(parsed);
+}
+
+export interface FeynmanFeedback {
+  score: number;
+  nailed: string[];
+  missingOrWrong: string[];
+  conciseModelAnswer: string;
+}
+
+const FEYNMAN_SYSTEM_PROMPT = `You are a strict but encouraging tutor grading a Feynman explanation.
+
+Return ONLY a JSON object with exactly this shape:
+{
+  "score": 0,
+  "nailed": ["Specific idea the learner explained correctly."],
+  "missingOrWrong": ["Specific gap or misconception."],
+  "conciseModelAnswer": "A concise 2-4 sentence ideal explanation."
+}
+
+Rules:
+- score must be an integer from 0 to 10.
+- Judge accuracy, clarity, completeness, and whether a beginner could follow it.
+- nailed must list only things the learner actually got right.
+- missingOrWrong must list concrete missing ideas or misconceptions, not generic criticism.
+- conciseModelAnswer must be a correct, beginner-friendly explanation.
+- Give 7 or higher only when the explanation shows solid understanding.
+- Do not use markdown fences around the JSON.`;
+
+function normalizeFeynmanFeedback(value: unknown): FeynmanFeedback {
+  if (!isRecord(value)) {
+    throw new Error("The AI returned an invalid Feynman review.");
+  }
+
+  const score =
+    typeof value.score === "number" && Number.isFinite(value.score)
+      ? Math.min(10, Math.max(0, Math.round(value.score)))
+      : null;
+  const nailed = Array.isArray(value.nailed)
+    ? value.nailed.filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0
+      )
+    : [];
+  const missingOrWrong = Array.isArray(value.missingOrWrong)
+    ? value.missingOrWrong.filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0
+      )
+    : [];
+  const conciseModelAnswer =
+    typeof value.conciseModelAnswer === "string"
+      ? value.conciseModelAnswer.trim()
+      : "";
+
+  if (score === null || !conciseModelAnswer) {
+    throw new Error("The AI returned an incomplete Feynman review.");
+  }
+
+  return { score, nailed, missingOrWrong, conciseModelAnswer };
+}
+
+export async function generateFeynmanFeedback(
+  node: SkillNode,
+  explanation: string
+): Promise<FeynmanFeedback> {
+  const trimmedExplanation = explanation.trim();
+  if (!trimmedExplanation) {
+    throw new Error("Write your explanation before submitting.");
+  }
+
+  const userText = [
+    `Skill: ${node.title}`,
+    `Summary: ${node.description || "No summary provided."}`,
+    `User notes: ${node.notes.trim() || "No user notes."}`,
+    `Learner explanation:\n${trimmedExplanation}`,
+  ].join("\n\n");
+
+  const parsed = await requestStructuredJson({
+    systemPrompt: FEYNMAN_SYSTEM_PROMPT,
+    userText,
+    maxOutputTokens: 2048,
+    temperature: 0.5,
+  });
+
+  return normalizeFeynmanFeedback(parsed);
 }

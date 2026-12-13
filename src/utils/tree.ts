@@ -73,6 +73,29 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
       return [{ id, text, done: record.done === true }];
     });
 
+    const recallCardIds = new Set<string>();
+    const recallCards = (
+      Array.isArray(rawNode.recallCards) ? rawNode.recallCards : []
+    ).flatMap((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const record = item as Record<string, unknown>;
+      const front = asString(record.front).trim();
+      const back = asString(record.back).trim();
+      if (!front || !back) return [];
+
+      const baseId =
+        asString(record.id).trim() || `recall-card-${index + 1}`;
+      let id = baseId;
+      let suffix = 2;
+      while (recallCardIds.has(id)) {
+        id = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
+      recallCardIds.add(id);
+
+      return [{ id, front, back }];
+    });
+
     nodes.push({
       id: nodeId,
       title: asString(rawNode.title, nodeId),
@@ -90,6 +113,7 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
         : {}),
       ...(rawNode.mastered === true ? { mastered: true } : {}),
       ...(subQuests.length > 0 ? { subQuests } : {}),
+      ...(recallCards.length > 0 ? { recallCards } : {}),
       ...(typeof rawNode.minutesStudied === "number" &&
       Number.isFinite(rawNode.minutesStudied) &&
       rawNode.minutesStudied >= 0

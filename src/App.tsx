@@ -30,10 +30,16 @@ import {
 } from "./utils/profile";
 import { getTheme } from "./utils/themes";
 import { getPattern } from "./utils/patterns";
+import {
+  playFocusChime,
+  type FocusTimerState,
+} from "./utils/focusTimer";
+import type { GenerationStats } from "./utils/aiGenerator";
 import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
 import GenerateModal from "./components/GenerateModal";
+import CramModal from "./components/CramModal";
 import QuizModal from "./components/QuizModal";
 import ShopModal from "./components/ShopModal";
 import SkillEditorModal, {
@@ -138,7 +144,14 @@ export default function App() {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
+  const [cramOpen, setCramOpen] = useState(false);
   const [quizNodeId, setQuizNodeId] = useState<string | null>(null);
+  const [focusTimer, setFocusTimer] = useState<FocusTimerState | null>(null);
+  const [layoutNonce, setLayoutNonce] = useState(0);
+  const [appToast, setAppToast] = useState<{
+    message: string;
+    tone: "info" | "warning";
+  } | null>(null);
   const [skillEditor, setSkillEditor] = useState<SkillEditorState>(null);
   const [profile, setProfile] = useState<Profile>(() => loadProfile());
   const [library, setLibrary] = useState<TreeLibrary>(() => {
@@ -185,6 +198,12 @@ export default function App() {
     }
   }, [profile.activeTheme]);
 
+  useEffect(() => {
+    if (!appToast) return;
+    const timeout = window.setTimeout(() => setAppToast(null), 3500);
+    return () => window.clearTimeout(timeout);
+  }, [appToast]);
+
   const progress = progressByTree[activeTree.id] ?? INITIAL_PROGRESS;
 
   const updateProgress = useCallback(
@@ -209,6 +228,66 @@ export default function App() {
       }));
     },
     [activeTree.id]
+  );
+
+  const handleConnectNodes = useCallback(
+    (sourceId: string, targetId: string) => {
+      updateActiveTree((tree) => {
+        if (
+          !tree.nodes.some((node) => node.id === sourceId) ||
+          !tree.nodes.some((node) => node.id === targetId)
+        ) {
+          return tree;
+        }
+        if (
+          tree.edges.some(
+            (edge) =>
+              edge.source === sourceId && edge.target === targetId
+          )
+        ) {
+          return tree;
+        }
+
+        return {
+          ...tree,
+          nodes: tree.nodes.map((node) =>
+            node.id === targetId
+              ? {
+                  ...node,
+                  prerequisites: node.prerequisites.includes(sourceId)
+                    ? node.prerequisites
+                    : [...node.prerequisites, sourceId],
+                }
+              : node
+          ),
+          edges: [...tree.edges, { source: sourceId, target: targetId }],
+        };
+      });
+    },
+    [updateActiveTree]
+  );
+
+  const handleDisconnectNodes = useCallback(
+    (sourceId: string, targetId: string) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === targetId
+            ? {
+                ...node,
+                prerequisites: node.prerequisites.filter(
+                  (prerequisite) => prerequisite !== sourceId
+                ),
+              }
+            : node
+        ),
+        edges: tree.edges.filter(
+          (edge) =>
+            !(edge.source === sourceId && edge.target === targetId)
+        ),
+      }));
+    },
+    [updateActiveTree]
   );
 
   const completedSet = useMemo(
@@ -247,11 +326,14 @@ export default function App() {
 
   // Re-run Dagre only when the tree structure changes (not on progress changes)
   const nodePositions = useMemo(() => {
+    // Referencing the nonce intentionally forces a fresh Dagre pass when the
+    // user clicks Auto-Layout.
+    void layoutNonce;
     const positioned = layoutTree(activeTree);
     return Object.fromEntries(
       positioned.map((p) => [p.id, { x: p.x, y: p.y }])
     );
-  }, [activeTree]);
+  }, [activeTree, layoutNonce]);
 
   const completedCount = useMemo(
     () => activeTree.nodes.filter((node) => completedSet.has(node.id)).length,
@@ -375,6 +457,37 @@ export default function App() {
     ]
   );
 
+  const handleFeynmanPassed = useCallback(
+    (nodeId: string) => {
+      const feynmanKey = `${activeTree.id}:${nodeId}`;
+
+      setProfile((previous) => {
+        const feynmanNodeKeys = previous.feynmanNodeKeys ?? [];
+        if (feynmanNodeKeys.includes(feynmanKey)) return previous;
+
+        return {
+          ...addXpToProfile(previous, 40),
+          feynmanNodeKeys: [...feynmanNodeKeys, feynmanKey],
+        };
+      });
+    },
+    [activeTree.id]
+  );
+
+  const handleCramFinished = useCallback(() => {
+    const rewardKey = `${activeTree.id}:${getDateKey(new Date())}`;
+
+    setProfile((previous) => {
+      const cramRewardKeys = previous.cramRewardKeys ?? [];
+      if (cramRewardKeys.includes(rewardKey)) return previous;
+
+      return {
+        ...addXpToProfile(previous, 35),
+        cramRewardKeys: [...cramRewardKeys, rewardKey],
+      };
+    });
+  }, [activeTree.id]);
+
   const handleSaveNotes = useCallback(
     (nodeId: string, notes: string) => {
       updateProgress((previous) => ({
@@ -475,28 +588,157 @@ export default function App() {
     [updateActiveTree]
   );
 
+  const handleSaveRecallCards = useCallback(
+    (nodeId: string, cards: { front: string; back: string }[]) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) => {
+          if (node.id !== nodeId) return node;
+
+          const merged = [...(node.recallCards ?? [])];
+          for (const card of cards) {
+            const front = card.front.trim();
+            const back = card.back.trim();
+            if (!front || !back) continue;
+            if (
+              merged.some(
+                (existing) =>
+                  existing.front === front && existing.back === back
+              )
+            ) {
+              continue;
+            }
+            merged.push({
+              id: `rc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              front,
+              back,
+            });
+          }
+
+          return { ...node, recallCards: merged };
+        }),
+      }));
+    },
+    [updateActiveTree]
+  );
+
   const handleFocusComplete = useCallback(
-    (nodeId: string, minutes: number) => {
+    (treeId: string, nodeId: string, minutes: number) => {
       const safeMinutes = Math.max(0, Math.floor(minutes));
       if (safeMinutes <= 0) return;
 
-      updateActiveTree((tree) => ({
-        ...tree,
-        nodes: tree.nodes.map((node) =>
-          node.id === nodeId
+      setLibrary((previous) => ({
+        ...previous,
+        trees: previous.trees.map((tree) =>
+          tree.id === treeId
             ? {
-                ...node,
-                minutesStudied:
-                  (node.minutesStudied ?? 0) + safeMinutes,
+                ...tree,
+                nodes: tree.nodes.map((node) =>
+                  node.id === nodeId
+                    ? {
+                        ...node,
+                        minutesStudied:
+                          (node.minutesStudied ?? 0) + safeMinutes,
+                      }
+                    : node
+                ),
               }
-            : node
+            : tree
         ),
       }));
 
       setProfile((previous) => addXpToProfile(previous, 50));
     },
-    [updateActiveTree]
+    []
   );
+
+  const handleFocusTimerStart = useCallback(
+    (nodeId: string, minutes: number) => {
+      const safeMinutes = Math.max(1, Math.floor(minutes));
+      setFocusTimer({
+        nodeId,
+        treeId: activeTree.id,
+        durationMinutes: safeMinutes,
+        secondsLeft: safeMinutes * 60,
+        isRunning: true,
+      });
+    },
+    [activeTree.id]
+  );
+
+  const handleFocusTimerPause = useCallback(() => {
+    setFocusTimer((previous) =>
+      previous ? { ...previous, isRunning: false } : previous
+    );
+  }, []);
+
+  const handleFocusTimerResume = useCallback(() => {
+    setFocusTimer((previous) =>
+      previous ? { ...previous, isRunning: true } : previous
+    );
+  }, []);
+
+  const handleFocusTimerReset = useCallback(() => {
+    setFocusTimer(null);
+  }, []);
+
+  const handleFocusTimerPillClick = useCallback(() => {
+    if (!focusTimer) return;
+    setLibrary((previous) =>
+      previous.trees.some((tree) => tree.id === focusTimer.treeId)
+        ? { ...previous, activeTreeId: focusTimer.treeId }
+        : previous
+    );
+    setDrawerNodeId(focusTimer.nodeId);
+    setSkillEditor(null);
+    setQuizNodeId(null);
+  }, [focusTimer]);
+
+  useEffect(() => {
+    if (!focusTimer?.isRunning) return;
+
+    const interval = window.setInterval(() => {
+      setFocusTimer((previous) =>
+        previous && previous.isRunning
+          ? {
+              ...previous,
+              secondsLeft: Math.max(0, previous.secondsLeft - 1),
+            }
+          : previous
+      );
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [focusTimer?.isRunning]);
+
+  useEffect(() => {
+    if (
+      !focusTimer ||
+      !focusTimer.isRunning ||
+      focusTimer.secondsLeft > 0
+    ) {
+      return;
+    }
+
+    const completed = focusTimer;
+    const timeout = window.setTimeout(() => {
+      setFocusTimer((previous) =>
+        previous &&
+        previous.nodeId === completed.nodeId &&
+        previous.treeId === completed.treeId
+          ? null
+          : previous
+      );
+      handleFocusComplete(
+        completed.treeId,
+        completed.nodeId,
+        completed.durationMinutes
+      );
+      playFocusChime();
+    }, 0);
+
+    return () => window.clearTimeout(timeout);
+  }, [focusTimer, handleFocusComplete]);
 
   const handleReforge = useCallback(
     (nodeId: string) => {
@@ -718,6 +960,9 @@ export default function App() {
       return next;
     });
 
+    setFocusTimer((previous) =>
+      previous && previous.nodeId === nodeId ? null : previous
+    );
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -783,6 +1028,9 @@ export default function App() {
       return next;
     });
 
+    setFocusTimer((previous) =>
+      previous && previous.treeId === treeId ? null : previous
+    );
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -829,8 +1077,17 @@ export default function App() {
   }, [updateProgress]);
 
   const handleGeneratedTree = useCallback(
-    (generated: SkillTree) => {
+    (generated: SkillTree, stats?: GenerationStats) => {
       handleAddTree(generated);
+
+      if (stats) {
+        const underTarget = stats.generatedCount < stats.requestedMax;
+        setAppToast({
+          tone: underTarget ? "warning" : "info",
+          message: `Requested up to ${stats.requestedMax} skills · generated ${stats.generatedCount}.`,
+        });
+      }
+
       setGenerateOpen(false);
     },
     [handleAddTree]
@@ -951,6 +1208,7 @@ export default function App() {
     setProgressByTree({});
     setResourceUrls({});
     setProfile(loadProfile());
+    setFocusTimer(null);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -995,6 +1253,9 @@ export default function App() {
         skillEditor.mode === "edit" ? skillEditor.nodeId : "new"
       }`
     : "closed";
+  const canEarnCramReward = !(profile.cramRewardKeys ?? []).includes(
+    `${activeTree.id}:${getDateKey(new Date())}`
+  );
 
   return (
     <div className="h-screen w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden">
@@ -1017,6 +1278,8 @@ export default function App() {
         onCopyBackup={handleCopyBackup}
         onDownloadBackup={handleDownloadBackup}
         onExportNotes={handleExportNotes}
+        focusTimer={focusTimer}
+        onFocusTimerClick={handleFocusTimerPillClick}
         onReset={handleReset}
       />
       <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden">
@@ -1028,6 +1291,11 @@ export default function App() {
               setDrawerNodeId((prev) => (prev === nodeId ? null : nodeId));
             }}
             onNodeOpen={(nodeId) => setDrawerNodeId(nodeId)}
+            onConnectNodes={handleConnectNodes}
+            onDisconnectNodes={handleDisconnectNodes}
+            onOpenCram={() => setCramOpen(true)}
+            onAutoLayout={() => setLayoutNonce((nonce) => nonce + 1)}
+            layoutNonce={layoutNonce}
             activeTheme={profile.activeTheme}
             activePattern={profile.activePattern}
           />
@@ -1062,9 +1330,19 @@ export default function App() {
           onDeleteSubQuest={(subQuestId) => {
             if (drawerNodeId) handleDeleteSubQuest(drawerNodeId, subQuestId);
           }}
-          onFocusComplete={(minutes) => {
-            if (drawerNodeId) handleFocusComplete(drawerNodeId, minutes);
+          onFeynmanPassed={() => {
+            if (drawerNodeId) handleFeynmanPassed(drawerNodeId);
           }}
+          onSaveRecallCards={(cards) => {
+            if (drawerNodeId) handleSaveRecallCards(drawerNodeId, cards);
+          }}
+          focusTimer={focusTimer}
+          onStartFocusTimer={(minutes) => {
+            if (drawerNodeId) handleFocusTimerStart(drawerNodeId, minutes);
+          }}
+          onPauseFocusTimer={handleFocusTimerPause}
+          onResumeFocusTimer={handleFocusTimerResume}
+          onResetFocusTimer={handleFocusTimerReset}
           resourceUrl={currentResourceUrl}
           onSaveResourceUrl={handleSaveResourceUrl}
           onEditSkill={() => {
@@ -1105,6 +1383,15 @@ export default function App() {
         />
       )}
 
+      {cramOpen && (
+        <CramModal
+          tree={tree}
+          onClose={() => setCramOpen(false)}
+          onFinish={handleCramFinished}
+          canEarnReward={canEarnCramReward}
+        />
+      )}
+
       {skillEditor && (skillEditor.mode === "create" || editorNode) && (
         <SkillEditorModal
           key={editorKey}
@@ -1131,6 +1418,18 @@ export default function App() {
         onRestoreBackup={handleRestoreBackup}
         onHardReset={handleHardReset}
       />
+
+      {appToast && (
+        <div
+          className={`fixed bottom-5 left-1/2 z-[80] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-[11px] font-bold shadow-2xl backdrop-blur-md ${
+            appToast.tone === "warning"
+              ? "border-rpg-warning/40 bg-rpg-panel/95 text-rpg-warning"
+              : "border-rpg-accent/40 bg-rpg-panel/95 text-rpg-accent"
+          }`}
+        >
+          {appToast.message}
+        </div>
+      )}
     </div>
   );
 }

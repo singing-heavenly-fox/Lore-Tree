@@ -4,6 +4,12 @@ export interface ParsedYouTubeUrl {
   startSeconds: number;
 }
 
+export interface ParsedYouTubePlaylist {
+  playlistId: string;
+  cleanUrl: string;
+  raw: string;
+}
+
 const YOUTUBE_ID_PATTERN =
   /(?:youtube\.com\/(?:watch\?(?:[^\s#]*&)?v=|shorts\/|embed\/|live\/)|youtube-nocookie\.com\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
 
@@ -70,6 +76,30 @@ export function parseYouTubeUrl(url: string): ParsedYouTubeUrl | null {
   }
 
   return { videoId, startSeconds };
+}
+
+export function parseYouTubePlaylistUrl(
+  text: string
+): ParsedYouTubePlaylist | null {
+  const match = text.match(
+    /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|m\.youtube\.com)\/[^\s#]*[?&]list=([A-Za-z0-9_-]+)/i
+  );
+  if (!match) return null;
+
+  const playlistId = match[1];
+  return {
+    playlistId,
+    cleanUrl: `https://www.youtube.com/playlist?list=${playlistId}`,
+    raw: match[0],
+  };
+}
+
+export function isOnlyYouTubePlaylistUrl(text: string): boolean {
+  const trimmed = text.trim();
+  if (!parseYouTubePlaylistUrl(trimmed)) return false;
+  return /^(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|m\.youtube\.com)\/\S+$/i.test(
+    trimmed
+  );
 }
 
 /** Rewrites a YouTube resource URL to point at an exact start time. */

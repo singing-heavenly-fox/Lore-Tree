@@ -3,17 +3,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
+  BaseEdge,
+  EdgeLabelRenderer,
   Controls,
   MiniMap,
   Panel,
   Background,
   BackgroundVariant,
   MarkerType,
+  getSmoothStepPath,
   useReactFlow,
   type Node,
   type Edge,
+  type EdgeProps,
+  type Connection,
 } from "@xyflow/react";
-import { Search, X, Zap } from "lucide-react";
+import { Layers, LayoutGrid, Search, X, Zap } from "lucide-react";
 import CanvasAtmosphere from "./CanvasAtmosphere";
 import SkillNodeComponent from "./SkillNode";
 import type { SkillTree } from "../types/tree";
@@ -27,6 +32,11 @@ interface TreeCanvasProps {
   nodePositions: Record<string, { x: number; y: number }>;
   onNodeClick: (nodeId: string) => void;
   onNodeOpen: (nodeId: string) => void;
+  onConnectNodes: (sourceId: string, targetId: string) => void;
+  onDisconnectNodes: (sourceId: string, targetId: string) => void;
+  onOpenCram: () => void;
+  onAutoLayout: () => void;
+  layoutNonce: number;
   activeTheme: string;
   activePattern: string;
 }
@@ -52,6 +62,93 @@ const FILTERS: { id: NodeFilter; label: string }[] = [
 
 const NODE_TYPES = { skillNode: SkillNodeComponent };
 
+type ConduitEdgeData = { onDisconnect?: () => void };
+
+function ConduitEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  style,
+  markerEnd,
+  selected,
+  data,
+}: EdgeProps) {
+  const [edgePath, labelX, labelY] = getSmoothStepPath({
+    sourceX,
+    sourceY,
+    sourcePosition,
+    targetX,
+    targetY,
+    targetPosition,
+  });
+  const onDisconnect = (data as ConduitEdgeData | undefined)?.onDisconnect;
+
+  return (
+    <>
+      <BaseEdge
+        id={id}
+        path={edgePath}
+        style={style}
+        markerEnd={markerEnd}
+      />
+      {selected && onDisconnect && (
+        <EdgeLabelRenderer>
+          <button
+            title="Disconnect prerequisite"
+            onClick={(event) => {
+              event.stopPropagation();
+              onDisconnect();
+            }}
+            style={{
+              position: "absolute",
+              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              pointerEvents: "all",
+            }}
+            className="nodrag nopan w-5 h-5 rounded-full border border-red/50 bg-rpg-panel text-red-400 text-[12px] leading-none flex items-center justify-center shadow-lg hover:bg-red/20 hover:border-red transition"
+          >
+            ×
+          </button>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+}
+
+const EDGE_TYPES = { conduit: ConduitEdge };
+
+function wouldCreateCycle(
+  edges: SkillTree["edges"],
+  source: string,
+  target: string
+): boolean {
+  if (source === target) return true;
+
+  const adjacency = new Map<string, string[]>();
+  for (const edge of edges) {
+    const outgoing = adjacency.get(edge.source) ?? [];
+    outgoing.push(edge.target);
+    adjacency.set(edge.source, outgoing);
+  }
+
+  const stack = [target];
+  const visited = new Set<string>();
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    if (current === source) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    stack.push(...(adjacency.get(current) ?? []));
+  }
+
+  return false;
+}
+
 function loadFxEnabled(): boolean {
   try {
     const saved = localStorage.getItem(FX_STORAGE_KEY);
@@ -66,6 +163,11 @@ function TreeCanvasInner({
   nodePositions,
   onNodeClick,
   onNodeOpen,
+  onConnectNodes,
+  onDisconnectNodes,
+  onOpenCram,
+  onAutoLayout,
+  layoutNonce,
   activeTheme,
   activePattern,
 }: TreeCanvasProps) {
@@ -74,9 +176,15 @@ function TreeCanvasInner({
   const [activeFilter, setActiveFilter] = useState<NodeFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const theme = getTheme(activeTheme);
   const [primary, secondary] = theme.swatches;
+  const cramCardCount = tree.nodes.reduce(
+    (total, node) => total + (node.recallCards?.length ?? 0),
+    0
+  );
 
   const toggleFx = () => {
     setFxEnabled((previous) => {
@@ -106,6 +214,63 @@ function TreeCanvasInner({
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
   }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timeout = window.setTimeout(() => setToast(null), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!selectedEdgeId) return;
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const edge = tree.edges.find(
+        (candidate) =>
+          `e${candidate.source}-${candidate.target}` === selectedEdgeId
+      );
+      if (!edge) return;
+
+      event.preventDefault();
+      onDisconnectNodes(edge.source, edge.target);
+      setSelectedEdgeId(null);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedEdgeId, tree.edges, onDisconnectNodes]);
+
+  const handleConnect = (connection: Connection) => {
+    const { source, target } = connection;
+    if (!source || !target || source === target) return;
+
+    const exists = tree.edges.some(
+      (edge) => edge.source === source && edge.target === target
+    );
+    if (exists) {
+      setToast("That prerequisite link already exists.");
+      return;
+    }
+
+    if (wouldCreateCycle(tree.edges, source, target)) {
+      setToast("Blocked: that connection would create a cycle.");
+      return;
+    }
+
+    onConnectNodes(source, target);
+  };
 
   const matchingNodeIds = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -204,8 +369,14 @@ function TreeCanvasInner({
           id: `e${edge.source}-${edge.target}`,
           source: edge.source,
           target: edge.target,
-          type: "smoothstep",
+          type: "conduit",
+          data: {
+            onDisconnect: () =>
+              onDisconnectNodes(edge.source, edge.target),
+          },
           animated,
+          selected:
+            selectedEdgeId === `e${edge.source}-${edge.target}`,
           style: {
             stroke,
             strokeWidth,
@@ -221,7 +392,15 @@ function TreeCanvasInner({
           },
         };
       }),
-    [tree.edges, statusById, primary, secondary, fxEnabled]
+    [
+      tree.edges,
+      statusById,
+      primary,
+      secondary,
+      fxEnabled,
+      selectedEdgeId,
+      onDisconnectNodes,
+    ]
   );
 
   const searchResults = useMemo(() => {
@@ -253,8 +432,9 @@ function TreeCanvasInner({
         tree.id,
         tree.nodes.map((node) => node.id).join("|"),
         tree.edges.map((edge) => `${edge.source}>${edge.target}`).join("|"),
+        layoutNonce,
       ].join("::"),
-    [tree.id, tree.nodes, tree.edges]
+    [tree.id, tree.nodes, tree.edges, layoutNonce]
   );
 
   useEffect(() => {
@@ -277,7 +457,16 @@ function TreeCanvasInner({
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
           onNodeClick={(_event, node) => onNodeClick(node.id)}
+          onConnect={handleConnect}
+          onEdgeClick={(_event, edge) => setSelectedEdgeId(edge.id)}
+          onPaneClick={() => setSelectedEdgeId(null)}
+          connectionLineStyle={{ stroke: primary, strokeWidth: 2 }}
+          connectionRadius={40}
+          nodesConnectable={true}
+          edgesFocusable={true}
+          elementsSelectable={true}
           fitView
           panOnScroll
           onlyRenderVisibleElements
@@ -383,6 +572,18 @@ function TreeCanvasInner({
                 </div>
 
                 <button
+                  onClick={onOpenCram}
+                  title="Open the tree-wide cram deck"
+                  className="shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[10px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Cram
+                  <span className="rounded-full border border-rpg-border bg-rpg-panel px-1.5 py-0.5 text-[9px]">
+                    {cramCardCount}
+                  </span>
+                </button>
+
+                <button
                   onClick={toggleFx}
                   title="Toggle atmosphere and edge animations"
                   className={`shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-[10px] font-bold uppercase tracking-wider transition ${
@@ -406,6 +607,15 @@ function TreeCanvasInner({
             bgColor="transparent"
           />
           <Controls showZoom={true} />
+          <Panel position="bottom-center" className="!m-3">
+            <button
+              onClick={onAutoLayout}
+              className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-border bg-rpg-panel/90 text-[10px] font-bold text-rpg-text-dimmed shadow-lg backdrop-blur hover:text-rpg-text hover:border-rpg-border-hover hover:bg-rpg-panel-hover transition"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Auto-Layout
+            </button>
+          </Panel>
           <MiniMap
             pannable
             zoomable
@@ -419,6 +629,12 @@ function TreeCanvasInner({
           />
         </ReactFlow>
       </div>
+
+      {toast && (
+        <div className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-lg border border-rpg-warning/40 bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-warning shadow-2xl backdrop-blur">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

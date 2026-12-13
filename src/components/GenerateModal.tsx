@@ -26,6 +26,7 @@ import {
   isOnlyYouTubeUrl,
   loadYouTubeApiKey,
   saveYouTubeApiKey,
+  type GenerationStats,
 } from "../utils/aiGenerator";
 import { loadAIConfig, saveAIConfig } from "../utils/storage";
 import {
@@ -35,12 +36,16 @@ import {
   type AIProviderId,
   type AIProviderSettings,
 } from "../utils/providers";
+import {
+  isOnlyYouTubePlaylistUrl,
+  parseYouTubePlaylistUrl,
+} from "../utils/youtube";
 import { extractPdfText } from "../utils/pdf";
 
 interface GenerateModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onTreeGenerated: (tree: SkillTree) => void;
+  onTreeGenerated: (tree: SkillTree, stats?: GenerationStats) => void;
 }
 
 export default function GenerateModal({
@@ -64,6 +69,17 @@ export default function GenerateModal({
   const [youtubeApiKeyDraft, setYoutubeApiKeyDraft] = useState(() =>
     loadYouTubeApiKey()
   );
+  const [maxNodesOption, setMaxNodesOption] = useState<
+    "auto" | "15" | "25" | "40" | "60" | "80"
+  >("auto");
+  const [sourceNotice, setSourceNotice] = useState("");
+  const [playlistInfo, setPlaylistInfo] = useState<{
+    source: string;
+    count: number;
+    truncatedAt15: boolean;
+    debugErrors: string[];
+  } | null>(null);
+  const [rssDebugOpen, setRssDebugOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -76,6 +92,8 @@ export default function GenerateModal({
   const activeModel =
     activeSettings.model.trim() || activePreset.defaultModel || "not set";
   const activeApiKey = activeSettings.apiKey.trim();
+  const detectedPlaylist = parseYouTubePlaylistUrl(sourceText);
+  const detectedYouTubeUrl = getCleanYouTubeUrl(sourceText);
 
   const handlePdfUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -104,19 +122,30 @@ export default function GenerateModal({
 
   const handleSourcePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = event.clipboardData.getData("text");
-    if (!isOnlyYouTubeUrl(pasted)) return;
-
-    const link = findYouTubeUrl(pasted);
-    if (!link) return;
-
-    event.preventDefault();
     const target = event.currentTarget;
     const start = target.selectionStart ?? sourceText.length;
     const end = target.selectionEnd ?? start;
-    setSourceText(
-      `${sourceText.slice(0, start)}${link.clean}${sourceText.slice(end)}`
-    );
-    setError("");
+
+    const insertPasted = (value: string) => {
+      event.preventDefault();
+      setSourceText(
+        `${sourceText.slice(0, start)}${value}${sourceText.slice(end)}`
+      );
+      setError("");
+    };
+
+    if (isOnlyYouTubePlaylistUrl(pasted)) {
+      const playlist = parseYouTubePlaylistUrl(pasted);
+      if (playlist) {
+        insertPasted(playlist.cleanUrl);
+        return;
+      }
+    }
+
+    if (!isOnlyYouTubeUrl(pasted)) return;
+    const link = findYouTubeUrl(pasted);
+    if (!link) return;
+    insertPasted(link.clean);
   };
 
   const updateProviderDraft = (patch: Partial<AIProviderSettings>) => {
@@ -168,10 +197,25 @@ export default function GenerateModal({
 
   const handleGenerate = async () => {
     setError("");
+    setSourceNotice("");
+    setPlaylistInfo(null);
+    setRssDebugOpen(false);
     setGenerating(true);
+    let stats: GenerationStats | undefined;
     try {
-      const tree = await generateSkillTreeFromText(sourceText);
-      onTreeGenerated(tree);
+      const tree = await generateSkillTreeFromText(sourceText, {
+        maxNodes:
+          maxNodesOption === "auto" ? undefined : Number(maxNodesOption),
+        onNotice: (message) =>
+          setSourceNotice((previous) =>
+            previous ? `${previous} ${message}` : message
+          ),
+        onPlaylistInfo: setPlaylistInfo,
+        onGenerationStats: (value) => {
+          stats = value;
+        },
+      });
+      onTreeGenerated(tree, stats);
       setSourceText("");
       setPdfName("");
     } catch (err) {
@@ -354,14 +398,109 @@ export default function GenerateModal({
                 "Paste a syllabus, course outline, or YouTube playlist list here...\n\nExample:\n1. Relational Databases\n2. SQL Queries\n3. Joins & Aggregations"
               }
             />
-            {getCleanYouTubeUrl(sourceText) && (
+            {detectedPlaylist ? (
+              <div className="flex items-center gap-1.5 text-[10px] text-rpg-accent">
+                <Video className="h-3.5 w-3.5" />
+                YouTube playlist detected · videos and chapter timestamps will
+                be fetched before generation.
+              </div>
+            ) : detectedYouTubeUrl ? (
               <div className="flex items-center gap-1.5 text-[10px] text-rpg-accent">
                 <Video className="h-3.5 w-3.5" />
                 YouTube link detected · its real title and channel will be
                 fetched before generation.
               </div>
-            )}
+            ) : null}
           </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-rpg-border bg-rpg-panel/40 px-3.5 py-3">
+            <div className="min-w-0">
+              <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
+                Max Skills
+              </label>
+              <p className="text-[10px] text-rpg-text-dimmed mt-0.5">
+                Auto uses the full playlist, or 20 for text/PDF.
+              </p>
+            </div>
+            <select
+              value={maxNodesOption}
+              onChange={(event) =>
+                setMaxNodesOption(
+                  event.target.value as
+                    | "auto"
+                    | "15"
+                    | "25"
+                    | "40"
+                    | "60"
+                    | "80"
+                )
+              }
+              style={{ colorScheme: "dark" }}
+              className="shrink-0 p-2.5 rounded-lg border border-rpg-border bg-rpg-panel/60 text-rpg-text text-xs focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+            >
+              <option value="auto">Auto (Full Playlist)</option>
+              <option value="15">15</option>
+              <option value="25">25</option>
+              <option value="40">40</option>
+              <option value="60">60</option>
+              <option value="80">80</option>
+            </select>
+          </div>
+
+          {playlistInfo && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-rpg-text-dimmed">
+              <Video className="h-3.5 w-3.5 text-rpg-accent" />
+              Fetched {playlistInfo.count} videos via{" "}
+              <span className="font-mono font-bold text-rpg-text">
+                {playlistInfo.source}
+              </span>
+            </div>
+          )}
+
+          {playlistInfo &&
+            (playlistInfo.truncatedAt15 ||
+              (playlistInfo.count <= 15 &&
+                playlistInfo.debugErrors.length > 0)) && (
+            <div className="flex items-start gap-2 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[10px] text-rpg-warning">
+              <span className="font-bold shrink-0">Warning:</span>
+              <div className="min-w-0 space-y-1">
+                <p>
+                  {playlistInfo.truncatedAt15
+                    ? "Only about 15 videos were available from YouTube's RSS fallback, and durations may be missing. Add a YouTube Data API key or run the local dev server for the full playlist."
+                    : `Only ${playlistInfo.count} videos were found and the fetcher reported errors. Open Why? for the exact details.`}
+                </p>
+                {playlistInfo.debugErrors.length > 0 && (
+                  <>
+                    <button
+                      onClick={() => setRssDebugOpen((open) => !open)}
+                      className="text-[9px] font-bold underline underline-offset-2 hover:text-rpg-text transition"
+                    >
+                      Why?
+                    </button>
+                    {rssDebugOpen && (
+                      <ul className="space-y-0.5 text-[9px] leading-relaxed">
+                        {playlistInfo.debugErrors.map((entry, index) => (
+                          <li
+                            key={`${entry}-${index}`}
+                            className="font-mono break-words"
+                          >
+                            • {entry}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {sourceNotice && (
+            <div className="flex items-start gap-2 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[10px] text-rpg-warning">
+              <span className="font-bold shrink-0">Note:</span>
+              <span>{sourceNotice}</span>
+            </div>
+          )}
 
           <div className="rounded-xl border border-rpg-border bg-rpg-panel/40 p-3.5">
             <div className="flex items-center justify-between gap-3">

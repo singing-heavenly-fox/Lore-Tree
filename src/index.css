@@ -227,6 +227,29 @@ select:focus-visible {
   }
 }
 
+/* Cram mode flip cards */
+.cram-card {
+  perspective: 1200px;
+}
+
+.cram-card-inner {
+  transform-style: preserve-3d;
+  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.cram-card-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.cram-card-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.cram-card-back {
+  transform: rotateY(180deg);
+}
+
 /* Markdown notes help + preview */
 .notes-help code {
   padding: 0.08rem 0.28rem;

@@ -11,7 +11,7 @@ export interface PositionedNode {
 export function layoutTree(tree: SkillTree): PositionedNode[] {
   const g = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
 
-  g.setGraph({ rankdir: "TB", nodesep: 140, ranksep: 170, marginx: 40, marginy: 40 });
+  g.setGraph({ rankdir: "TB", nodesep: 120, ranksep: 190, marginx: 40, marginy: 40 });
 
   tree.nodes.forEach((node) => {
     g.setNode(node.id, { width: 260, height: 150 });

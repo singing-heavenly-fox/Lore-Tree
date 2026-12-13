@@ -14,6 +14,7 @@ export interface SkillNode {
   resourceUrl?: string;
   mastered?: boolean;
   subQuests?: { id: string; text: string; done: boolean }[];
+  recallCards?: { id: string; front: string; back: string }[];
   minutesStudied?: number;
   lastReviewedAt?: number;
   reviewStage?: number;

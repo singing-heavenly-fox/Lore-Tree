@@ -31,6 +31,8 @@ export interface Profile {
   activePattern: string;
   rewardedNodeIds: string[];
   masteredNodeKeys: string[];
+  feynmanNodeKeys: string[];
+  cramRewardKeys: string[];
   dailyActivity: Record<string, number>;
   streakShields: number;
   shieldedDates: string[];
@@ -46,6 +48,8 @@ function createDefaultProfile(): Profile {
     activePattern: DEFAULT_PATTERN_ID,
     rewardedNodeIds: [],
     masteredNodeKeys: [],
+    feynmanNodeKeys: [],
+    cramRewardKeys: [],
     dailyActivity: {},
     streakShields: 0,
     shieldedDates: [],
@@ -294,6 +298,25 @@ function normalizeProfile(value: unknown): Profile {
           ...new Set(
             parsed.masteredNodeKeys.filter(
               (nodeKey): nodeKey is string => typeof nodeKey === "string"
+            )
+          ),
+        ]
+      : [],
+    feynmanNodeKeys: Array.isArray(parsed.feynmanNodeKeys)
+      ? [
+          ...new Set(
+            parsed.feynmanNodeKeys.filter(
+              (nodeKey): nodeKey is string => typeof nodeKey === "string"
+            )
+          ),
+        ]
+      : [],
+    cramRewardKeys: Array.isArray(parsed.cramRewardKeys)
+      ? [
+          ...new Set(
+            parsed.cramRewardKeys.filter(
+              (rewardKey): rewardKey is string =>
+                typeof rewardKey === "string"
             )
           ),
         ]
