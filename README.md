@@ -4,7 +4,7 @@
 
 All app data is stored in your browser's `localStorage`, and AI features call your chosen provider directly. There is no account system or cloud backend.
 
-![LoreTree skill tree canvas](../screenshots/skill-tree-canvas.jpg)
+![LoreTree skill tree canvas](screenshots/skill-tree-canvas.jpg)
 
 ---
 
@@ -41,35 +41,35 @@ All app data is stored in your browser's `localStorage`, and AI features call yo
 
 ### 🗺️ World Atlas
 
-![World Atlas](../screenshots/world-atlas.jpg)
+![World Atlas](screenshots/world-atlas.jpg)
 
 ### 🌳 Skill Tree Canvas
 
-![Skill tree canvas](../screenshots/skill-tree-canvas.jpg)
+![Skill tree canvas](screenshots/skill-tree-canvas.jpg)
 
 ### 👤 Character Sheet
 
-![Character sheet](../screenshots/character-sheet.png)
+![Character sheet](screenshots/character-sheet.png)
 
 ### 🏪 The LoreTree Armory
 
-![LoreTree Armory](../screenshots/armory.png)
+![LoreTree Armory](screenshots/armory.png)
 
 ### 📖 Lorebook
 
-![Lorebook](../screenshots/lorebook.png)
+![Lorebook](screenshots/lorebook.png)
 
 ### 📝 Study Drawer & Notes
 
-![Node study drawer](../screenshots/node-study-notes.png)
+![Node study drawer](screenshots/node-study-notes.png)
 
-![Notes preview](../screenshots/node-notes-preview.png)
+![Notes preview](screenshots/node-notes-preview.png)
 
 ### ✏️ Skill Editing
 
-![Customize skill](../screenshots/customize-skill.png)
+![Customize skill](screenshots/customize-skill.png)
 
-![Add skill](../screenshots/add-skill.png)
+![Add skill](screenshots/add-skill.png)
 
 ---
 
