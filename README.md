@@ -96,7 +96,7 @@ All app data is stored in your browser's `localStorage`, and AI features call yo
 - A modern browser with JavaScript, `localStorage`, and HTML5 canvas support
 - Internet access for AI generation, AI quizzes, and YouTube metadata
 
-No Python environment is required. `requirements.txt` is included as an informational dependency list.
+No Python environment is required. `requirements.txt` is intentionally a comment-only placeholder so deployment tooling does not mistake the project for a Python package; the real dependency list is `package.json`.
 
 ---
 
