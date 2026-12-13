@@ -1,6 +1,6 @@
 // Multi-provider AI generation for trees, quizzes, and recall tools
 import type { SkillNode, SkillTree } from "../types/tree";
-import { normalizeSkillTree } from "./tree";
+import { hasSubstantialNotes, normalizeSkillTree } from "./tree";
 import {
   isOnlyYouTubePlaylistUrl,
   parseTimestampToSeconds,
@@ -982,7 +982,62 @@ Return items only for these indexes: ${[...chunkIndexes].join(", ")}.`;
     throw new Error("Could not build the playlist tree. Try again.");
   }
 
-  return tree;
+  return markCapstoneBoss(tree);
+}
+
+function markCapstoneBoss(tree: SkillTree): SkillTree {
+  if (tree.nodes.length === 0) return tree;
+
+  const nodeIds = new Set(tree.nodes.map((node) => node.id));
+  const incoming = new Map(tree.nodes.map((node) => [node.id, 0]));
+  const outgoing = new Map(tree.nodes.map((node) => [node.id, 0]));
+  const children = new Map<string, string[]>();
+
+  for (const edge of tree.edges) {
+    if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) continue;
+    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+    outgoing.set(edge.source, (outgoing.get(edge.source) ?? 0) + 1);
+    const list = children.get(edge.source) ?? [];
+    list.push(edge.target);
+    children.set(edge.source, list);
+  }
+
+  const depth = new Map<string, number>();
+  const remainingIncoming = new Map(incoming);
+  const queue = tree.nodes
+    .filter((node) => (remainingIncoming.get(node.id) ?? 0) === 0)
+    .map((node) => node.id);
+
+  for (const id of queue) depth.set(id, 0);
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current) continue;
+    const currentDepth = depth.get(current) ?? 0;
+
+    for (const child of children.get(current) ?? []) {
+      depth.set(child, Math.max(depth.get(child) ?? 0, currentDepth + 1));
+      const nextIncoming = (remainingIncoming.get(child) ?? 1) - 1;
+      remainingIncoming.set(child, nextIncoming);
+      if (nextIncoming === 0) queue.push(child);
+    }
+  }
+
+  const terminals = tree.nodes.filter(
+    (node) => (outgoing.get(node.id) ?? 0) === 0
+  );
+  if (terminals.length === 0) return tree;
+
+  const boss = terminals.reduce((best, node) =>
+    (depth.get(node.id) ?? 0) >= (depth.get(best.id) ?? 0) ? node : best
+  );
+
+  return {
+    ...tree,
+    nodes: tree.nodes.map((node) =>
+      node.id === boss.id ? { ...node, isBoss: true } : node
+    ),
+  };
 }
 
 function isLinearTree(tree: SkillTree): boolean {
@@ -1328,7 +1383,7 @@ CORRECTION REQUIRED:
     requestedMax: nodeLimit,
     generatedCount: tree.nodes.length,
   });
-  return tree;
+  return markCapstoneBoss(tree);
 }
 
 export interface QuizQuestion {
@@ -1362,14 +1417,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function normalizeQuiz(value: unknown): QuizQuestion[] {
+function normalizeQuiz(
+  value: unknown,
+  expectedCount = 3
+): QuizQuestion[] {
   const rawQuestions = Array.isArray(value)
     ? value
     : isRecord(value) && Array.isArray(value.questions)
       ? value.questions
       : [];
-  if (rawQuestions.length !== 3) {
-    throw new Error("Gemini did not return exactly 3 quiz questions.");
+  if (rawQuestions.length !== expectedCount) {
+    throw new Error(
+      `The AI did not return exactly ${expectedCount} quiz questions.`
+    );
   }
 
   return rawQuestions.map((raw, index) => {
@@ -1431,6 +1491,52 @@ export async function generateNodeQuiz(
   return normalizeQuiz(parsed);
 }
 
+const BOSS_QUIZ_SYSTEM_PROMPT = `You are creating a hard Final Boss exam for an entire skill tree.
+
+Return ONLY a JSON array with exactly 5 question objects. Do not use markdown, code fences, or commentary.
+
+Each question must have exactly this shape:
+{
+  "question": "A hard cross-topic question.",
+  "options": ["Option A", "Option B", "Option C", "Option D"],
+  "correctIndex": 0,
+  "explanation": "One sentence explaining the correct answer."
+}
+
+Rules:
+- Exactly 5 questions.
+- Each question must synthesize ideas from more than one part of the tree.
+- Test deep understanding: comparisons, edge cases, output prediction, tradeoffs, or combining concepts.
+- Exactly 4 distinct options per question.
+- correctIndex must be an integer from 0 to 3.
+- Do not ask meta questions about the course or video.
+- Do not include any extra keys or text outside the JSON array.`;
+
+export async function generateBossQuiz(
+  tree: SkillTree,
+  bossNode: SkillNode
+): Promise<QuizQuestion[]> {
+  const topicList = tree.nodes
+    .map(
+      (node, index) =>
+        `${index + 1}. ${node.title}: ${node.description || "No summary."}`
+    )
+    .join("\n");
+
+  const parsed = await requestStructuredJson({
+    systemPrompt: BOSS_QUIZ_SYSTEM_PROMPT,
+    userText: `Final Boss node: ${bossNode.title}
+Tree: ${tree.title}
+
+All tree topics:
+${topicList}`,
+    maxOutputTokens: 4096,
+    temperature: 0.7,
+  });
+
+  return normalizeQuiz(parsed, 5);
+}
+
 export interface PracticeProblem {
   title: string;
   problem: string;
@@ -1466,9 +1572,7 @@ Rules:
 - The solution must show the key reasoning or steps and the final answer.
 - Do not use markdown fences around the JSON.`;
 
-const RECALL_SYSTEM_PROMPT = `You are an expert tutor creating short active-recall prompts for one skill.
-
-Return ONLY a JSON object with exactly this shape:
+const CARD_JSON_SHAPE = `Return ONLY a JSON object with exactly this shape:
 {
   "cards": [
     {
@@ -1476,12 +1580,32 @@ Return ONLY a JSON object with exactly this shape:
       "answer": "A concise but complete answer."
     }
   ]
-}
+}`;
+
+const VIDEO_RECALL_SYSTEM_PROMPT = `You are an expert tutor creating short active-recall prompts from a video lesson or chapter.
+
+${CARD_JSON_SHAPE}
 
 Rules:
 - Generate exactly 3 cards.
-- Each card must test a different important idea.
-- Prefer questions that require explaining, applying, or connecting concepts.
+- Each card must test a different important idea from the lesson.
+- NEVER ask meta or fluff questions such as "What is the objective of this course?", "What is covered in this video?", or "Why is X important?".
+- Ask concrete, exam-testable technical questions: syntax, output prediction, exact definitions, comparisons, edge cases, or complexity.
+- Prefer questions that require applying or connecting concepts over simple recall.
+- Avoid yes/no questions.
+- Keep answers concise enough to reveal on screen.
+- Do not use markdown fences around the JSON.`;
+
+const NOTES_RECALL_SYSTEM_PROMPT = `You are an expert tutor creating short active-recall prompts using ONLY the learner's own notes.
+
+${CARD_JSON_SHAPE}
+
+Rules:
+- Generate exactly 3 cards.
+- Use ONLY the provided user notes. Do not bring in outside facts, the skill title, or the summary.
+- Each card must test a different idea that is actually present in the notes.
+- NEVER ask meta or fluff questions such as "What is the objective of this course?", "What is covered in this video?", or "Why is X important?".
+- Ask concrete, exam-testable technical questions: syntax, output prediction, exact definitions, comparisons, edge cases, or complexity.
 - Avoid yes/no questions.
 - Keep answers concise enough to reveal on screen.
 - Do not use markdown fences around the JSON.`;
@@ -1574,10 +1698,90 @@ export async function generatePracticeProblems(
   return normalizePracticeProblems(parsed);
 }
 
+async function fetchNodeTranscript(
+  node: SkillNode,
+  tree?: SkillTree
+): Promise<string> {
+  const parsed = parseYouTubeUrl(node.resourceUrl ?? "");
+  if (!parsed) return "";
+
+  const start = parsed.startSeconds;
+  let end: number | undefined;
+
+  if (tree) {
+    const nextStarts = tree.nodes
+      .map((candidate) => parseYouTubeUrl(candidate.resourceUrl ?? ""))
+      .filter(
+        (
+          candidate
+        ): candidate is {
+          videoId: string;
+          startSeconds: number;
+        } =>
+          candidate !== null &&
+          candidate.videoId === parsed.videoId &&
+          candidate.startSeconds > start
+      )
+      .map((candidate) => candidate.startSeconds)
+      .sort((a, b) => a - b);
+    end = nextStarts[0];
+  }
+
+  try {
+    const response = await fetch(
+      `/api/yt-transcript?v=${encodeURIComponent(parsed.videoId)}&start=${start}${
+        end !== undefined ? `&end=${end}` : ""
+      }`
+    );
+    if (!response.ok) return "";
+    const data = (await response.json()) as {
+      text?: string;
+      hasCaptions?: boolean;
+    };
+    return data.hasCaptions && typeof data.text === "string"
+      ? data.text.trim()
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+export type RecallCardMode = "video" | "notes";
+
 export async function generateRecallCards(
-  node: SkillNode
+  node: SkillNode,
+  mode: RecallCardMode = "video",
+  tree?: SkillTree
 ): Promise<RecallCard[]> {
-  const parsed = await requestNodeJson(RECALL_SYSTEM_PROMPT, node, 2048);
+  if (mode === "notes") {
+    if (!hasSubstantialNotes(node.notes)) {
+      throw new Error(
+        "Write at least 40 characters of meaningful notes first."
+      );
+    }
+
+    const parsed = await requestStructuredJson({
+      systemPrompt: NOTES_RECALL_SYSTEM_PROMPT,
+      userText: `User notes ONLY:\n${node.notes.trim()}`,
+      maxOutputTokens: 2048,
+      temperature: 0.6,
+    });
+    return normalizeRecallCards(parsed);
+  }
+
+  const transcript = await fetchNodeTranscript(node, tree);
+  const userText = [
+    `Video/chapter title: ${node.title}`,
+    `Node summary: ${node.description || "No summary provided."}`,
+    `Transcript slice: ${transcript || "No transcript available."}`,
+  ].join("\n\n");
+
+  const parsed = await requestStructuredJson({
+    systemPrompt: VIDEO_RECALL_SYSTEM_PROMPT,
+    userText,
+    maxOutputTokens: 2048,
+    temperature: 0.7,
+  });
   return normalizeRecallCards(parsed);
 }
 

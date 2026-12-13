@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Code,
   Code2,
+  Crown,
   ExternalLink,
   GraduationCap,
   Heading1,
@@ -29,7 +30,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { SkillNode } from "../types/tree";
+import type { SkillNode, SkillTree } from "../types/tree";
 import {
   generateFeynmanFeedback,
   generatePracticeProblems,
@@ -38,6 +39,7 @@ import {
   type PracticeProblem,
   type RecallCard,
 } from "../utils/aiGenerator";
+import { hasSubstantialNotes } from "../utils/tree";
 import { hasUnclosedCodeFence, renderMarkdown } from "../utils/markdown";
 import { isNodeRusty } from "../utils/review";
 import type { FocusTimerState } from "../utils/focusTimer";
@@ -51,6 +53,7 @@ import {
 
 interface NodeDrawerProps {
   node: SkillNode | null;
+  tree: SkillTree;
   isOpen: boolean;
   onClose: () => void;
   onSaveNotes: (notes: string) => void;
@@ -60,7 +63,14 @@ interface NodeDrawerProps {
   onToggleSubQuest: (subQuestId: string) => void;
   onDeleteSubQuest: (subQuestId: string) => void;
   onFeynmanPassed: () => void;
-  onSaveRecallCards: (cards: { front: string; back: string }[]) => void;
+  onAiRecallActivity: () => void;
+  onSaveRecallCards: (
+    cards: {
+      front: string;
+      back: string;
+      source: "video" | "notes";
+    }[]
+  ) => void;
   focusTimer: FocusTimerState | null;
   onStartFocusTimer: (minutes: number) => void;
   onPauseFocusTimer: () => void;
@@ -69,6 +79,7 @@ interface NodeDrawerProps {
   resourceUrl: string;
   onSaveResourceUrl: (url: string) => void;
   onEditSkill: () => void;
+  onToggleBoss: () => void;
   onDeleteSkill: () => void;
   onChallenge: () => void;
   onReforge: () => void;
@@ -119,6 +130,7 @@ function StartTimeInput({ initialSeconds, onCommit }: StartTimeInputProps) {
 
 export default function NodeDrawer({
   node,
+  tree,
   isOpen,
   onClose,
   onSaveNotes,
@@ -128,6 +140,7 @@ export default function NodeDrawer({
   onToggleSubQuest,
   onDeleteSubQuest,
   onFeynmanPassed,
+  onAiRecallActivity,
   onSaveRecallCards,
   focusTimer,
   onStartFocusTimer,
@@ -137,6 +150,7 @@ export default function NodeDrawer({
   resourceUrl,
   onSaveResourceUrl,
   onEditSkill,
+  onToggleBoss,
   onDeleteSkill,
   onChallenge,
   onReforge,
@@ -198,6 +212,7 @@ export default function NodeDrawer({
     : null;
   const hasVideo = Boolean(youtube && embedUrl);
   const isRusty = isNodeRusty(node);
+  const notesReady = hasSubstantialNotes(node.notes);
 
   const handleGeneratePracticeProblems = async () => {
     setPracticeLoading(true);
@@ -207,6 +222,7 @@ export default function NodeDrawer({
       setPracticeProblems(generated);
       setOpenHints({});
       setOpenSolutions({});
+      onAiRecallActivity();
     } catch (err) {
       setPracticeError(
         err instanceof Error
@@ -218,16 +234,18 @@ export default function NodeDrawer({
     }
   };
 
-  const handleGenerateRecallCards = async () => {
+  const handleGenerateRecallCards = async (mode: "video" | "notes") => {
     setRecallLoading(true);
     setRecallError("");
     try {
-      const generated = await generateRecallCards(node);
+      const generated = await generateRecallCards(node, mode, tree);
       setRecallCards(generated);
+      onAiRecallActivity();
       onSaveRecallCards(
         generated.map((card) => ({
           front: card.question,
           back: card.answer,
+          source: mode,
         }))
       );
       setOpenAnswers({});
@@ -348,6 +366,17 @@ export default function NodeDrawer({
                 className="w-7 h-7 shrink-0 rounded-lg hover:bg-rpg-accent/10 flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-accent transition"
               >
                 <Pencil className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={onToggleBoss}
+                title={node.isBoss ? "Remove Boss Node" : "Mark as Boss Node"}
+                className={`w-7 h-7 shrink-0 rounded-lg flex items-center justify-center transition ${
+                  node.isBoss
+                    ? "bg-rpg-warning/15 text-rpg-warning hover:bg-rpg-warning/25"
+                    : "text-rpg-text-dimmed hover:text-rpg-warning hover:bg-rpg-warning/10"
+                }`}
+              >
+                <Crown className="h-3.5 w-3.5" />
               </button>
             </div>
             <p className="text-[11px] text-rpg-text-dimmed truncate">
@@ -719,8 +748,25 @@ export default function NodeDrawer({
                   Practice Problems
                 </button>
                 <button
-                  onClick={() => void handleGenerateRecallCards()}
+                  onClick={() => void handleGenerateRecallCards("video")}
                   disabled={recallLoading}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[10px] font-bold text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  {recallLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <PlayCircle className="h-3.5 w-3.5" />
+                  )}
+                  Video Cards
+                </button>
+                <button
+                  onClick={() => void handleGenerateRecallCards("notes")}
+                  disabled={recallLoading || !notesReady}
+                  title={
+                    notesReady
+                      ? undefined
+                      : "Write at least 40 chars of notes first"
+                  }
                   className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[10px] font-bold text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover disabled:opacity-40 disabled:cursor-not-allowed transition"
                 >
                   {recallLoading ? (
@@ -728,7 +774,7 @@ export default function NodeDrawer({
                   ) : (
                     <Brain className="h-3.5 w-3.5" />
                   )}
-                  Recall Cards
+                  Note Cards
                 </button>
                 <button
                   onClick={() => {
@@ -1268,9 +1314,9 @@ export default function NodeDrawer({
                   className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[11px] font-bold text-rpg-warning hover:bg-rpg-warning/20 hover:border-rpg-warning/60 transition"
                 >
                   <Zap className="h-4 w-4" />
-                  Challenge Node
+                  {node.isBoss ? "Challenge Final Boss" : "Challenge Node"}
                   <span className="text-[9px] font-medium opacity-80">
-                    +50% Bonus XP
+                    {node.isBoss ? "+300 XP Relic" : "+50% Bonus XP"}
                   </span>
                 </button>
               )}

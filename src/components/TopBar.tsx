@@ -10,6 +10,7 @@ import {
   Crown,
   FileDown,
   FileText,
+  Map as MapIcon,
   MoreHorizontal,
   Pause,
   RotateCcw,
@@ -18,6 +19,8 @@ import {
   Trash2,
   TreePine,
   Upload,
+  Volume2,
+  VolumeX,
   Wand2,
 } from "lucide-react";
 import type { SkillTree, UserProgress } from "../types/tree";
@@ -26,10 +29,13 @@ import {
   formatTimerClock,
   type FocusTimerState,
 } from "../utils/focusTimer";
+import { isSoundMuted, setSoundMuted } from "../utils/soundFx";
 
 interface TopBarProps {
   trees: SkillTree[];
   activeTreeId: string | null;
+  worldMapOpen: boolean;
+  onToggleWorldMap: () => void;
   level: number;
   onOpenShop: () => void;
   completed: number;
@@ -48,12 +54,15 @@ interface TopBarProps {
   onExportNotes: () => void;
   focusTimer: FocusTimerState | null;
   onFocusTimerClick: () => void;
+  dailyChestReady: boolean;
   onReset: () => void;
 }
 
 export default function TopBar({
   trees,
   activeTreeId,
+  worldMapOpen,
+  onToggleWorldMap,
   level,
   onOpenShop,
   completed,
@@ -72,6 +81,7 @@ export default function TopBar({
   onExportNotes,
   focusTimer,
   onFocusTimerClick,
+  dailyChestReady,
   onReset,
 }: TopBarProps) {
   const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
@@ -84,6 +94,7 @@ export default function TopBar({
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [resetConfirm, setResetConfirm] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [muted, setMuted] = useState(() => isSoundMuted());
   const importFileRef = useRef<HTMLInputElement>(null);
 
   const flashCopied = () => {
@@ -269,13 +280,34 @@ export default function TopBar({
             )}
           </div>
 
+          {(activeTree?.prestigeLevel ?? 0) > 0 && (
+            <span
+              className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning"
+              title={`Prestige level ${activeTree?.prestigeLevel}`}
+            >
+              ★ {activeTree?.prestigeLevel}
+            </span>
+          )}
+
+          <button
+            onClick={onToggleWorldMap}
+            className="flex shrink-0 items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[11px] font-medium text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
+            title="Toggle the Realm Hub world map"
+          >
+            <MapIcon className="h-3.5 w-3.5 text-rpg-accent" />
+            {worldMapOpen ? "Back to Tree" : "World Map"}
+          </button>
+
           <button
             onClick={onOpenShop}
-            className="flex shrink-0 items-center gap-1 px-2.5 py-1.5 rounded-full border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-bold text-rpg-accent hover:bg-rpg-accent/20 hover:border-rpg-accent/60 transition"
+            className="relative flex shrink-0 items-center gap-1 px-2.5 py-1.5 rounded-full border border-rpg-accent/40 bg-rpg-accent/10 text-[11px] font-bold text-rpg-accent hover:bg-rpg-accent/20 hover:border-rpg-accent/60 transition"
             title="Open profile and theme shop"
           >
             <Crown className="h-3.5 w-3.5" />
             Lv. {level}
+            {dailyChestReady && (
+              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 animate-pulse rounded-full bg-rpg-warning ring-2 ring-rpg-panel" />
+            )}
           </button>
 
           {focusTimer && (
@@ -291,6 +323,27 @@ export default function TopBar({
               {!focusTimer.isRunning && <Pause className="h-3 w-3" />}
             </button>
           )}
+
+          <button
+            onClick={() => {
+              const next = !muted;
+              setMuted(next);
+              setSoundMuted(next);
+            }}
+            title={muted ? "Unmute sound effects" : "Mute sound effects"}
+            aria-label={muted ? "Unmute sound effects" : "Mute sound effects"}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition ${
+              muted
+                ? "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
+                : "border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent hover:bg-rpg-accent/20"
+            }`}
+          >
+            {muted ? (
+              <VolumeX className="h-4 w-4" />
+            ) : (
+              <Volume2 className="h-4 w-4" />
+            )}
+          </button>
         </div>
 
         <div className="order-3 w-full sm:order-none sm:flex-1 sm:max-w-[380px] space-y-1.5">

@@ -1,6 +1,7 @@
 // Locked data structure for nodes, edges, and progress
 
 export type NodeStatus = "Locked" | "Available" | "Completed";
+export type RecallCardSource = "video" | "notes" | "manual";
 
 export interface SkillNode {
   id: string;
@@ -14,10 +15,17 @@ export interface SkillNode {
   resourceUrl?: string;
   mastered?: boolean;
   subQuests?: { id: string; text: string; done: boolean }[];
-  recallCards?: { id: string; front: string; back: string }[];
+  recallCards?: {
+    id: string;
+    front: string;
+    back: string;
+    source: RecallCardSource;
+    createdAt?: number;
+  }[];
   minutesStudied?: number;
   lastReviewedAt?: number;
   reviewStage?: number;
+  isBoss?: boolean;
 }
 
 export interface SkillEdge {
@@ -30,6 +38,8 @@ export interface SkillTree {
   title: string;
   nodes: SkillNode[];
   edges: SkillEdge[];
+  prestigeLevel?: number;
+  mapPosition?: { x: number; y: number };
 }
 
 export interface UserProgress {

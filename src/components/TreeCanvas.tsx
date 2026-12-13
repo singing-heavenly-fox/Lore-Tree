@@ -18,7 +18,7 @@ import {
   type EdgeProps,
   type Connection,
 } from "@xyflow/react";
-import { Layers, LayoutGrid, Search, X, Zap } from "lucide-react";
+import { BookOpen, LayoutGrid, Search, Star, X, Zap } from "lucide-react";
 import CanvasAtmosphere from "./CanvasAtmosphere";
 import SkillNodeComponent from "./SkillNode";
 import type { SkillTree } from "../types/tree";
@@ -34,9 +34,12 @@ interface TreeCanvasProps {
   onNodeOpen: (nodeId: string) => void;
   onConnectNodes: (sourceId: string, targetId: string) => void;
   onDisconnectNodes: (sourceId: string, targetId: string) => void;
-  onOpenCram: () => void;
+  onOpenLorebook: () => void;
+  focusRequest: { nodeId: string; nonce: number } | null;
   onAutoLayout: () => void;
   layoutNonce: number;
+  canPrestige: boolean;
+  onPrestige: () => void;
   activeTheme: string;
   activePattern: string;
 }
@@ -165,9 +168,12 @@ function TreeCanvasInner({
   onNodeOpen,
   onConnectNodes,
   onDisconnectNodes,
-  onOpenCram,
+  onOpenLorebook,
+  focusRequest,
   onAutoLayout,
   layoutNonce,
+  canPrestige,
+  onPrestige,
   activeTheme,
   activePattern,
 }: TreeCanvasProps) {
@@ -179,8 +185,12 @@ function TreeCanvasInner({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const handledFocusNonce = useRef<number | null>(null);
   const theme = getTheme(activeTheme);
   const [primary, secondary] = theme.swatches;
+  const notesCount = tree.nodes.filter(
+    (node) => (node.notes ?? "").trim().length > 0
+  ).length;
   const cramCardCount = tree.nodes.reduce(
     (total, node) => total + (node.recallCards?.length ?? 0),
     0
@@ -444,6 +454,21 @@ function TreeCanvasInner({
     return () => cancelAnimationFrame(frame);
   }, [layoutKey, fitView]);
 
+  useEffect(() => {
+    if (!focusRequest) return;
+    if (handledFocusNonce.current === focusRequest.nonce) return;
+
+    const position = nodePositions[focusRequest.nodeId];
+    if (!position) return;
+
+    handledFocusNonce.current = focusRequest.nonce;
+    void setCenter(
+      position.x + NODE_WIDTH / 2,
+      position.y + NODE_HEIGHT / 2,
+      { zoom: 1.15, duration: 500 }
+    );
+  }, [focusRequest, nodePositions, setCenter]);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#07080d]">
       <CanvasAtmosphere
@@ -572,14 +597,14 @@ function TreeCanvasInner({
                 </div>
 
                 <button
-                  onClick={onOpenCram}
-                  title="Open the tree-wide cram deck"
+                  onClick={onOpenLorebook}
+                  title={`${notesCount} notes · ${cramCardCount} cards`}
                   className="shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[10px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover hover:border-rpg-border-hover transition"
                 >
-                  <Layers className="h-3.5 w-3.5" />
-                  Cram
+                  <BookOpen className="h-3.5 w-3.5" />
+                  Lorebook
                   <span className="rounded-full border border-rpg-border bg-rpg-panel px-1.5 py-0.5 text-[9px]">
-                    {cramCardCount}
+                    {notesCount + cramCardCount}
                   </span>
                 </button>
 
@@ -608,13 +633,24 @@ function TreeCanvasInner({
           />
           <Controls showZoom={true} />
           <Panel position="bottom-center" className="!m-3">
-            <button
-              onClick={onAutoLayout}
-              className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-border bg-rpg-panel/90 text-[10px] font-bold text-rpg-text-dimmed shadow-lg backdrop-blur hover:text-rpg-text hover:border-rpg-border-hover hover:bg-rpg-panel-hover transition"
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              Auto-Layout
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={onAutoLayout}
+                className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-border bg-rpg-panel/90 text-[10px] font-bold text-rpg-text-dimmed shadow-lg backdrop-blur hover:text-rpg-text hover:border-rpg-border-hover hover:bg-rpg-panel-hover transition"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Auto-Layout
+              </button>
+              {canPrestige && (
+                <button
+                  onClick={onPrestige}
+                  className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-warning/50 bg-rpg-warning/10 text-[10px] font-bold text-rpg-warning shadow-lg backdrop-blur hover:bg-rpg-warning/20 transition"
+                >
+                  <Star className="h-3.5 w-3.5 fill-current" />
+                  Prestige Tree
+                </button>
+              )}
+            </div>
           </Panel>
           <MiniMap
             pannable

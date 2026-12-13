@@ -19,13 +19,14 @@ import {
   Sparkles,
   Star,
   Store,
+  Trophy,
   Upload,
   Waves,
   X,
   Zap,
 } from "lucide-react";
 import ActivityHeatmap from "./ActivityHeatmap";
-import type { Profile } from "../utils/storage";
+import type { DailyQuestProgress, Profile } from "../utils/storage";
 import {
   getLevel,
   getRank,
@@ -48,6 +49,9 @@ interface ShopModalProps {
   onBuyShield: () => void;
   onRestoreBackup: (raw: string) => string;
   onHardReset: () => void;
+  dailyQuest: DailyQuestProgress;
+  dailyChestReady: boolean;
+  onClaimDailyChest: () => void;
 }
 
 const THEME_ICONS: Record<string, ReactNode> = {
@@ -60,6 +64,46 @@ const THEME_ICONS: Record<string, ReactNode> = {
   "lime-circuit": <Zap className="h-4 w-4" />,
   "frost-monochrome": <Snowflake className="h-4 w-4" />,
 };
+
+function QuestRow({
+  label,
+  value,
+  target,
+  suffix = "",
+}: {
+  label: string;
+  value: number;
+  target: number;
+  suffix?: string;
+}) {
+  const percent = Math.min(100, Math.round((value / target) * 100));
+  const done = value >= target;
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2 text-[10px]">
+        <span className={done ? "text-rpg-success" : "text-rpg-text-dimmed"}>
+          {label}
+        </span>
+        <span className="font-mono text-rpg-text-dimmed">
+          {Math.min(value, target)}
+          {suffix} / {target}
+          {suffix}
+        </span>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full border border-rpg-border bg-rpg-panel/50">
+        <div
+          className={`h-full rounded-full transition-all duration-500 ${
+            done
+              ? "bg-rpg-success"
+              : "bg-gradient-to-r from-rpg-accent to-rpg-success"
+          }`}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
 
 const PATTERN_ICONS: Record<string, ReactNode> = {
   signature: <Sparkles className="h-4 w-4" />,
@@ -81,6 +125,9 @@ export default function ShopModal({
   onBuyShield,
   onRestoreBackup,
   onHardReset,
+  dailyQuest,
+  dailyChestReady,
+  onClaimDailyChest,
 }: ShopModalProps) {
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const [resetPhrase, setResetPhrase] = useState("");
@@ -201,6 +248,96 @@ export default function ShopModal({
                 {spendableXp}
               </div>
             </div>
+          </div>
+
+          <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-rpg-text uppercase tracking-wider flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-rpg-accent" />
+                Daily Quest Board
+              </h3>
+              <span className="text-[10px] text-rpg-text-dimmed">
+                {[dailyQuest.focusMinutes >= 25, dailyQuest.skills >= 2, dailyQuest.recall >= 1].filter(Boolean).length}
+                /3
+              </span>
+            </div>
+
+            <QuestRow
+              label="Focus study"
+              value={dailyQuest.focusMinutes}
+              target={25}
+              suffix="m"
+            />
+            <QuestRow
+              label="Complete or Reforge skills"
+              value={dailyQuest.skills}
+              target={2}
+            />
+            <QuestRow
+              label="AI Recall check"
+              value={dailyQuest.recall}
+              target={1}
+            />
+
+            <button
+              onClick={onClaimDailyChest}
+              disabled={!dailyChestReady}
+              className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-[10px] font-bold transition ${
+                dailyQuest.chestClaimed
+                  ? "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed cursor-default"
+                  : dailyChestReady
+                    ? "border-rpg-warning/50 bg-rpg-warning/15 text-rpg-warning shadow-[0_0_18px_rgba(251,191,36,0.18)] hover:bg-rpg-warning/25"
+                    : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed opacity-60 cursor-not-allowed"
+              }`}
+            >
+              <Crown className="h-3.5 w-3.5" />
+              {dailyQuest.chestClaimed
+                ? "Daily Chest Claimed"
+                : "Claim Daily Chest (+150 XP)"}
+            </button>
+          </div>
+
+          <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-rpg-text uppercase tracking-wider flex items-center gap-1.5">
+                <Trophy className="h-4 w-4 text-rpg-warning" />
+                Trophy Case
+              </h3>
+              <span className="text-[10px] text-rpg-text-dimmed">
+                {(profile.relics ?? []).length} relic
+                {(profile.relics ?? []).length === 1 ? "" : "s"}
+              </span>
+            </div>
+
+            {(profile.relics ?? []).length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(profile.relics ?? []).map((relic, index) => (
+                  <div
+                    key={`${relic.treeId}-${relic.prestigeLevel}-${relic.earnedAt}-${index}`}
+                    className="rounded-xl border border-rpg-warning/30 bg-rpg-warning/5 p-3"
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-rpg-warning">
+                        <Crown className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-[11px] font-bold text-rpg-text">
+                          {relic.treeTitle}
+                        </div>
+                        <div className="text-[9px] text-rpg-text-dimmed">
+                          {new Date(relic.earnedAt).toLocaleDateString()} · ★{" "}
+                          {relic.prestigeLevel}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[10px] text-rpg-text-dimmed leading-relaxed">
+                Defeat a Capstone Final Boss to earn your first Mastery Relic.
+              </p>
+            )}
           </div>
 
           <ActivityHeatmap profile={profile} />

@@ -1,5 +1,11 @@
 // Connects state between TreeCanvas, NodeDrawer, TopBar, and GenerateModal
-import { useState, useMemo, useCallback, useEffect } from "react";
+import {
+  useState,
+  useMemo,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
 import { sampleTree } from "./data/sampleTree";
 import { layoutTree } from "./utils/layout";
 import {
@@ -14,6 +20,7 @@ import {
   saveProgressMap,
   saveResourceUrls,
   saveTreeLibrary,
+  type DailyQuestProgress,
   type Profile,
   type ProgressMap,
   type TreeLibrary,
@@ -34,12 +41,20 @@ import {
   playFocusChime,
   type FocusTimerState,
 } from "./utils/focusTimer";
+import {
+  playComplete,
+  playLevelUp,
+  playTick,
+  playVictory,
+} from "./utils/soundFx";
 import type { GenerationStats } from "./utils/aiGenerator";
 import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
+import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
 import GenerateModal from "./components/GenerateModal";
-import CramModal from "./components/CramModal";
+import LorebookModal from "./components/LorebookModal";
+import WorldMap from "./components/WorldMap";
 import QuizModal from "./components/QuizModal";
 import ShopModal from "./components/ShopModal";
 import SkillEditorModal, {
@@ -144,7 +159,12 @@ export default function App() {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
-  const [cramOpen, setCramOpen] = useState(false);
+  const [mainView, setMainView] = useState<"tree" | "world">("tree");
+  const [lorebookOpen, setLorebookOpen] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{
+    nodeId: string;
+    nonce: number;
+  } | null>(null);
   const [quizNodeId, setQuizNodeId] = useState<string | null>(null);
   const [focusTimer, setFocusTimer] = useState<FocusTimerState | null>(null);
   const [layoutNonce, setLayoutNonce] = useState(0);
@@ -152,8 +172,10 @@ export default function App() {
     message: string;
     tone: "info" | "warning";
   } | null>(null);
+  const [xpToasts, setXpToasts] = useState<XpToast[]>([]);
   const [skillEditor, setSkillEditor] = useState<SkillEditorState>(null);
   const [profile, setProfile] = useState<Profile>(() => loadProfile());
+  const previousLifetimeXp = useRef(profile.lifetimeXp);
   const [library, setLibrary] = useState<TreeLibrary>(() => {
     const loaded = loadTreeLibrary();
     return loaded.trees.length > 0
@@ -204,7 +226,97 @@ export default function App() {
     return () => window.clearTimeout(timeout);
   }, [appToast]);
 
+  useEffect(() => {
+    const previous = previousLifetimeXp.current;
+    if (profile.lifetimeXp <= previous) {
+      previousLifetimeXp.current = profile.lifetimeXp;
+      return;
+    }
+
+    const gained = profile.lifetimeXp - previous;
+    previousLifetimeXp.current = profile.lifetimeXp;
+
+    if (getLevel(profile.lifetimeXp) > getLevel(previous)) {
+      playLevelUp();
+    }
+
+    const id = `xp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const timeout = window.setTimeout(() => {
+      setXpToasts((current) => [
+        ...current.slice(-4),
+        { id, amount: gained },
+      ]);
+      window.setTimeout(() => {
+        setXpToasts((current) =>
+          current.filter((toast) => toast.id !== id)
+        );
+      }, 1900);
+    }, 0);
+
+    return () => window.clearTimeout(timeout);
+  }, [profile.lifetimeXp]);
+
   const progress = progressByTree[activeTree.id] ?? INITIAL_PROGRESS;
+  const todayKey = getDateKey(new Date());
+  const todayQuests: DailyQuestProgress =
+    profile.dailyQuests?.[todayKey] ?? {
+      focusMinutes: 0,
+      skills: 0,
+      recall: 0,
+      chestClaimed: false,
+    };
+  const dailyChestReady =
+    !todayQuests.chestClaimed &&
+    todayQuests.focusMinutes >= 25 &&
+    todayQuests.skills >= 2 &&
+    todayQuests.recall >= 1;
+
+  const updateDailyQuest = useCallback(
+    (updater: (quest: DailyQuestProgress) => DailyQuestProgress) => {
+      const key = getDateKey(new Date());
+      setProfile((previous) => ({
+        ...previous,
+        dailyQuests: {
+          ...(previous.dailyQuests ?? {}),
+          [key]: updater(
+            previous.dailyQuests?.[key] ?? {
+              focusMinutes: 0,
+              skills: 0,
+              recall: 0,
+              chestClaimed: false,
+            }
+          ),
+        },
+      }));
+    },
+    []
+  );
+
+  const handleClaimDailyChest = useCallback(() => {
+    const key = getDateKey(new Date());
+    setProfile((previous) => {
+      const current = previous.dailyQuests?.[key] ?? {
+        focusMinutes: 0,
+        skills: 0,
+        recall: 0,
+        chestClaimed: false,
+      };
+      const ready =
+        !current.chestClaimed &&
+        current.focusMinutes >= 25 &&
+        current.skills >= 2 &&
+        current.recall >= 1;
+      if (!ready) return previous;
+
+      return {
+        ...addXpToProfile(previous, 150),
+        dailyQuests: {
+          ...(previous.dailyQuests ?? {}),
+          [key]: { ...current, chestClaimed: true },
+        },
+      };
+    });
+  }, []);
 
   const updateProgress = useCallback(
     (updater: (previous: UserProgress) => UserProgress) => {
@@ -387,9 +499,20 @@ export default function App() {
         };
       });
 
+      updateDailyQuest((quest) => ({
+        ...quest,
+        skills: quest.skills + 1,
+      }));
+      playComplete();
       setDrawerNodeId(null);
     },
-    [activeTree.nodes, completedSet, updateActiveTree, updateProgress]
+    [
+      activeTree.nodes,
+      completedSet,
+      updateActiveTree,
+      updateProgress,
+      updateDailyQuest,
+    ]
   );
 
   const handleQuizPassed = useCallback(
@@ -447,6 +570,13 @@ export default function App() {
 
         return next;
       });
+
+      updateDailyQuest((quest) => ({
+        ...quest,
+        recall: quest.recall + 1,
+        ...(alreadyCompleted ? {} : { skills: quest.skills + 1 }),
+      }));
+      playVictory();
     },
     [
       activeTree.id,
@@ -454,12 +584,104 @@ export default function App() {
       completedSet,
       updateActiveTree,
       updateProgress,
+      updateDailyQuest,
+    ]
+  );
+
+  const handleBossQuizPassed = useCallback(
+    (nodeId: string) => {
+      const node = activeTree.nodes.find((candidate) => candidate.id === nodeId);
+      if (!node) return;
+
+      const prestigeLevel = activeTree.prestigeLevel ?? 0;
+      const alreadyCompleted = completedSet.has(nodeId);
+
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((candidate) =>
+          candidate.id === nodeId
+            ? {
+                ...candidate,
+                mastered: true,
+                ...(alreadyCompleted
+                  ? {}
+                  : { lastReviewedAt: Date.now(), reviewStage: 0 }),
+              }
+            : candidate
+        ),
+      }));
+
+      updateProgress((previous) =>
+        previous.completed.includes(nodeId)
+          ? previous
+          : {
+              ...previous,
+              completed: [...previous.completed, nodeId],
+              xp: previous.xp + node.xp,
+            }
+      );
+
+      setProfile((previous) => {
+        let next = previous;
+        const rewardedNodeIds = next.rewardedNodeIds ?? [];
+
+        if (!rewardedNodeIds.includes(nodeId)) {
+          next = {
+            ...addXpToProfile(next, node.xp),
+            rewardedNodeIds: [...rewardedNodeIds, nodeId],
+          };
+        }
+
+        const relics = next.relics ?? [];
+        const hasRelic = relics.some(
+          (relic) =>
+            relic.treeId === activeTree.id &&
+            relic.prestigeLevel === prestigeLevel
+        );
+
+        if (!hasRelic) {
+          next = {
+            ...addXpToProfile(next, 300),
+            relics: [
+              ...relics,
+              {
+                treeId: activeTree.id,
+                treeTitle: activeTree.title,
+                earnedAt: Date.now(),
+                prestigeLevel,
+              },
+            ],
+          };
+        }
+
+        return next;
+      });
+
+      updateDailyQuest((quest) => ({
+        ...quest,
+        recall: quest.recall + 1,
+        ...(alreadyCompleted ? {} : { skills: quest.skills + 1 }),
+      }));
+      playVictory();
+    },
+    [
+      activeTree.id,
+      activeTree.nodes,
+      activeTree.prestigeLevel,
+      activeTree.title,
+      completedSet,
+      updateActiveTree,
+      updateProgress,
+      updateDailyQuest,
     ]
   );
 
   const handleFeynmanPassed = useCallback(
     (nodeId: string) => {
       const feynmanKey = `${activeTree.id}:${nodeId}`;
+      const alreadyRewarded = (profile.feynmanNodeKeys ?? []).includes(
+        feynmanKey
+      );
 
       setProfile((previous) => {
         const feynmanNodeKeys = previous.feynmanNodeKeys ?? [];
@@ -470,9 +692,23 @@ export default function App() {
           feynmanNodeKeys: [...feynmanNodeKeys, feynmanKey],
         };
       });
+
+      if (!alreadyRewarded) {
+        updateDailyQuest((quest) => ({
+          ...quest,
+          recall: quest.recall + 1,
+        }));
+        playVictory();
+      }
     },
-    [activeTree.id]
+    [activeTree.id, profile.feynmanNodeKeys, updateDailyQuest]
   );
+
+  const handleJumpToNode = useCallback((nodeId: string) => {
+    setLorebookOpen(false);
+    setDrawerNodeId(nodeId);
+    setFocusRequest({ nodeId, nonce: Date.now() });
+  }, []);
 
   const handleCramFinished = useCallback(() => {
     const rewardKey = `${activeTree.id}:${getDateKey(new Date())}`;
@@ -486,7 +722,13 @@ export default function App() {
         cramRewardKeys: [...cramRewardKeys, rewardKey],
       };
     });
-  }, [activeTree.id]);
+
+    updateDailyQuest((quest) => ({
+      ...quest,
+      recall: quest.recall + 1,
+    }));
+    playVictory();
+  }, [activeTree.id, updateDailyQuest]);
 
   const handleSaveNotes = useCallback(
     (nodeId: string, notes: string) => {
@@ -550,6 +792,11 @@ export default function App() {
 
   const handleToggleSubQuest = useCallback(
     (nodeId: string, subQuestId: string) => {
+      const quest = activeTree.nodes
+        .find((node) => node.id === nodeId)
+        ?.subQuests?.find((item) => item.id === subQuestId);
+      const willComplete = Boolean(quest && !quest.done);
+
       updateActiveTree((tree) => ({
         ...tree,
         nodes: tree.nodes.map((node) =>
@@ -565,8 +812,10 @@ export default function App() {
             : node
         ),
       }));
+
+      if (willComplete) playTick();
     },
-    [updateActiveTree]
+    [activeTree.nodes, updateActiveTree]
   );
 
   const handleDeleteSubQuest = useCallback(
@@ -589,7 +838,14 @@ export default function App() {
   );
 
   const handleSaveRecallCards = useCallback(
-    (nodeId: string, cards: { front: string; back: string }[]) => {
+    (
+      nodeId: string,
+      cards: {
+        front: string;
+        back: string;
+        source: "video" | "notes";
+      }[]
+    ) => {
       updateActiveTree((tree) => ({
         ...tree,
         nodes: tree.nodes.map((node) => {
@@ -612,11 +868,106 @@ export default function App() {
               id: `rc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
               front,
               back,
+              source: card.source,
+              createdAt: Date.now(),
             });
           }
 
           return { ...node, recallCards: merged };
         }),
+      }));
+    },
+    [updateActiveTree]
+  );
+
+  const handleAddRecallCard = useCallback(
+    (
+      nodeId: string,
+      card: {
+        front: string;
+        back: string;
+        source: "video" | "notes" | "manual";
+      }
+    ): string | null => {
+      const front = card.front.trim();
+      const back = card.back.trim();
+      if (!front || !back) return null;
+
+      const id = `rc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                recallCards: [
+                  ...(node.recallCards ?? []),
+                  {
+                    id,
+                    front,
+                    back,
+                    source: card.source,
+                    createdAt: Date.now(),
+                  },
+                ],
+              }
+            : node
+        ),
+      }));
+      return id;
+    },
+    [updateActiveTree]
+  );
+
+  const handleDeleteRecallCard = useCallback(
+    (nodeId: string, cardId: string) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                recallCards: (node.recallCards ?? []).filter(
+                  (card) => card.id !== cardId
+                ),
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
+  const handleUpdateRecallCard = useCallback(
+    (
+      nodeId: string,
+      cardId: string,
+      updates: { front: string; back: string }
+    ) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                recallCards: (node.recallCards ?? []).map((card) =>
+                  card.id === cardId ? { ...card, ...updates } : card
+                ),
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
+  const handleClearNodeCards = useCallback(
+    (nodeId: string) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId ? { ...node, recallCards: [] } : node
+        ),
       }));
     },
     [updateActiveTree]
@@ -648,8 +999,13 @@ export default function App() {
       }));
 
       setProfile((previous) => addXpToProfile(previous, 50));
+      updateDailyQuest((quest) => ({
+        ...quest,
+        focusMinutes: quest.focusMinutes + safeMinutes,
+      }));
+      playComplete();
     },
-    []
+    [updateDailyQuest]
   );
 
   const handleFocusTimerStart = useCallback(
@@ -740,6 +1096,18 @@ export default function App() {
     return () => window.clearTimeout(timeout);
   }, [focusTimer, handleFocusComplete]);
 
+  const handleToggleBoss = useCallback(
+    (nodeId: string) => {
+      updateActiveTree((tree) => ({
+        ...tree,
+        nodes: tree.nodes.map((node) =>
+          node.id === nodeId ? { ...node, isBoss: !node.isBoss } : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
   const handleReforge = useCallback(
     (nodeId: string) => {
       updateActiveTree((tree) => ({
@@ -756,8 +1124,13 @@ export default function App() {
       }));
 
       setProfile((previous) => addXpToProfile(previous, 30));
+      updateDailyQuest((quest) => ({
+        ...quest,
+        skills: quest.skills + 1,
+      }));
+      playTick();
     },
-    [updateActiveTree]
+    [updateActiveTree, updateDailyQuest]
   );
 
   const handleSaveResourceUrl = useCallback(
@@ -1053,6 +1426,132 @@ export default function App() {
     setQuizNodeId(null);
   }, []);
 
+  const handleToggleWorldMap = useCallback(() => {
+    setMainView((previous) => (previous === "world" ? "tree" : "world"));
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+    setQuizNodeId(null);
+  }, []);
+
+  const handleEnterRealm = useCallback((treeId: string) => {
+    setLibrary((previous) =>
+      previous.trees.some((tree) => tree.id === treeId)
+        ? { ...previous, activeTreeId: treeId }
+        : previous
+    );
+    setMainView("tree");
+    setDrawerNodeId(null);
+    setSkillEditor(null);
+    setQuizNodeId(null);
+  }, []);
+
+  const handleRenameTree = useCallback((treeId: string, title: string) => {
+    setLibrary((previous) => ({
+      ...previous,
+      trees: previous.trees.map((tree) =>
+        tree.id === treeId ? { ...tree, title } : tree
+      ),
+    }));
+  }, []);
+
+  const handlePrestigeTree = useCallback(
+    (treeId: string) => {
+      const targetTree = library.trees.find((tree) => tree.id === treeId);
+      if (!targetTree || targetTree.nodes.length === 0) return;
+
+      const completed = new Set(progressByTree[treeId]?.completed ?? []);
+      const isComplete = targetTree.nodes.every((node) =>
+        completed.has(node.id)
+      );
+      if (!isComplete) return;
+
+      if (
+        !window.confirm(
+          `Prestige "${targetTree.title}"? Your notes, sub-quests, cards, links, and resources are kept, but completion and mastery flags reset.`
+        )
+      ) {
+        return;
+      }
+
+      setProgressByTree((previous) => ({
+        ...previous,
+        [treeId]: {
+          ...(previous[treeId] ?? INITIAL_PROGRESS),
+          completed: [],
+          xp: 0,
+        },
+      }));
+
+      setLibrary((previous) => ({
+        ...previous,
+        trees: previous.trees.map((tree) =>
+          tree.id === treeId
+            ? {
+                ...tree,
+                prestigeLevel: (tree.prestigeLevel ?? 0) + 1,
+                nodes: tree.nodes.map((node) => ({
+                  ...node,
+                  mastered: false,
+                  lastReviewedAt: undefined,
+                  reviewStage: 0,
+                  status: "Locked",
+                })),
+              }
+            : tree
+        ),
+      }));
+
+      setFocusTimer((previous) =>
+        previous && previous.treeId === treeId ? null : previous
+      );
+    },
+    [library.trees, progressByTree]
+  );
+
+  const handleMoveTree = useCallback(
+    (treeId: string, position: { x: number; y: number }) => {
+      setLibrary((previous) => ({
+        ...previous,
+        trees: previous.trees.map((tree) =>
+          tree.id === treeId
+            ? {
+                ...tree,
+                mapPosition: {
+                  x: Math.round(position.x),
+                  y: Math.round(position.y),
+                },
+              }
+            : tree
+        ),
+      }));
+    },
+    []
+  );
+
+  const handleExportTreeNotes = useCallback(
+    (treeId: string) => {
+      const targetTree = library.trees.find((tree) => tree.id === treeId);
+      if (!targetTree) return;
+
+      const progress = progressByTree[treeId] ?? INITIAL_PROGRESS;
+      const exportTree: SkillTree = {
+        ...targetTree,
+        nodes: targetTree.nodes.map((node) => ({
+          ...node,
+          notes: progress.notes[node.id] ?? node.notes,
+          links: progress.links[node.id] ?? node.links,
+        })),
+      };
+
+      downloadTextFile(
+        `${slugify(exportTree.title)}-notes.md`,
+        buildTreeNotesMarkdown(exportTree, resourceUrls),
+        "text/markdown"
+      );
+    },
+    [library.trees, progressByTree, resourceUrls]
+  );
+
   const handleImportProgress = useCallback(
     (imported: UserProgress) => {
       updateProgress(() => imported);
@@ -1088,6 +1587,7 @@ export default function App() {
         });
       }
 
+      setMainView("tree");
       setGenerateOpen(false);
     },
     [handleAddTree]
@@ -1256,12 +1756,17 @@ export default function App() {
   const canEarnCramReward = !(profile.cramRewardKeys ?? []).includes(
     `${activeTree.id}:${getDateKey(new Date())}`
   );
+  const canPrestige =
+    activeTree.nodes.length > 0 &&
+    completedCount === activeTree.nodes.length;
 
   return (
     <div className="h-screen w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden">
       <TopBar
         trees={library.trees}
         activeTreeId={activeTree.id}
+        worldMapOpen={mainView === "world"}
+        onToggleWorldMap={handleToggleWorldMap}
         level={getLevel(profile.lifetimeXp)}
         onOpenShop={() => setShopOpen(true)}
         completed={completedCount}
@@ -1280,9 +1785,25 @@ export default function App() {
         onExportNotes={handleExportNotes}
         focusTimer={focusTimer}
         onFocusTimerClick={handleFocusTimerPillClick}
+        dailyChestReady={dailyChestReady}
         onReset={handleReset}
       />
       <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden">
+        {mainView === "world" ? (
+          <WorldMap
+            trees={library.trees}
+            activeTreeId={activeTree.id}
+            progressByTree={progressByTree}
+            onEnterTree={handleEnterRealm}
+            onRenameTree={handleRenameTree}
+            onMoveTree={handleMoveTree}
+            onExportTree={handleExportTreeNotes}
+            onDeleteTree={handleDeleteTree}
+            onPrestigeTree={handlePrestigeTree}
+            onCreateTree={() => setGenerateOpen(true)}
+          />
+        ) : (
+          <>
         <div className="flex-1 relative">
           <TreeCanvas
             tree={tree}
@@ -1293,9 +1814,12 @@ export default function App() {
             onNodeOpen={(nodeId) => setDrawerNodeId(nodeId)}
             onConnectNodes={handleConnectNodes}
             onDisconnectNodes={handleDisconnectNodes}
-            onOpenCram={() => setCramOpen(true)}
+            onOpenLorebook={() => setLorebookOpen(true)}
+            focusRequest={focusRequest}
             onAutoLayout={() => setLayoutNonce((nonce) => nonce + 1)}
             layoutNonce={layoutNonce}
+            canPrestige={canPrestige}
+            onPrestige={() => handlePrestigeTree(activeTree.id)}
             activeTheme={profile.activeTheme}
             activePattern={profile.activePattern}
           />
@@ -1310,6 +1834,7 @@ export default function App() {
         <NodeDrawer
           key={drawerNodeId ?? "closed"}
           node={currentNode ?? null}
+          tree={tree}
           isOpen={drawerNodeId !== null}
           onClose={() => setDrawerNodeId(null)}
           onSaveNotes={(notes) => {
@@ -1333,6 +1858,12 @@ export default function App() {
           onFeynmanPassed={() => {
             if (drawerNodeId) handleFeynmanPassed(drawerNodeId);
           }}
+          onAiRecallActivity={() =>
+            updateDailyQuest((quest) => ({
+              ...quest,
+              recall: quest.recall + 1,
+            }))
+          }
           onSaveRecallCards={(cards) => {
             if (drawerNodeId) handleSaveRecallCards(drawerNodeId, cards);
           }}
@@ -1350,6 +1881,9 @@ export default function App() {
               setSkillEditor({ mode: "edit", nodeId: drawerNodeId });
             }
           }}
+          onToggleBoss={() => {
+            if (drawerNodeId) handleToggleBoss(drawerNodeId);
+          }}
           onDeleteSkill={() => {
             if (drawerNodeId) handleDeleteNode(drawerNodeId);
           }}
@@ -1365,6 +1899,8 @@ export default function App() {
           isCompleted={completedSet.has(drawerNodeId ?? "")}
           isLocked={currentNode?.status === "Locked"}
         />
+          </>
+        )}
       </div>
 
       <GenerateModal
@@ -1377,18 +1913,30 @@ export default function App() {
         <QuizModal
           key={`${activeTree.id}:${quizNode.id}`}
           node={quizNode}
+          tree={tree}
           treeTitle={activeTree.title}
+          isBoss={quizNode.isBoss === true}
           onClose={() => setQuizNodeId(null)}
-          onPassed={() => handleQuizPassed(quizNode.id)}
+          onPassed={() =>
+            quizNode.isBoss
+              ? handleBossQuizPassed(quizNode.id)
+              : handleQuizPassed(quizNode.id)
+          }
         />
       )}
 
-      {cramOpen && (
-        <CramModal
+      {lorebookOpen && (
+        <LorebookModal
           tree={tree}
-          onClose={() => setCramOpen(false)}
-          onFinish={handleCramFinished}
+          onClose={() => setLorebookOpen(false)}
+          onJumpToNode={handleJumpToNode}
+          onFinishCram={handleCramFinished}
           canEarnReward={canEarnCramReward}
+          onSaveNotes={(nodeId, notes) => handleSaveNotes(nodeId, notes)}
+          onAddRecallCard={handleAddRecallCard}
+          onUpdateRecallCard={handleUpdateRecallCard}
+          onDeleteRecallCard={handleDeleteRecallCard}
+          onClearNodeCards={handleClearNodeCards}
         />
       )}
 
@@ -1417,7 +1965,12 @@ export default function App() {
         onBuyShield={handleBuyShield}
         onRestoreBackup={handleRestoreBackup}
         onHardReset={handleHardReset}
+        dailyQuest={todayQuests}
+        dailyChestReady={dailyChestReady}
+        onClaimDailyChest={handleClaimDailyChest}
       />
+
+      <XpToastLayer toasts={xpToasts} />
 
       {appToast && (
         <div

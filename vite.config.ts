@@ -435,6 +435,124 @@ function youtubeMetaPlugin(): Plugin {
       });
 
       server.middlewares.use(
+        "/api/yt-transcript",
+        async (request, response) => {
+          const requestUrl = new URL(
+            request.url ?? "",
+            "http://localhost"
+          );
+          const videoId =
+            requestUrl.searchParams.get("v")?.trim() ?? "";
+          const startValue = requestUrl.searchParams.get("start");
+          const endValue = requestUrl.searchParams.get("end");
+          const startParam = startValue === null ? NaN : Number(startValue);
+          const endParam = endValue === null ? NaN : Number(endValue);
+          const start = Number.isFinite(startParam)
+            ? Math.max(0, startParam)
+            : undefined;
+          const end = Number.isFinite(endParam)
+            ? Math.max(0, endParam)
+            : undefined;
+
+          response.setHeader("Content-Type", "application/json");
+          response.setHeader("Cache-Control", "no-store");
+
+          if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+            response.statusCode = 200;
+            response.end(
+              JSON.stringify({ text: "", hasCaptions: false })
+            );
+            return;
+          }
+
+          try {
+            const watchResponse = await fetch(
+              `https://www.youtube.com/watch?v=${videoId}&hl=en`,
+              {
+                headers: {
+                  "User-Agent":
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+                  "Accept-Language": "en-US,en;q=0.9",
+                  Cookie: "CONSENT=YES+cb; SOCS=CAI;",
+                },
+              }
+            );
+            if (!watchResponse.ok) throw new Error("watch page failed");
+
+            const html = await watchResponse.text();
+            const playerResponse = extractPlayerResponse(html);
+            const captions = playerResponse?.captions as
+              | Record<string, unknown>
+              | undefined;
+            const trackList = captions?.playerCaptionsTracklistRenderer as
+              | Record<string, unknown>
+              | undefined;
+            const tracks = Array.isArray(trackList?.captionTracks)
+              ? (trackList.captionTracks as Record<string, unknown>[])
+              : [];
+
+            const track =
+              tracks.find((candidate) =>
+                /^en/i.test(
+                  typeof candidate.languageCode === "string"
+                    ? candidate.languageCode
+                    : ""
+                )
+              ) ?? tracks[0];
+
+            if (!track || typeof track.baseUrl !== "string") {
+              throw new Error("no caption track");
+            }
+
+            const captionUrl = new URL(track.baseUrl);
+            captionUrl.searchParams.set("fmt", "json3");
+
+            const captionResponse = await fetch(captionUrl.toString());
+            if (!captionResponse.ok) throw new Error("caption fetch failed");
+
+            const captionData = (await captionResponse.json()) as {
+              events?: {
+                tStartMs?: number;
+                dDurationMs?: number;
+                segs?: { utf8?: string }[];
+              }[];
+            };
+
+            const lines: string[] = [];
+            for (const event of captionData.events ?? []) {
+              const eventStartMs = event.tStartMs ?? 0;
+              if (start !== undefined && eventStartMs < start * 1000) {
+                continue;
+              }
+              if (end !== undefined && eventStartMs > end * 1000) {
+                continue;
+              }
+
+              const text = (event.segs ?? [])
+                .map((segment) => segment.utf8 ?? "")
+                .join("")
+                .replace(/\s+/g, " ")
+                .trim();
+              if (text) lines.push(text);
+            }
+
+            response.statusCode = 200;
+            response.end(
+              JSON.stringify({
+                text: lines.join("\n").slice(0, 6000),
+                hasCaptions: true,
+              })
+            );
+          } catch {
+            response.statusCode = 200;
+            response.end(
+              JSON.stringify({ text: "", hasCaptions: false })
+            );
+          }
+        }
+      );
+
+      server.middlewares.use(
         "/api/yt-playlist",
         async (request, response) => {
           const requestUrl = new URL(

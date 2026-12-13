@@ -22,6 +22,20 @@ const AI_CONFIG_STORAGE_KEY = "ai-provider-settings";
 const LEGACY_GEMINI_KEY_STORAGE_KEY = "gemini-api-key";
 const LEGACY_GEMINI_MODEL_STORAGE_KEY = "gemini-model";
 
+export interface MasteryRelic {
+  treeId: string;
+  treeTitle: string;
+  earnedAt: number;
+  prestigeLevel: number;
+}
+
+export interface DailyQuestProgress {
+  focusMinutes: number;
+  skills: number;
+  recall: number;
+  chestClaimed: boolean;
+}
+
 export interface Profile {
   lifetimeXp: number;
   spendableXp: number;
@@ -33,6 +47,8 @@ export interface Profile {
   masteredNodeKeys: string[];
   feynmanNodeKeys: string[];
   cramRewardKeys: string[];
+  relics: MasteryRelic[];
+  dailyQuests: Record<string, DailyQuestProgress>;
   dailyActivity: Record<string, number>;
   streakShields: number;
   shieldedDates: string[];
@@ -50,6 +66,8 @@ function createDefaultProfile(): Profile {
     masteredNodeKeys: [],
     feynmanNodeKeys: [],
     cramRewardKeys: [],
+    relics: [],
+    dailyQuests: {},
     dailyActivity: {},
     streakShields: 0,
     shieldedDates: [],
@@ -204,6 +222,43 @@ export function saveResourceUrls(urls: Record<string, string>): void {
   localStorage.setItem(RESOURCE_URLS_STORAGE_KEY, JSON.stringify(urls));
 }
 
+function normalizeDailyQuests(
+  value: unknown
+): Record<string, DailyQuestProgress> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+
+  const quests: Record<string, DailyQuestProgress> = {};
+  for (const [date, entry] of Object.entries(
+    value as Record<string, unknown>
+  )) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    quests[date] = {
+      focusMinutes:
+        typeof record.focusMinutes === "number" &&
+        Number.isFinite(record.focusMinutes) &&
+        record.focusMinutes >= 0
+          ? Math.floor(record.focusMinutes)
+          : 0,
+      skills:
+        typeof record.skills === "number" &&
+        Number.isFinite(record.skills) &&
+        record.skills >= 0
+          ? Math.floor(record.skills)
+          : 0,
+      recall:
+        typeof record.recall === "number" &&
+        Number.isFinite(record.recall) &&
+        record.recall >= 0
+          ? Math.floor(record.recall)
+          : 0,
+      chestClaimed: record.chestClaimed === true,
+    };
+  }
+  return quests;
+}
+
 function normalizeDailyActivity(value: unknown): Record<string, number> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
 
@@ -321,6 +376,36 @@ function normalizeProfile(value: unknown): Profile {
           ),
         ]
       : [],
+    relics: Array.isArray(parsed.relics)
+      ? parsed.relics.flatMap((item) => {
+          if (!item || typeof item !== "object") return [];
+          const record = item as unknown as Record<string, unknown>;
+          const treeId =
+            typeof record.treeId === "string" ? record.treeId : "";
+          if (!treeId) return [];
+          return [
+            {
+              treeId,
+              treeTitle:
+                typeof record.treeTitle === "string"
+                  ? record.treeTitle
+                  : "Unknown Realm",
+              earnedAt:
+                typeof record.earnedAt === "number" &&
+                Number.isFinite(record.earnedAt)
+                  ? Math.floor(record.earnedAt)
+                  : Date.now(),
+              prestigeLevel:
+                typeof record.prestigeLevel === "number" &&
+                Number.isFinite(record.prestigeLevel) &&
+                record.prestigeLevel >= 0
+                  ? Math.floor(record.prestigeLevel)
+                  : 0,
+            },
+          ];
+        })
+      : [],
+    dailyQuests: normalizeDailyQuests(parsed.dailyQuests),
     dailyActivity: normalizeDailyActivity(parsed.dailyActivity),
     streakShields:
       typeof parsed.streakShields === "number" &&

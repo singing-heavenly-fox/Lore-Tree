@@ -8,28 +8,34 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { SkillNode } from "../types/tree";
+import type { SkillNode, SkillTree } from "../types/tree";
 import {
+  generateBossQuiz,
   generateNodeQuiz,
   type QuizQuestion,
 } from "../utils/aiGenerator";
 
 interface QuizModalProps {
   node: SkillNode;
+  tree: SkillTree;
   treeTitle: string;
+  isBoss: boolean;
   onClose: () => void;
   onPassed: () => void;
 }
 
 export default function QuizModal({
   node,
+  tree,
   treeTitle,
+  isBoss,
   onClose,
   onPassed,
 }: QuizModalProps) {
-  // Capture the node once so progress updates behind the modal don't
+  // Capture the inputs once so progress updates behind the modal don't
   // regenerate the quiz mid-fight.
   const [quizNode] = useState(node);
+  const [quizTree] = useState(tree);
   const [quiz, setQuiz] = useState<QuizQuestion[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -41,7 +47,11 @@ export default function QuizModal({
   useEffect(() => {
     let cancelled = false;
 
-    generateNodeQuiz(quizNode, treeTitle)
+    const quizRequest = isBoss
+      ? generateBossQuiz(quizTree, quizNode)
+      : generateNodeQuiz(quizNode, treeTitle);
+
+    quizRequest
       .then((questions) => {
         if (cancelled) return;
         setQuiz(questions);
@@ -58,7 +68,7 @@ export default function QuizModal({
     return () => {
       cancelled = true;
     };
-  }, [quizNode, treeTitle, retryToken]);
+  }, [quizNode, quizTree, treeTitle, isBoss, retryToken]);
 
   const score = quiz
     ? quiz.reduce(
@@ -67,7 +77,8 @@ export default function QuizModal({
         0
       )
     : 0;
-  const passed = score >= 2;
+  const requiredScore = isBoss ? 4 : 2;
+  const passed = score >= requiredScore;
 
   const handleSelect = (optionIndex: number) => {
     setAnswers((previous) => {
@@ -91,7 +102,7 @@ export default function QuizModal({
         total + (answers[index] === question.correctIndex ? 1 : 0),
       0
     );
-    if (finalScore >= 2) onPassed();
+    if (finalScore >= requiredScore) onPassed();
   };
 
   const handleRetry = () => {
@@ -250,8 +261,10 @@ export default function QuizModal({
                 </div>
                 <p className="text-[10px] text-rpg-text-dimmed mt-1">
                   {passed
-                    ? "This node is marked complete and mastered, with +50% bonus XP."
-                    : "Score at least 2 out of 3 to master this node."}
+                    ? isBoss
+                      ? "Final Boss defeated! A Mastery Relic and +300 bonus XP are awarded once per prestige level."
+                      : "This node is marked complete and mastered, with +50% bonus XP."
+                    : `Score at least ${requiredScore} out of ${quiz.length} to pass.`}
                 </p>
               </div>
 

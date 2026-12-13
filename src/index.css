@@ -219,11 +219,236 @@ select:focus-visible {
   will-change: transform;
 }
 
+/* World Atlas signature animation */
+@keyframes atlas-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes atlas-spin-reverse {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes atlas-aurora-a {
+  0%,
+  100% {
+    transform: translate3d(-24px, -12px, 0) scale(1);
+    opacity: 0.18;
+  }
+  50% {
+    transform: translate3d(32px, 24px, 0) scale(1.08);
+    opacity: 0.3;
+  }
+}
+
+@keyframes atlas-aurora-b {
+  0%,
+  100% {
+    transform: translate3d(20px, 18px, 0) scale(1.04);
+    opacity: 0.16;
+  }
+  50% {
+    transform: translate3d(-28px, -20px, 0) scale(1);
+    opacity: 0.26;
+  }
+}
+
+@keyframes atlas-ley-flow {
+  to {
+    stroke-dashoffset: -180;
+  }
+}
+
+@keyframes atlas-twinkle {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes atlas-compass-sway {
+  from {
+    transform: rotate(-3deg);
+  }
+  to {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes atlas-breathe {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.16);
+  }
+}
+
+.atlas-ring-a,
+.atlas-ring-b,
+.atlas-ring-c,
+.atlas-aurora-a,
+.atlas-aurora-b,
+.atlas-orbit-halo,
+.atlas-compass-needle {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.atlas-ring-a {
+  animation: atlas-spin 90s linear infinite;
+}
+
+.atlas-ring-b {
+  animation: atlas-spin-reverse 120s linear infinite;
+}
+
+.atlas-ring-c {
+  animation: atlas-spin 60s linear infinite;
+}
+
+.atlas-aurora-a {
+  animation: atlas-aurora-a 18s ease-in-out infinite;
+}
+
+.atlas-aurora-b {
+  animation: atlas-aurora-b 24s ease-in-out infinite;
+}
+
+.atlas-ley {
+  animation: atlas-ley-flow 24s linear infinite;
+}
+
+.atlas-star-twinkle {
+  animation: atlas-twinkle 3s ease-in-out infinite;
+}
+
+.atlas-compass-needle {
+  animation: atlas-compass-sway 8s ease-in-out infinite alternate;
+}
+
+.atlas-orbit-halo {
+  animation: atlas-spin 18s linear infinite;
+}
+
+.atlas-breathe {
+  animation: atlas-breathe 5s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .atmosphere-glow,
   .atmosphere-glow-b,
-  .atmosphere-compass {
+  .atmosphere-compass,
+  .atlas-ring-a,
+  .atlas-ring-b,
+  .atlas-ring-c,
+  .atlas-aurora-a,
+  .atlas-aurora-b,
+  .atlas-ley,
+  .atlas-star-twinkle,
+  .atlas-compass-needle,
+  .atlas-orbit-halo,
+  .atlas-breathe {
     animation: none;
+  }
+}
+
+/* Lightweight RPG feedback */
+@keyframes xp-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  75% {
+    opacity: 1;
+    transform: translateY(-18px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-30px) scale(0.98);
+  }
+}
+
+.xp-toast {
+  animation: xp-rise 1.8s ease-out forwards;
+}
+
+@keyframes node-unlock-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--color-rpg-accent-glow);
+  }
+  50% {
+    box-shadow: 0 0 30px 7px var(--color-rpg-accent-glow);
+  }
+  100% {
+    box-shadow: 0 0 22px var(--color-rpg-accent-glow);
+  }
+}
+
+.node-unlock-pulse {
+  animation: node-unlock-pulse 1.4s ease-out;
+}
+
+/* Lorebook print output */
+.lorebook-print {
+  display: none;
+}
+
+@media print {
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .lorebook-print,
+  .lorebook-print * {
+    visibility: visible !important;
+  }
+
+  .lorebook-print {
+    display: block !important;
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+    padding: 2rem;
+    background: #fff;
+    color: #000;
+  }
+
+  .lorebook-print h1 {
+    margin-bottom: 1rem;
+    font-size: 1.5rem;
+    font-weight: 700;
+  }
+
+  .lorebook-print h2 {
+    margin-top: 1.25rem;
+    font-size: 1.1rem;
+    font-weight: 700;
+  }
+
+  .lorebook-print pre {
+    white-space: pre-wrap;
+    font-family: inherit;
+    font-size: 0.9rem;
+    line-height: 1.5;
   }
 }
 

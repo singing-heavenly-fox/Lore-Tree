@@ -11,6 +11,12 @@ const NODE_STATUSES: NodeStatus[] = ["Locked", "Available", "Completed"];
 
 export const MAX_SKILL_XP = 500;
 
+export function hasSubstantialNotes(notes?: string): boolean {
+  if (!notes) return false;
+  const meaningful = notes.replace(/[^\p{L}\p{N}]+/gu, "");
+  return meaningful.length >= 40;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -93,7 +99,28 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
       }
       recallCardIds.add(id);
 
-      return [{ id, front, back }];
+      const source: "video" | "notes" | "manual" =
+        record.source === "video" ||
+        record.source === "notes" ||
+        record.source === "manual"
+          ? record.source
+          : "video";
+      const createdAt =
+        typeof record.createdAt === "number" &&
+        Number.isFinite(record.createdAt) &&
+        record.createdAt >= 0
+          ? Math.floor(record.createdAt)
+          : undefined;
+
+      return [
+        {
+          id,
+          front,
+          back,
+          source,
+          ...(createdAt !== undefined ? { createdAt } : {}),
+        },
+      ];
     });
 
     nodes.push({
@@ -133,6 +160,7 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
             ),
           }
         : {}),
+      ...(rawNode.isBoss === true ? { isBoss: true } : {}),
     });
   }
 
@@ -181,7 +209,41 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
     }
   }
 
-  return { id, title, nodes: normalizedNodes, edges };
+  const rawMapPosition = input.mapPosition;
+  const mapPositionRecord =
+    rawMapPosition &&
+    typeof rawMapPosition === "object" &&
+    !Array.isArray(rawMapPosition)
+      ? (rawMapPosition as Record<string, unknown>)
+      : null;
+
+  return {
+    id,
+    title,
+    nodes: normalizedNodes,
+    edges,
+    ...(typeof (input.prestigeLevel ?? input.prestige) === "number" &&
+    Number.isFinite(input.prestigeLevel ?? input.prestige) &&
+    Number(input.prestigeLevel ?? input.prestige) > 0
+      ? {
+          prestigeLevel: Math.floor(
+            Number(input.prestigeLevel ?? input.prestige)
+          ),
+        }
+      : {}),
+    ...(mapPositionRecord &&
+    typeof mapPositionRecord.x === "number" &&
+    Number.isFinite(mapPositionRecord.x) &&
+    typeof mapPositionRecord.y === "number" &&
+    Number.isFinite(mapPositionRecord.y)
+      ? {
+          mapPosition: {
+            x: Math.round(mapPositionRecord.x),
+            y: Math.round(mapPositionRecord.y),
+          },
+        }
+      : {}),
+  };
 }
 
 /** Rebuild user progress from the state embedded in an imported tree. */

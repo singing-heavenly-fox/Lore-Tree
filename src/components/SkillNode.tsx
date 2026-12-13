@@ -1,6 +1,6 @@
 // Custom RPG-styled node card (Locked / Available / Completed)
 import { Handle, Position } from "@xyflow/react";
-import { Crown, ListChecks } from "lucide-react";
+import { Crown, ListChecks, Skull } from "lucide-react";
 import type { SkillNode } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
 
@@ -27,7 +27,7 @@ export default function SkillNode({ data }: SkillNodeProps) {
       bg: "bg-[var(--color-rpg-accent-glow)]",
       glow: "shadow-[0_0_22px_var(--color-rpg-accent-glow)] ring-1 ring-[color:var(--color-rpg-accent)]",
       text: "text-[color:var(--color-rpg-accent)]",
-      cursor: "cursor-pointer hover:shadow-[0_0_28px_var(--color-rpg-accent-glow)] hover:border-[color:var(--color-rpg-accent)]",
+      cursor: "node-unlock-pulse cursor-pointer hover:shadow-[0_0_28px_var(--color-rpg-accent-glow)] hover:border-[color:var(--color-rpg-accent)]",
     },
     Completed: {
       border: "border-[color:var(--color-rpg-success)]",
@@ -40,23 +40,32 @@ export default function SkillNode({ data }: SkillNodeProps) {
 
   const s = statusConfig[node.status];
   const isMastered = node.mastered === true;
+  const isBoss = node.isBoss === true;
   const isRusty = isNodeRusty(node);
   const subQuests = node.subQuests ?? [];
   const doneSubQuests = subQuests.filter((quest) => quest.done).length;
   const allSubQuestsDone =
     subQuests.length > 0 && doneSubQuests === subQuests.length;
-  const borderClass = isMastered
-    ? "border-yellow-400"
-    : isRusty
-      ? "border-amber-400/50"
-      : s.border;
-  const glowClass = isRusty
-    ? "shadow-[0_0_14px_rgba(251,191,36,0.18)] ring-1 ring-amber-400/40"
+  const borderClass = isBoss
+    ? "border-rpg-warning"
     : isMastered
-      ? "shadow-[0_0_30px_rgba(251,191,36,0.4)] ring-2 ring-yellow-400/60"
-      : s.glow;
-  const bgClass = isMastered ? "bg-yellow-400/5" : s.bg;
-  const flourishGlow = isMastered
+      ? "border-yellow-400"
+      : isRusty
+        ? "border-amber-400/50"
+        : s.border;
+  const glowClass = isBoss
+    ? "shadow-[0_0_0_2px_rgba(11,15,25,1),0_0_0_4px_rgba(251,191,36,0.35),0_0_32px_rgba(251,191,36,0.28)] ring-1 ring-rpg-warning/50"
+    : isRusty
+      ? "shadow-[0_0_14px_rgba(251,191,36,0.18)] ring-1 ring-amber-400/40"
+      : isMastered
+        ? "shadow-[0_0_30px_rgba(251,191,36,0.4)] ring-2 ring-yellow-400/60"
+        : s.glow;
+  const bgClass = isBoss
+    ? "bg-rpg-warning/5"
+    : isMastered
+      ? "bg-yellow-400/5"
+      : s.bg;
+  const flourishGlow = isBoss || isMastered
     ? "shadow-[0_0_12px_rgba(251,191,36,0.45)]"
     : node.status === "Available"
       ? "shadow-[0_0_12px_var(--color-rpg-accent-glow)]"
@@ -69,7 +78,9 @@ export default function SkillNode({ data }: SkillNodeProps) {
       <div
         className="absolute top-0 left-0 right-0 h-1.5"
         style={{
-          background: isMastered
+          background: isBoss
+            ? "linear-gradient(90deg, transparent, var(--color-rpg-warning), transparent)"
+            : isMastered
             ? "linear-gradient(90deg, transparent, #fbbf24, transparent)"
             : node.status === "Locked"
               ? "var(--color-rpg-border)"
@@ -93,6 +104,14 @@ export default function SkillNode({ data }: SkillNodeProps) {
         >
           {node.title}
         </h3>
+        {isBoss && (
+          <span
+            title="Final Boss"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-rpg-warning/50 bg-rpg-warning/15 text-rpg-warning shadow-[0_0_10px_rgba(251,191,36,0.3)]"
+          >
+            <Skull className="h-3 w-3" />
+          </span>
+        )}
         {isMastered ? (
           <span
             title="Mastered"
@@ -118,6 +137,11 @@ export default function SkillNode({ data }: SkillNodeProps) {
           XP {node.xp}
         </span>
         <div className="flex items-center gap-1">
+          {isBoss && (
+            <span className="text-[9px] font-bold tracking-wider uppercase rounded px-1.5 py-0.5 border border-rpg-warning/50 bg-rpg-warning/10 text-rpg-warning">
+              Boss
+            </span>
+          )}
           {isRusty && (
             <span
               className="text-[9px] font-bold tracking-wider uppercase rounded px-1.5 py-0.5 border border-amber-400/40 bg-amber-400/10 text-amber-300"
