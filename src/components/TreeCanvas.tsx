@@ -1,5 +1,13 @@
 // React Flow wrapper with themed atmosphere, energy edges, and FX toggle
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -10,8 +18,9 @@ import {
   Panel,
   Background,
   BackgroundVariant,
-  MarkerType,
+  getBezierPath,
   getSmoothStepPath,
+  getStraightPath,
   useReactFlow,
   type Node,
   type Edge,
@@ -23,9 +32,14 @@ import CanvasAtmosphere from "./CanvasAtmosphere";
 import SkillNodeComponent from "./SkillNode";
 import type { SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
+import { getEdgeStyle } from "../utils/cosmetics";
 import { getTheme } from "../utils/themes";
 
-type NodeData = { label: string; node: SkillTree["nodes"][number] };
+type NodeData = {
+  label: string;
+  node: SkillTree["nodes"][number];
+  frame: string;
+};
 
 interface TreeCanvasProps {
   tree: SkillTree;
@@ -42,6 +56,9 @@ interface TreeCanvasProps {
   onPrestige: () => void;
   activeTheme: string;
   activePattern: string;
+  equippedFrame: string;
+  equippedEdge: string;
+  atmospherePaused?: boolean;
 }
 
 const FX_STORAGE_KEY = "loretree-fx-enabled";
@@ -65,7 +82,13 @@ const FILTERS: { id: NodeFilter; label: string }[] = [
 
 const NODE_TYPES = { skillNode: SkillNodeComponent };
 
-type ConduitEdgeData = { onDisconnect?: () => void };
+type ConduitEdgeData = {
+  onDisconnect?: () => void;
+  edgeStyle?: string;
+  fxEnabled?: boolean;
+  locked?: boolean;
+  glow?: boolean;
+};
 
 function ConduitEdge({
   id,
@@ -76,28 +99,188 @@ function ConduitEdge({
   sourcePosition,
   targetPosition,
   style,
-  markerEnd,
   selected,
   data,
 }: EdgeProps) {
-  const [edgePath, labelX, labelY] = getSmoothStepPath({
+  const edgeData = data as ConduitEdgeData | undefined;
+  const onDisconnect = edgeData?.onDisconnect;
+  const cosmetic = getEdgeStyle(edgeData?.edgeStyle ?? "dashed-pulse");
+  const fxEnabled = edgeData?.fxEnabled ?? true;
+  const locked = edgeData?.locked ?? false;
+  const glow = edgeData?.glow ?? false;
+
+  const [edgePath, labelX, labelY] = useMemo(() => {
+    const common = {
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+    };
+    if (cosmetic.type === "straight") return getStraightPath(common);
+    if (cosmetic.type === "smoothstep")
+      return getSmoothStepPath({ ...common, borderRadius: 18 });
+    return getBezierPath(common);
+  }, [
     sourceX,
     sourceY,
     sourcePosition,
     targetX,
     targetY,
     targetPosition,
-  });
-  const onDisconnect = (data as ConduitEdgeData | undefined)?.onDisconnect;
+    cosmetic.type,
+  ]);
+
+  const stroke =
+    typeof style?.stroke === "string"
+      ? style.stroke
+      : "var(--color-rpg-accent)";
+  const width = Number(style?.strokeWidth ?? cosmetic.width);
+  const opacity = Number(style?.opacity ?? cosmetic.opacity);
+  const flowClass =
+    fxEnabled && cosmetic.animated ? "conduit-dash-flow" : undefined;
+  const shimmerClass =
+    fxEnabled && cosmetic.shimmer ? "conduit-beam-shimmer" : undefined;
+  const energyClass =
+    fxEnabled && cosmetic.flowEnergy ? "conduit-energy-flow" : undefined;
 
   return (
     <>
-      <BaseEdge
-        id={id}
-        path={edgePath}
-        style={style}
-        markerEnd={markerEnd}
-      />
+      {/* Layered translucent strokes replace expensive SVG filters. */}
+      {glow && (
+        <BaseEdge
+          id={`${id}-glow`}
+          path={edgePath}
+          interactionWidth={0}
+          style={{
+            stroke,
+            strokeWidth: width + 7,
+            opacity: locked ? 0.05 : 0.13,
+            strokeLinecap: "round",
+          }}
+        />
+      )}
+
+      {cosmetic.twin ? (
+        <>
+          <BaseEdge
+            id={id}
+            path={edgePath}
+            style={{ ...style, transform: "translateY(-2px)" }}
+          />
+          <BaseEdge
+            id={`${id}-twin`}
+            path={edgePath}
+            interactionWidth={0}
+            style={{
+              ...style,
+              transform: "translateY(2px)",
+              opacity: opacity * 0.85,
+            }}
+          />
+          <BaseEdge
+            id={`${id}-energy`}
+            path={edgePath}
+            interactionWidth={0}
+            className={energyClass}
+            style={{
+              stroke: "var(--color-rpg-success)",
+              strokeWidth: 1.1,
+              strokeDasharray: "7 82",
+              opacity: locked ? 0.18 : 0.85,
+              strokeLinecap: "round",
+            }}
+          />
+        </>
+      ) : (
+        <BaseEdge
+          id={id}
+          path={edgePath}
+          className={flowClass}
+          style={style}
+        />
+      )}
+
+      {cosmetic.shimmer && (
+        <BaseEdge
+          id={`${id}-shimmer`}
+          path={edgePath}
+          interactionWidth={0}
+          className={shimmerClass}
+          style={{
+            stroke: "var(--color-rpg-success)",
+            strokeWidth: Math.max(1.4, width - 0.5),
+            strokeDasharray: "18 174",
+            opacity: locked ? 0.15 : 0.8,
+            strokeLinecap: "round",
+          }}
+        />
+      )}
+
+      {cosmetic.orbs && fxEnabled && (
+        <>
+          <circle
+            r="2.2"
+            fill="var(--color-rpg-accent)"
+            opacity={locked ? 0.4 : 1}
+          >
+            <animateMotion
+              dur="3.6s"
+              repeatCount="indefinite"
+              path={edgePath}
+            />
+          </circle>
+          <circle
+            r="1.5"
+            fill="var(--color-rpg-success)"
+            opacity={locked ? 0.3 : 0.9}
+          >
+            <animateMotion
+              dur="3.6s"
+              begin="-1.2s"
+              repeatCount="indefinite"
+              path={edgePath}
+            />
+          </circle>
+          <circle
+            r="1.1"
+            fill="var(--color-rpg-accent)"
+            opacity={locked ? 0.2 : 0.7}
+          >
+            <animateMotion
+              dur="3.6s"
+              begin="-2.4s"
+              repeatCount="indefinite"
+              path={edgePath}
+            />
+          </circle>
+        </>
+      )}
+
+      {cosmetic.comet && fxEnabled && (
+        <g opacity={locked ? 0.35 : 1}>
+          <animateMotion
+            dur="2.8s"
+            repeatCount="indefinite"
+            path={edgePath}
+            rotate="auto"
+          />
+          <line
+            x1="-18"
+            y1="0"
+            x2="-3"
+            y2="0"
+            stroke="var(--color-rpg-accent)"
+            strokeWidth="2"
+            strokeLinecap="round"
+            opacity="0.55"
+          />
+          <circle r="5" fill="var(--color-rpg-accent)" opacity="0.18" />
+          <circle r="2.4" fill="var(--color-rpg-accent)" />
+          <circle cx="-2.5" r="1.1" fill="var(--color-rpg-success)" />
+        </g>
+      )}
       {selected && onDisconnect && (
         <EdgeLabelRenderer>
           <button
@@ -121,7 +304,7 @@ function ConduitEdge({
   );
 }
 
-const EDGE_TYPES = { conduit: ConduitEdge };
+const EDGE_TYPES = { conduit: memo(ConduitEdge) };
 
 function wouldCreateCycle(
   edges: SkillTree["edges"],
@@ -176,6 +359,9 @@ function TreeCanvasInner({
   onPrestige,
   activeTheme,
   activePattern,
+  equippedFrame,
+  equippedEdge,
+  atmospherePaused = false,
 }: TreeCanvasProps) {
   const { fitView, setCenter } = useReactFlow();
   const [fxEnabled, setFxEnabled] = useState(loadFxEnabled);
@@ -262,25 +448,28 @@ function TreeCanvasInner({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [selectedEdgeId, tree.edges, onDisconnectNodes]);
 
-  const handleConnect = (connection: Connection) => {
-    const { source, target } = connection;
-    if (!source || !target || source === target) return;
+  const handleConnect = useCallback(
+    (connection: Connection) => {
+      const { source, target } = connection;
+      if (!source || !target || source === target) return;
 
-    const exists = tree.edges.some(
-      (edge) => edge.source === source && edge.target === target
-    );
-    if (exists) {
-      setToast("That prerequisite link already exists.");
-      return;
-    }
+      const exists = tree.edges.some(
+        (edge) => edge.source === source && edge.target === target
+      );
+      if (exists) {
+        setToast("That prerequisite link already exists.");
+        return;
+      }
 
-    if (wouldCreateCycle(tree.edges, source, target)) {
-      setToast("Blocked: that connection would create a cycle.");
-      return;
-    }
+      if (wouldCreateCycle(tree.edges, source, target)) {
+        setToast("Blocked: that connection would create a cycle.");
+        return;
+      }
 
-    onConnectNodes(source, target);
-  };
+      onConnectNodes(source, target);
+    },
+    [tree.edges, onConnectNodes]
+  );
 
   const matchingNodeIds = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -323,13 +512,13 @@ function TreeCanvasInner({
         id: node.id,
         type: "skillNode",
         position: nodePositions[node.id] ?? { x: 0, y: 0 },
-        data: { label: node.title, node },
+        data: { label: node.title, node, frame: equippedFrame },
         style: {
           opacity: matchingNodeIds.has(node.id) ? 1 : 0.2,
           transition: "opacity 200ms ease",
         },
       })),
-    [tree.nodes, nodePositions, matchingNodeIds]
+    [tree.nodes, nodePositions, matchingNodeIds, equippedFrame]
   );
 
   const statusById = useMemo(
@@ -337,42 +526,41 @@ function TreeCanvasInner({
     [tree.nodes]
   );
 
-  const edges: Edge[] = useMemo(
-    () =>
-      tree.edges.map((edge) => {
+  const edges: Edge[] = useMemo(() => {
+    const cosmetic = getEdgeStyle(equippedEdge);
+    const allowDash = Boolean(cosmetic.dash);
+
+    return tree.edges.map((edge) => {
         const sourceStatus = statusById.get(edge.source) ?? "Locked";
         const targetStatus = statusById.get(edge.target) ?? "Locked";
+        const locked =
+          sourceStatus === "Locked" || targetStatus === "Locked";
 
         let stroke = "#64748b";
-        let strokeWidth = 2;
-        let strokeDasharray: string | undefined;
-        let animated = false;
-        let filter: string | undefined;
-        let opacity = 0.65;
+        let strokeWidth = cosmetic.width;
+        let strokeDasharray: string | undefined = cosmetic.dash;
+        let opacity = cosmetic.opacity;
+        let glow = false;
 
         if (sourceStatus === "Completed" && targetStatus === "Completed") {
           stroke = primary;
-          strokeWidth = 2.5;
-          filter = `drop-shadow(0 0 4px ${primary})`;
+          strokeWidth = Math.max(2.5, cosmetic.width);
+          glow = true;
           opacity = 1;
         } else if (
           sourceStatus === "Completed" &&
           targetStatus === "Available"
         ) {
           stroke = secondary;
-          strokeDasharray = "8 6";
-          animated = fxEnabled;
+          if (allowDash) strokeDasharray = "8 6";
           opacity = 1;
-        } else if (
-          sourceStatus === "Locked" ||
-          targetStatus === "Locked"
-        ) {
+        } else if (locked) {
           // Keep inactive conduits readable instead of letting them fade into
           // the canvas at low zoom levels.
           stroke = "#475569";
-          strokeWidth = 2;
-          strokeDasharray = "5 5";
-          opacity = 0.7;
+          strokeWidth = Math.max(1.8, cosmetic.width * 0.8);
+          if (allowDash) strokeDasharray = "5 5";
+          opacity = 0.62;
         }
 
         return {
@@ -383,35 +571,31 @@ function TreeCanvasInner({
           data: {
             onDisconnect: () =>
               onDisconnectNodes(edge.source, edge.target),
+            edgeStyle: equippedEdge,
+            fxEnabled,
+            locked,
+            glow,
           },
-          animated,
           selected:
             selectedEdgeId === `e${edge.source}-${edge.target}`,
           style: {
             stroke,
             strokeWidth,
             strokeDasharray,
-            filter,
             opacity,
           },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: stroke,
-            width: 20,
-            height: 20,
-          },
         };
-      }),
-    [
-      tree.edges,
-      statusById,
-      primary,
-      secondary,
-      fxEnabled,
-      selectedEdgeId,
-      onDisconnectNodes,
-    ]
-  );
+      });
+  }, [
+    tree.edges,
+    statusById,
+    primary,
+    secondary,
+    fxEnabled,
+    selectedEdgeId,
+    onDisconnectNodes,
+    equippedEdge,
+  ]);
 
   const searchResults = useMemo(() => {
     if (!searchQuery.trim()) return [];
@@ -420,19 +604,32 @@ function TreeCanvasInner({
       .slice(0, 8);
   }, [tree.nodes, matchingNodeIds, searchQuery]);
 
-  const focusNode = (nodeId: string) => {
-    const position = nodePositions[nodeId];
-    if (position) {
-      void setCenter(
-        position.x + NODE_WIDTH / 2,
-        position.y + NODE_HEIGHT / 2,
-        { zoom: 1.15, duration: 650 }
-      );
-    }
-    onNodeOpen(nodeId);
-    setSearchOpen(false);
-    searchRef.current?.blur();
-  };
+  const focusNode = useCallback(
+    (nodeId: string) => {
+      const position = nodePositions[nodeId];
+      if (position) {
+        void setCenter(
+          position.x + NODE_WIDTH / 2,
+          position.y + NODE_HEIGHT / 2,
+          { zoom: 1.15, duration: 650 }
+        );
+      }
+      onNodeOpen(nodeId);
+      setSearchOpen(false);
+      searchRef.current?.blur();
+    },
+    [nodePositions, onNodeOpen, setCenter]
+  );
+
+  const handleNodeClick = useCallback(
+    (_event: ReactMouseEvent, node: Node<NodeData>) => onNodeClick(node.id),
+    [onNodeClick]
+  );
+  const handleEdgeClick = useCallback(
+    (_event: ReactMouseEvent, edge: Edge) => setSelectedEdgeId(edge.id),
+    []
+  );
+  const handlePaneClick = useCallback(() => setSelectedEdgeId(null), []);
 
   // Changes to the tree identity or structure mean Dagre has produced new
   // positions, so recenter the viewport on the newly laid-out tree.
@@ -475,6 +672,7 @@ function TreeCanvasInner({
         themeId={activeTheme}
         patternId={activePattern}
         fxEnabled={fxEnabled}
+        paused={atmospherePaused}
       />
 
       <div className="relative z-10 h-full w-full">
@@ -483,10 +681,10 @@ function TreeCanvasInner({
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
-          onNodeClick={(_event, node) => onNodeClick(node.id)}
+          onNodeClick={handleNodeClick}
           onConnect={handleConnect}
-          onEdgeClick={(_event, edge) => setSelectedEdgeId(edge.id)}
-          onPaneClick={() => setSelectedEdgeId(null)}
+          onEdgeClick={handleEdgeClick}
+          onPaneClick={handlePaneClick}
           connectionLineStyle={{ stroke: primary, strokeWidth: 2 }}
           connectionRadius={40}
           nodesConnectable={true}

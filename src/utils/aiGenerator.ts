@@ -1,6 +1,7 @@
 // Multi-provider AI generation for trees, quizzes, and recall tools
 import type { SkillNode, SkillTree } from "../types/tree";
 import { hasSubstantialNotes, normalizeSkillTree } from "./tree";
+import { pruneTreePrerequisites } from "./layout";
 import {
   isOnlyYouTubePlaylistUrl,
   parseTimestampToSeconds,
@@ -520,6 +521,9 @@ Rules:
 - Include exactly one final boss/capstone node that depends on the ends of the main branches.
 - Foundation nodes must have an empty prerequisites array.
 - Prerequisites must reference node ids that exist in the same JSON. Never self-reference. Never create cycles.
+- List ONLY direct immediate parents in prerequisites. Never repeat a root or grandparent id when a closer parent already implies it.
+- Keep 1-2 prerequisites per node. Use at most 3 only for the final capstone.
+- Keep at most 3 direct children per node. No node may fan out into 6-7 outgoing lines.
 - Build logical parallel branches when the topics allow it, then merge them into the capstone.
 - Every prerequisite relationship must also appear as an edge (source = prerequisite, target = dependent node).
 - Use realistic XP values that increase with difficulty, roughly 60 to 500.
@@ -857,8 +861,12 @@ Rules:
 - xp must be an integer from 50 to 120, scaled lightly by duration.
 - prerequisites may be earlier video indexes as numbers, numeric strings, or ids like "node-2" / "video-2".
 - Never reference the current index or a later index.
+- List ONLY direct immediate parents. Never repeat a root or grandparent index when a closer parent already implies it.
+- Keep 1-2 prerequisites per node (at most 3 for a final capstone).
+- Keep at most 3 direct children per node. Never fan out 6-7 wide.
 - Put intro/overview videos first as 1-2 root nodes.
-- Split distinct concepts or algorithms into 2-4 parallel branches instead of chaining episode 1 -> 2 -> 3 linearly. For example, branch Selection Sort, Bubble Sort, Insertion Sort, and Count Sort off an intro/comparison node.
+- Distribute the playlist evenly across 2-4 balanced parallel topic tracks, roughly 4-8 nodes deep each. Never fan out 7 wide and then chain 20 videos in one vertical tail.
+- Split distinct concepts or algorithms into those parallel branches instead of chaining episode 1 -> 2 -> 3 linearly. For example, branch Selection Sort, Bubble Sort, Insertion Sort, and Count Sort off an intro/comparison node.
 - Only chain strictly sequential pairs within a branch, such as Theory -> Practice or Template-1 -> Template-2.
 - Converge related branches into final review/capstone nodes where appropriate.
 - Do not return nodes, ids, titles, or URLs; TypeScript already owns those.`;
@@ -982,7 +990,7 @@ Return items only for these indexes: ${[...chunkIndexes].join(", ")}.`;
     throw new Error("Could not build the playlist tree. Try again.");
   }
 
-  return markCapstoneBoss(tree);
+  return markCapstoneBoss(pruneTreePrerequisites(tree));
 }
 
 function markCapstoneBoss(tree: SkillTree): SkillTree {
@@ -1144,6 +1152,7 @@ YouTube-specific rules:
 - A chapter list is provided below as [timestamp in seconds -> topic]. Every node whose topic matches a chapter MUST append that exact timestamp: "${youtube.url}&t=<seconds>".
 - Treat chapters as topics, not as a forced sequence. Put the 1-2 intro/overview chapters as root nodes.
 - Split the remaining topics into 2-4 parallel branches by concept or algorithm. Only chain strictly sequential topics inside a branch.
+- Keep max 3 direct children per node, and list only direct immediate parents in prerequisites.
 - Converge related branches into a final review/capstone node. Prefer convergence nodes with 2+ prerequisites.
 - Do NOT create one long chain where every node has exactly one parent and one child.
 - Never invent a timestamp. If a node has no matching chapter, use the plain video URL.${
@@ -1219,6 +1228,8 @@ YouTube playlist mode: ONE VIDEO PER NODE.
 - Give each video node a concise summary of what the video likely teaches.
 - Scale XP lightly by duration, keeping every video node between 50 and 120 XP.
 - Build a branching DAG: chain strictly sequential episodes, branch independent or parallel subtopics, and converge at milestone/capstone nodes.
+- Distribute videos evenly across 2-4 balanced parallel topic tracks (roughly 4-8 nodes deep each). Never fan out more than 3 children or chain the whole playlist in one vertical tail.
+- List ONLY direct immediate parents in prerequisites, with 1-2 prerequisites per node (max 3 for a capstone).
 - Do not invent or change video ids. resourceUrl will be attached deterministically in TypeScript.`
       : `
 
@@ -1378,6 +1389,8 @@ CORRECTION REQUIRED:
       }),
     };
   }
+
+  tree = pruneTreePrerequisites(tree);
 
   options.onGenerationStats?.({
     requestedMax: nodeLimit,

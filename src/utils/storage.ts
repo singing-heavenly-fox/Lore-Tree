@@ -52,6 +52,19 @@ export interface Profile {
   dailyActivity: Record<string, number>;
   streakShields: number;
   shieldedDates: string[];
+  ownedFrames: string[];
+  equippedFrame: string;
+  ownedEdges: string[];
+  equippedEdge: string;
+  ownedTitles: string[];
+  equippedTitle: string;
+  ownedSigils: string[];
+  equippedSigil: string;
+  consumables: {
+    doubleXpElixirs: number;
+    grandWhetstones: number;
+  };
+  doubleXpUntil: number;
 }
 
 function createDefaultProfile(): Profile {
@@ -71,6 +84,19 @@ function createDefaultProfile(): Profile {
     dailyActivity: {},
     streakShields: 0,
     shieldedDates: [],
+    ownedFrames: ["classic"],
+    equippedFrame: "classic",
+    ownedEdges: ["dashed-pulse"],
+    equippedEdge: "dashed-pulse",
+    ownedTitles: ["novice"],
+    equippedTitle: "novice",
+    ownedSigils: ["sapling"],
+    equippedSigil: "sapling",
+    consumables: {
+      doubleXpElixirs: 0,
+      grandWhetstones: 0,
+    },
+    doubleXpUntil: 0,
   };
 }
 
@@ -322,6 +348,30 @@ function normalizeProfile(value: unknown): Profile {
       ? parsed.activePattern
       : DEFAULT_PATTERN_ID;
 
+  const normalizeOwned = (value: unknown, freeId: string): string[] => {
+    const owned = Array.isArray(value)
+      ? [
+          ...new Set(
+            value.filter((item): item is string => typeof item === "string")
+          ),
+        ]
+      : [];
+    if (!owned.includes(freeId)) owned.unshift(freeId);
+    return owned;
+  };
+
+  const pickEquipped = (
+    owned: string[],
+    value: unknown,
+    freeId: string
+  ): string =>
+    typeof value === "string" && owned.includes(value) ? value : freeId;
+
+  const ownedFrames = normalizeOwned(parsed.ownedFrames, "classic");
+  const ownedEdges = normalizeOwned(parsed.ownedEdges, "dashed-pulse");
+  const ownedTitles = normalizeOwned(parsed.ownedTitles, "novice");
+  const ownedSigils = normalizeOwned(parsed.ownedSigils, "sapling");
+
   return {
     lifetimeXp:
       typeof parsed.lifetimeXp === "number" &&
@@ -405,6 +455,46 @@ function normalizeProfile(value: unknown): Profile {
           ];
         })
       : [],
+    ownedFrames,
+    equippedFrame: pickEquipped(
+      ownedFrames,
+      parsed.equippedFrame,
+      "classic"
+    ),
+    ownedEdges,
+    equippedEdge: pickEquipped(
+      ownedEdges,
+      parsed.equippedEdge,
+      "dashed-pulse"
+    ),
+    ownedTitles,
+    equippedTitle: pickEquipped(
+      ownedTitles,
+      parsed.equippedTitle,
+      "novice"
+    ),
+    ownedSigils,
+    equippedSigil: pickEquipped(ownedSigils, parsed.equippedSigil, "sapling"),
+    consumables: {
+      doubleXpElixirs:
+        typeof parsed.consumables?.doubleXpElixirs === "number" &&
+        Number.isFinite(parsed.consumables.doubleXpElixirs) &&
+        parsed.consumables.doubleXpElixirs >= 0
+          ? Math.floor(parsed.consumables.doubleXpElixirs)
+          : 0,
+      grandWhetstones:
+        typeof parsed.consumables?.grandWhetstones === "number" &&
+        Number.isFinite(parsed.consumables.grandWhetstones) &&
+        parsed.consumables.grandWhetstones >= 0
+          ? Math.floor(parsed.consumables.grandWhetstones)
+          : 0,
+    },
+    doubleXpUntil:
+      typeof parsed.doubleXpUntil === "number" &&
+      Number.isFinite(parsed.doubleXpUntil) &&
+      parsed.doubleXpUntil > 0
+        ? Math.floor(parsed.doubleXpUntil)
+        : 0,
     dailyQuests: normalizeDailyQuests(parsed.dailyQuests),
     dailyActivity: normalizeDailyActivity(parsed.dailyActivity),
     streakShields:

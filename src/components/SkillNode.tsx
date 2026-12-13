@@ -1,15 +1,18 @@
 // Custom RPG-styled node card (Locked / Available / Completed)
+import { memo } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { Crown, ListChecks, Skull } from "lucide-react";
 import type { SkillNode } from "../types/tree";
+import { getFrameStyle } from "../utils/cosmetics";
 import { isNodeRusty } from "../utils/review";
 
 interface SkillNodeProps {
-  data: { label: string; node: SkillNode };
+  data: { label: string; node: SkillNode; frame?: string };
 }
 
-export default function SkillNode({ data }: SkillNodeProps) {
+function SkillNode({ data }: SkillNodeProps) {
   const { node } = data;
+  const frame = getFrameStyle(data.frame ?? "classic");
 
   const statusConfig: Record<
     SkillNode["status"],
@@ -60,11 +63,22 @@ export default function SkillNode({ data }: SkillNodeProps) {
       : isMastered
         ? "shadow-[0_0_30px_rgba(251,191,36,0.4)] ring-2 ring-yellow-400/60"
         : s.glow;
-  const bgClass = isBoss
-    ? "bg-rpg-warning/5"
+  // Opaque surface: connector lines must never show through card text.
+  const surfaceTint = isBoss
+    ? "var(--color-rpg-warning)"
     : isMastered
-      ? "bg-yellow-400/5"
-      : s.bg;
+      ? "#fbbf24"
+      : isRusty
+        ? "#fbbf24"
+        : node.status === "Available"
+          ? "var(--color-rpg-accent)"
+          : node.status === "Completed"
+            ? "var(--color-rpg-success)"
+            : null;
+  const backgroundColor = surfaceTint
+    ? `color-mix(in srgb, var(--color-rpg-panel) 96%, ${surfaceTint})`
+    : "var(--color-rpg-panel)";
+  const nodeStyle = { ...frame.style, backgroundColor };
   const flourishGlow = isBoss || isMastered
     ? "shadow-[0_0_12px_rgba(251,191,36,0.45)]"
     : node.status === "Available"
@@ -73,8 +87,33 @@ export default function SkillNode({ data }: SkillNodeProps) {
 
   return (
     <div
-      className={`group w-[260px] select-none rounded-2xl border p-5 relative overflow-hidden ${bgClass} ${borderClass} ${glowClass} ${s.cursor} transition-all duration-300 hover:-translate-y-0.5`}
+      style={nodeStyle}
+      className={`group w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-all duration-300 hover:-translate-y-0.5`}
     >
+      {frame.runes &&
+        ["top-1 left-1", "top-1 right-1 rotate-90", "bottom-1 right-1 rotate-180", "bottom-1 left-1 -rotate-90"].map(
+          (position, index) => (
+            <svg
+              key={position}
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              className={`pointer-events-none absolute ${position} h-4 w-4 text-rpg-accent/70`}
+            >
+              <path d="M2 18V2h16" strokeWidth="1.2" />
+              <text
+                x="5"
+                y="13"
+                fontSize="8"
+                fill="currentColor"
+                stroke="none"
+              >
+                {["ᚱ", "ᛟ", "ᚨ", "ᛉ"][index]}
+              </text>
+            </svg>
+          )
+        )}
+
       <div
         className="absolute top-0 left-0 right-0 h-1.5"
         style={{
@@ -204,3 +243,5 @@ export default function SkillNode({ data }: SkillNodeProps) {
     </div>
   );
 }
+
+export default memo(SkillNode);

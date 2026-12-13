@@ -1,5 +1,7 @@
 // Connects state between TreeCanvas, NodeDrawer, TopBar, and GenerateModal
 import {
+  Suspense,
+  lazy,
   useState,
   useMemo,
   useCallback,
@@ -7,7 +9,7 @@ import {
   useRef,
 } from "react";
 import { sampleTree } from "./data/sampleTree";
-import { layoutTree } from "./utils/layout";
+import { layoutTree, pruneTreePrerequisites } from "./utils/layout";
 import {
   createBackup,
   hardResetAll,
@@ -33,10 +35,9 @@ import {
   getDateKey,
   getDatesBetweenExclusive,
   getLevel,
-  STREAK_SHIELD_COST,
 } from "./utils/profile";
 import { getTheme } from "./utils/themes";
-import { getPattern } from "./utils/patterns";
+import { isNodeRusty } from "./utils/review";
 import {
   playFocusChime,
   type FocusTimerState,
@@ -48,19 +49,23 @@ import {
   playVictory,
 } from "./utils/soundFx";
 import type { GenerationStats } from "./utils/aiGenerator";
+import type { ShopItemKind } from "./data/shopCatalog";
 import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
 import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
-import GenerateModal from "./components/GenerateModal";
-import LorebookModal from "./components/LorebookModal";
-import WorldMap from "./components/WorldMap";
-import QuizModal from "./components/QuizModal";
-import ShopModal from "./components/ShopModal";
-import SkillEditorModal, {
-  type SkillEditorValues,
-} from "./components/SkillEditorModal";
+import type { SkillEditorValues } from "./components/SkillEditorModal";
 import { Plus } from "lucide-react";
+
+// Modals and the world map are only needed on demand, so keep them out of the
+// initial bundle.
+const GenerateModal = lazy(() => import("./components/GenerateModal"));
+const LorebookModal = lazy(() => import("./components/LorebookModal"));
+const WorldMap = lazy(() => import("./components/WorldMap"));
+const QuizModal = lazy(() => import("./components/QuizModal"));
+const ShopModal = lazy(() => import("./components/ShopModal"));
+const ProfileModal = lazy(() => import("./components/ProfileModal"));
+const SkillEditorModal = lazy(() => import("./components/SkillEditorModal"));
 import type { SkillNode, SkillTree, UserProgress } from "./types/tree";
 
 const INITIAL_PROGRESS: UserProgress = {
@@ -117,12 +122,15 @@ function seedResourceUrls(
 }
 
 function addXpToProfile(profile: Profile, xp: number): Profile {
+  const multiplier =
+    (profile.doubleXpUntil ?? 0) > Date.now() ? 2 : 1;
+  const awardedXp = Math.round(xp * multiplier);
   const today = getDateKey(new Date());
   const previousActivity = profile.dailyActivity ?? {};
   const hadActivityToday = (previousActivity[today] ?? 0) > 0;
   const dailyActivity = {
     ...previousActivity,
-    [today]: (previousActivity[today] ?? 0) + xp,
+    [today]: (previousActivity[today] ?? 0) + awardedXp,
   };
 
   let streakShields = profile.streakShields ?? 0;
@@ -147,8 +155,8 @@ function addXpToProfile(profile: Profile, xp: number): Profile {
 
   return {
     ...profile,
-    lifetimeXp: profile.lifetimeXp + xp,
-    spendableXp: profile.spendableXp + xp,
+    lifetimeXp: profile.lifetimeXp + awardedXp,
+    spendableXp: profile.spendableXp + awardedXp,
     dailyActivity,
     streakShields,
     shieldedDates,
@@ -159,6 +167,7 @@ export default function App() {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [mainView, setMainView] = useState<"tree" | "world">("tree");
   const [lorebookOpen, setLorebookOpen] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{
@@ -199,8 +208,11 @@ export default function App() {
     saveTreeLibrary(library);
   }, [library]);
 
+  // Debounce rapid writes (notes typing, XP ticks) while guaranteeing a flush
+  // when the page is hidden or closed.
   useEffect(() => {
-    saveProgressMap(progressByTree);
+    const timeout = window.setTimeout(() => saveProgressMap(progressByTree), 250);
+    return () => window.clearTimeout(timeout);
   }, [progressByTree]);
 
   useEffect(() => {
@@ -208,8 +220,18 @@ export default function App() {
   }, [resourceUrls]);
 
   useEffect(() => {
-    saveProfile(profile);
+    const timeout = window.setTimeout(() => saveProfile(profile), 250);
+    return () => window.clearTimeout(timeout);
   }, [profile]);
+
+  useEffect(() => {
+    const flush = () => {
+      saveProgressMap(progressByTree);
+      saveProfile(profile);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, [progressByTree, profile]);
 
   useEffect(() => {
     const theme = getTheme(profile.activeTheme);
@@ -341,6 +363,13 @@ export default function App() {
     },
     [activeTree.id]
   );
+
+  const handleAutoLayout = useCallback(() => {
+    // Clean up redundant transitive prerequisites before Dagre re-runs so
+    // existing spiderweb trees simplify in place (and persist via storage).
+    updateActiveTree((current) => pruneTreePrerequisites(current));
+    setLayoutNonce((nonce) => nonce + 1);
+  }, [updateActiveTree]);
 
   const handleConnectNodes = useCallback(
     (sourceId: string, targetId: string) => {
@@ -1593,63 +1622,220 @@ export default function App() {
     [handleAddTree]
   );
 
-  const handleUnlockTheme = useCallback((themeId: string) => {
-    const theme = getTheme(themeId);
-    setProfile((previous) => {
-      const unlockedThemes = previous.unlockedThemes ?? [];
-      if (unlockedThemes.includes(themeId)) return previous;
-      if (previous.spendableXp < theme.cost) return previous;
-      return {
-        ...previous,
-        spendableXp: previous.spendableXp - theme.cost,
-        unlockedThemes: [...unlockedThemes, themeId],
-        activeTheme: themeId,
-      };
-    });
-  }, []);
+  const handleBuyShopItem = useCallback(
+    (kind: ShopItemKind, id: string, cost: number) => {
+      setProfile((previous) => {
+        if ((previous.spendableXp ?? 0) < cost) return previous;
 
-  const handleEquipTheme = useCallback((themeId: string) => {
-    setProfile((previous) =>
-      (previous.unlockedThemes ?? []).includes(themeId)
-        ? { ...previous, activeTheme: themeId }
-        : previous
-    );
-  }, []);
+        const charged = {
+          ...previous,
+          spendableXp: previous.spendableXp - cost,
+        };
+        const consumables = previous.consumables ?? {
+          doubleXpElixirs: 0,
+          grandWhetstones: 0,
+        };
 
-  const handleUnlockPattern = useCallback((patternId: string) => {
-    const pattern = getPattern(patternId);
-    setProfile((previous) => {
-      const unlockedPatterns = previous.unlockedPatterns ?? [];
-      if (unlockedPatterns.includes(patternId)) return previous;
-      if (previous.spendableXp < pattern.cost) return previous;
-      return {
-        ...previous,
-        spendableXp: previous.spendableXp - pattern.cost,
-        unlockedPatterns: [...unlockedPatterns, patternId],
-        activePattern: patternId,
-      };
-    });
-  }, []);
+        if (kind === "theme") {
+          const owned = previous.unlockedThemes ?? [];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            unlockedThemes: [...owned, id],
+            activeTheme: id,
+          };
+        }
 
-  const handleEquipPattern = useCallback((patternId: string) => {
-    setProfile((previous) =>
-      (previous.unlockedPatterns ?? []).includes(patternId)
-        ? { ...previous, activePattern: patternId }
-        : previous
-    );
-  }, []);
+        if (kind === "pattern") {
+          const owned = previous.unlockedPatterns ?? [];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            unlockedPatterns: [...owned, id],
+            activePattern: id,
+          };
+        }
 
-  const handleBuyShield = useCallback(() => {
-    setProfile((previous) =>
-      previous.spendableXp < STREAK_SHIELD_COST
-        ? previous
-        : {
-            ...previous,
-            spendableXp: previous.spendableXp - STREAK_SHIELD_COST,
-            streakShields: previous.streakShields + 1,
+        if (kind === "frame") {
+          const owned = previous.ownedFrames ?? ["classic"];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            ownedFrames: [...owned, id],
+            equippedFrame: id,
+          };
+        }
+
+        if (kind === "edge") {
+          const owned = previous.ownedEdges ?? ["dashed-pulse"];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            ownedEdges: [...owned, id],
+            equippedEdge: id,
+          };
+        }
+
+        if (kind === "title") {
+          const owned = previous.ownedTitles ?? ["novice"];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            ownedTitles: [...owned, id],
+            equippedTitle: id,
+          };
+        }
+
+        if (kind === "sigil") {
+          const owned = previous.ownedSigils ?? ["sapling"];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            ownedSigils: [...owned, id],
+            equippedSigil: id,
+          };
+        }
+
+        if (kind === "consumable") {
+          if (id === "streak-shield") {
+            return {
+              ...charged,
+              streakShields: (previous.streakShields ?? 0) + 1,
+            };
           }
-    );
-  }, []);
+          if (id === "streak-shield-3") {
+            return {
+              ...charged,
+              streakShields: (previous.streakShields ?? 0) + 3,
+            };
+          }
+          if (id === "double-xp-elixir") {
+            return {
+              ...charged,
+              consumables: {
+                ...consumables,
+                doubleXpElixirs: consumables.doubleXpElixirs + 1,
+              },
+            };
+          }
+          if (id === "grand-whetstone") {
+            return {
+              ...charged,
+              consumables: {
+                ...consumables,
+                grandWhetstones: consumables.grandWhetstones + 1,
+              },
+            };
+          }
+        }
+
+        return previous;
+      });
+    },
+    []
+  );
+
+  const handleEquipShopItem = useCallback(
+    (kind: ShopItemKind, id: string) => {
+      setProfile((previous) => {
+        if (kind === "theme") {
+          return (previous.unlockedThemes ?? []).includes(id)
+            ? { ...previous, activeTheme: id }
+            : previous;
+        }
+        if (kind === "pattern") {
+          return (previous.unlockedPatterns ?? []).includes(id)
+            ? { ...previous, activePattern: id }
+            : previous;
+        }
+        if (kind === "frame") {
+          return (previous.ownedFrames ?? []).includes(id)
+            ? { ...previous, equippedFrame: id }
+            : previous;
+        }
+        if (kind === "edge") {
+          return (previous.ownedEdges ?? []).includes(id)
+            ? { ...previous, equippedEdge: id }
+            : previous;
+        }
+        if (kind === "title") {
+          return (previous.ownedTitles ?? []).includes(id)
+            ? { ...previous, equippedTitle: id }
+            : previous;
+        }
+        if (kind === "sigil") {
+          return (previous.ownedSigils ?? []).includes(id)
+            ? { ...previous, equippedSigil: id }
+            : previous;
+        }
+        return previous;
+      });
+    },
+    []
+  );
+
+  const handleUseConsumable = useCallback(
+    (id: string) => {
+      if (id === "double-xp-elixir") {
+        if ((profile.consumables?.doubleXpElixirs ?? 0) <= 0) return;
+        setProfile((previous) => ({
+          ...previous,
+          consumables: {
+            doubleXpElixirs: Math.max(
+              0,
+              (previous.consumables?.doubleXpElixirs ?? 0) - 1
+            ),
+            grandWhetstones: previous.consumables?.grandWhetstones ?? 0,
+          },
+          doubleXpUntil: Date.now() + 60 * 60 * 1000,
+        }));
+        playVictory();
+        return;
+      }
+
+      if (id === "grand-whetstone") {
+        if ((profile.consumables?.grandWhetstones ?? 0) <= 0) return;
+
+        const rustyNodes = tree.nodes.filter(isNodeRusty);
+        if (rustyNodes.length === 0) return;
+        const rustyIds = new Set(rustyNodes.map((node) => node.id));
+
+        setProfile((previous) => ({
+          ...previous,
+          consumables: {
+            doubleXpElixirs: previous.consumables?.doubleXpElixirs ?? 0,
+            grandWhetstones: Math.max(
+              0,
+              (previous.consumables?.grandWhetstones ?? 0) - 1
+            ),
+          },
+        }));
+
+        updateActiveTree((current) => ({
+          ...current,
+          nodes: current.nodes.map((node) =>
+            rustyIds.has(node.id)
+              ? {
+                  ...node,
+                  lastReviewedAt: Date.now(),
+                  reviewStage: Math.min(3, (node.reviewStage ?? 0) + 1),
+                }
+              : node
+          ),
+        }));
+
+        setProfile((previous) =>
+          addXpToProfile(previous, 30 * rustyNodes.length)
+        );
+        updateDailyQuest((quest) => ({
+          ...quest,
+          skills: quest.skills + rustyNodes.length,
+        }));
+        playVictory();
+      }
+    },
+    [profile.consumables, tree.nodes, updateActiveTree, updateDailyQuest]
+  );
 
   const handleDownloadBackup = useCallback(() => {
     const backup = createBackup(
@@ -1759,6 +1945,15 @@ export default function App() {
   const canPrestige =
     activeTree.nodes.length > 0 &&
     completedCount === activeTree.nodes.length;
+  const rustyCount = tree.nodes.filter(isNodeRusty).length;
+  const atmospherePaused =
+    shopOpen ||
+    lorebookOpen ||
+    profileOpen ||
+    generateOpen ||
+    drawerNodeId !== null ||
+    quizNodeId !== null ||
+    skillEditor !== null;
 
   return (
     <div className="h-screen w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden">
@@ -1768,7 +1963,12 @@ export default function App() {
         worldMapOpen={mainView === "world"}
         onToggleWorldMap={handleToggleWorldMap}
         level={getLevel(profile.lifetimeXp)}
+        onOpenProfile={() => setProfileOpen(true)}
         onOpenShop={() => setShopOpen(true)}
+        spendableXp={profile.spendableXp ?? 0}
+        equippedTitle={profile.equippedTitle ?? "novice"}
+        equippedSigil={profile.equippedSigil ?? "sapling"}
+        doubleXpUntil={profile.doubleXpUntil ?? 0}
         completed={completedCount}
         total={activeTree.nodes.length}
         xp={totalXp}
@@ -1790,18 +1990,20 @@ export default function App() {
       />
       <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden">
         {mainView === "world" ? (
-          <WorldMap
-            trees={library.trees}
-            activeTreeId={activeTree.id}
-            progressByTree={progressByTree}
-            onEnterTree={handleEnterRealm}
-            onRenameTree={handleRenameTree}
-            onMoveTree={handleMoveTree}
-            onExportTree={handleExportTreeNotes}
-            onDeleteTree={handleDeleteTree}
-            onPrestigeTree={handlePrestigeTree}
-            onCreateTree={() => setGenerateOpen(true)}
-          />
+          <Suspense fallback={null}>
+            <WorldMap
+              trees={library.trees}
+              activeTreeId={activeTree.id}
+              progressByTree={progressByTree}
+              onEnterTree={handleEnterRealm}
+              onRenameTree={handleRenameTree}
+              onMoveTree={handleMoveTree}
+              onExportTree={handleExportTreeNotes}
+              onDeleteTree={handleDeleteTree}
+              onPrestigeTree={handlePrestigeTree}
+              onCreateTree={() => setGenerateOpen(true)}
+            />
+          </Suspense>
         ) : (
           <>
         <div className="flex-1 relative">
@@ -1816,12 +2018,15 @@ export default function App() {
             onDisconnectNodes={handleDisconnectNodes}
             onOpenLorebook={() => setLorebookOpen(true)}
             focusRequest={focusRequest}
-            onAutoLayout={() => setLayoutNonce((nonce) => nonce + 1)}
+            onAutoLayout={handleAutoLayout}
             layoutNonce={layoutNonce}
             canPrestige={canPrestige}
             onPrestige={() => handlePrestigeTree(activeTree.id)}
             activeTheme={profile.activeTheme}
             activePattern={profile.activePattern}
+            equippedFrame={profile.equippedFrame ?? "classic"}
+            equippedEdge={profile.equippedEdge ?? "dashed-pulse"}
+            atmospherePaused={atmospherePaused}
           />
           <button
             onClick={() => setSkillEditor({ mode: "create" })}
@@ -1903,11 +2108,14 @@ export default function App() {
         )}
       </div>
 
-      <GenerateModal
-        isOpen={generateOpen}
-        onClose={() => setGenerateOpen(false)}
-        onTreeGenerated={handleGeneratedTree}
-      />
+      <Suspense fallback={null}>
+        {generateOpen && (
+          <GenerateModal
+            isOpen={generateOpen}
+            onClose={() => setGenerateOpen(false)}
+            onTreeGenerated={handleGeneratedTree}
+          />
+        )}
 
       {quizNode && (
         <QuizModal
@@ -1954,21 +2162,35 @@ export default function App() {
         />
       )}
 
-      <ShopModal
-        isOpen={shopOpen}
-        onClose={() => setShopOpen(false)}
-        profile={profile}
-        onUnlockTheme={handleUnlockTheme}
-        onEquipTheme={handleEquipTheme}
-        onUnlockPattern={handleUnlockPattern}
-        onEquipPattern={handleEquipPattern}
-        onBuyShield={handleBuyShield}
-        onRestoreBackup={handleRestoreBackup}
-        onHardReset={handleHardReset}
-        dailyQuest={todayQuests}
-        dailyChestReady={dailyChestReady}
-        onClaimDailyChest={handleClaimDailyChest}
-      />
+        {profileOpen && (
+          <ProfileModal
+            isOpen={profileOpen}
+            onClose={() => setProfileOpen(false)}
+            profile={profile}
+            onOpenShop={() => {
+              setProfileOpen(false);
+              setShopOpen(true);
+            }}
+            onRestoreBackup={handleRestoreBackup}
+            onHardReset={handleHardReset}
+            dailyQuest={todayQuests}
+            dailyChestReady={dailyChestReady}
+            onClaimDailyChest={handleClaimDailyChest}
+          />
+        )}
+
+        {shopOpen && (
+          <ShopModal
+            isOpen={shopOpen}
+            onClose={() => setShopOpen(false)}
+            profile={profile}
+            onBuyItem={handleBuyShopItem}
+            onEquipItem={handleEquipShopItem}
+            onUseConsumable={handleUseConsumable}
+            rustyCount={rustyCount}
+          />
+        )}
+      </Suspense>
 
       <XpToastLayer toasts={xpToasts} />
 

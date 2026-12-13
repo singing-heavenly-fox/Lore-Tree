@@ -1,5 +1,5 @@
 // Themed ambient background: drifting glows, vignette, particles, spotlight
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { getTheme } from "../utils/themes";
 import { getPattern, type ParticlePreset } from "../utils/patterns";
 
@@ -7,6 +7,7 @@ interface CanvasAtmosphereProps {
   themeId: string;
   patternId: string;
   fxEnabled: boolean;
+  paused?: boolean;
 }
 
 type PatternEffect =
@@ -44,9 +45,19 @@ interface Particle {
   orbitRadius: number;
   orbitAngle: number;
   orbitSpeed: number;
+  glyph: string;
 }
 
-const PARTICLE_COUNT = 70;
+const MAX_PARTICLE_COUNT = 70;
+const MIN_PARTICLE_COUNT = 28;
+
+function particleCountFor(width: number, height: number): number {
+  const area = Math.max(1, width * height);
+  return Math.max(
+    MIN_PARTICLE_COUNT,
+    Math.min(MAX_PARTICLE_COUNT, Math.round(area / 22000))
+  );
+}
 
 const PRESET_BY_THEME: Record<string, ParticlePreset> = {
   default: "motes",
@@ -57,6 +68,22 @@ const PRESET_BY_THEME: Record<string, ParticlePreset> = {
   "frost-monochrome": "frost",
   "ember-rose": "motes",
   "lime-circuit": "motes",
+  "arcane-amethyst": "stardust",
+  "crimson-ronin": "embers",
+  "solaris-ember": "gold-dust",
+  "sakura-dusk": "motes",
+  "astral-void": "stardust",
+  "neon-abyss": "stardust",
+  "emerald-ruins": "fireflies",
+  "spectral-ice": "frost",
+  "blood-moon": "embers",
+  "celestial-halo": "gold-dust",
+  "sunken-relic": "bubbles",
+  "imperial-jade": "fireflies",
+  "sovereign-bloodmoon": "embers",
+  "gilded-midnight": "gold-dust",
+  "celestial-dawn": "stardust",
+  "phantom-prism": "frost",
 };
 
 function toPatternEffect(patternId: string): PatternEffect | null {
@@ -87,7 +114,7 @@ function createParticles(
   effect: PatternEffect | null,
   preset: ParticlePreset
 ): Particle[] {
-  return Array.from({ length: PARTICLE_COUNT }, () => {
+  return Array.from({ length: particleCountFor(width, height) }, () => {
     const base: Particle = {
       x: Math.random() * width,
       y: Math.random() * height,
@@ -105,6 +132,7 @@ function createParticles(
       orbitRadius: 0,
       orbitAngle: 0,
       orbitSpeed: 0,
+      glyph: "",
     };
 
     if (effect === "starfall") {
@@ -191,6 +219,48 @@ function createParticles(
       };
     }
 
+    if (preset === "fireflies") {
+      return {
+        ...base,
+        vy: (Math.random() - 0.5) * 0.05,
+        vx: (Math.random() - 0.5) * 0.07,
+        size: 1.5 + Math.random() * 1.5,
+        alpha: 0.5 + Math.random() * 0.4,
+      };
+    }
+
+    if (preset === "aurora") {
+      return {
+        ...base,
+        vy: (Math.random() - 0.5) * 0.02,
+        vx: 0.04 + Math.random() * 0.12,
+        size: 8 + Math.random() * 14,
+        alpha: 0.07 + Math.random() * 0.1,
+      };
+    }
+
+    if (preset === "constellation") {
+      return {
+        ...base,
+        vy: (Math.random() - 0.5) * 0.04,
+        vx: (Math.random() - 0.5) * 0.05,
+        size: 1 + Math.random() * 1.5,
+        alpha: 0.4 + Math.random() * 0.4,
+      };
+    }
+
+    if (preset === "runes") {
+      const glyphs = ["ᚠ", "ᚢ", "ᚦ", "ᚨ", "ᚱ", "ᚲ", "ᛉ", "ᛟ", "∴", "◇"];
+      return {
+        ...base,
+        vy: 0.2 + Math.random() * 0.45,
+        vx: (Math.random() - 0.5) * 0.04,
+        size: 8 + Math.random() * 7,
+        alpha: 0.16 + Math.random() * 0.28,
+        glyph: glyphs[Math.floor(Math.random() * glyphs.length)],
+      };
+    }
+
     if (preset === "embers") {
       return {
         ...base,
@@ -232,10 +302,11 @@ function createParticles(
   });
 }
 
-export default function CanvasAtmosphere({
+function CanvasAtmosphere({
   themeId,
   patternId,
   fxEnabled,
+  paused = false,
 }: CanvasAtmosphereProps) {
   const activeTheme = themeId;
   const activePattern = patternId;
@@ -293,7 +364,7 @@ export default function CanvasAtmosphere({
       window.removeEventListener("resize", resize);
     };
 
-    if (!fxEnabled) {
+    if (!fxEnabled || paused) {
       context.clearRect(0, 0, width, height);
       return cleanupResize;
     }
@@ -574,6 +645,54 @@ export default function CanvasAtmosphere({
             );
             context.fill();
           }
+        } else if (preset === "fireflies") {
+          const blink =
+            0.35 + 0.65 * Math.abs(Math.sin(time * 2.4 + particle.phase));
+          context.globalAlpha = particle.alpha * blink;
+          context.shadowBlur = 12;
+          context.shadowColor = color;
+          context.beginPath();
+          context.arc(
+            particle.x,
+            particle.y,
+            particle.size,
+            0,
+            Math.PI * 2
+          );
+          context.fill();
+        } else if (preset === "aurora") {
+          context.globalAlpha = particle.alpha * twinkle;
+          context.shadowBlur = 20;
+          context.shadowColor = color;
+          context.beginPath();
+          context.arc(
+            particle.x,
+            particle.y,
+            particle.size,
+            0,
+            Math.PI * 2
+          );
+          context.fill();
+        } else if (preset === "runes") {
+          context.globalAlpha = particle.alpha;
+          context.font = `${particle.size}px ui-monospace, monospace`;
+          context.textAlign = "center";
+          context.shadowBlur = 8;
+          context.shadowColor = color;
+          context.fillText(particle.glyph, particle.x, particle.y);
+        } else if (preset === "constellation") {
+          context.globalAlpha = particle.alpha * twinkle;
+          context.shadowBlur = 8;
+          context.shadowColor = color;
+          context.beginPath();
+          context.arc(
+            particle.x,
+            particle.y,
+            particle.size,
+            0,
+            Math.PI * 2
+          );
+          context.fill();
         } else if (preset === "bubbles") {
           context.globalAlpha = particle.alpha * twinkle;
           context.lineWidth = 1;
@@ -619,31 +738,60 @@ export default function CanvasAtmosphere({
         context.restore();
       }
 
+      if (preset === "constellation") {
+        context.globalAlpha = 0.16;
+        context.strokeStyle = primary;
+        context.lineWidth = 0.6;
+        context.shadowBlur = 0;
+        for (let first = 0; first < particles.length; first += 1) {
+          for (let second = first + 1; second < particles.length; second += 1) {
+            const a = particles[first];
+            const b = particles[second];
+            const distance = Math.hypot(a.x - b.x, a.y - b.y);
+            if (distance > 95) continue;
+            context.beginPath();
+            context.moveTo(a.x, a.y);
+            context.lineTo(b.x, b.y);
+            context.stroke();
+          }
+        }
+      }
+
       frame = requestAnimationFrame(draw);
     };
 
+    let running = true;
+    const start = () => {
+      if (running) return;
+      running = true;
+      frame = requestAnimationFrame(draw);
+    };
+    const stop = () => {
+      running = false;
+      cancelAnimationFrame(frame);
+    };
+    const handleVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
     frame = requestAnimationFrame(draw);
 
     return () => {
+      running = false;
       cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", handleVisibility);
       context.clearRect(0, 0, width, height);
       cleanupResize();
     };
-  }, [
-    fxEnabled,
-    preset,
-    primary,
-    secondary,
-    activeTheme,
-    activePattern,
-    effect,
-  ]);
+  }, [fxEnabled, paused, preset, primary, secondary, effect]);
 
   useEffect(() => {
     const spotlight = spotlightRef.current;
     if (!spotlight) return;
 
-    if (!fxEnabled) {
+    if (!fxEnabled || paused) {
       spotlight.style.opacity = "0";
       return;
     }
@@ -672,9 +820,10 @@ export default function CanvasAtmosphere({
       passive: true,
     });
     return () => window.removeEventListener("pointermove", handlePointerMove);
-  }, [fxEnabled]);
+  }, [fxEnabled, paused]);
 
   const glowClass = fxEnabled ? "atmosphere-glow" : "";
+  const pausedClass = paused ? "atmosphere-paused" : "";
 
   return (
     <div
@@ -683,7 +832,7 @@ export default function CanvasAtmosphere({
       className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
     >
       <div
-        className={`absolute -left-[18%] -top-[22%] h-[85%] w-[85%] rounded-full blur-3xl ${glowClass}`}
+        className={`absolute -left-[18%] -top-[22%] h-[85%] w-[85%] rounded-full blur-3xl ${glowClass} ${pausedClass}`}
         style={{
           background: `radial-gradient(circle, ${primary}52 0%, ${primary}38 38%, transparent 72%)`,
         }}
@@ -691,7 +840,7 @@ export default function CanvasAtmosphere({
       <div
         className={`absolute -right-[16%] -bottom-[24%] h-[80%] w-[80%] rounded-full blur-3xl ${
           fxEnabled ? "atmosphere-glow-b" : ""
-        }`}
+        } ${pausedClass}`}
         style={{
           background: `radial-gradient(circle, ${secondary}4d 0%, ${secondary}33 40%, transparent 74%)`,
         }}
@@ -702,7 +851,7 @@ export default function CanvasAtmosphere({
           viewBox="0 0 600 600"
           className={`h-[70vmin] w-[70vmin] max-h-[760px] max-w-[760px] ${
             fxEnabled ? "atmosphere-compass" : ""
-          }`}
+          } ${pausedClass}`}
           style={{ color: primary, opacity: 0.08 }}
           fill="none"
           stroke="currentColor"
@@ -755,3 +904,5 @@ export default function CanvasAtmosphere({
     </div>
   );
 }
+
+export default memo(CanvasAtmosphere);

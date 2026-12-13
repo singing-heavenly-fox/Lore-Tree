@@ -5,7 +5,11 @@ export type ParticlePreset =
   | "embers"
   | "stardust"
   | "bubbles"
-  | "frost";
+  | "frost"
+  | "fireflies"
+  | "aurora"
+  | "constellation"
+  | "runes";
 
 export type PatternPreset = ParticlePreset | "signature";
 
@@ -61,16 +65,44 @@ export const PATTERNS: PatternDefinition[] = [
     cost: 850,
     preset: "gold-dust",
   },
+  {
+    id: "fireflies",
+    name: "Fireflies",
+    description: "Warm drifting fireflies that blink in the dark.",
+    cost: 900,
+    preset: "fireflies",
+  },
+  {
+    id: "aurora-drift",
+    name: "Aurora Drift",
+    description: "Slow ribbons of aurora light washing across the canvas.",
+    cost: 1500,
+    preset: "aurora",
+  },
+  {
+    id: "constellation-web",
+    name: "Constellation Web",
+    description: "Faint star nodes that softly link into constellations.",
+    cost: 2200,
+    preset: "constellation",
+  },
+  {
+    id: "runic-matrix",
+    name: "Runic Matrix",
+    description: "Slow falling glyphs in a quiet arcane matrix.",
+    cost: 3500,
+    preset: "runes",
+  },
 ];
 
 export const DEFAULT_PATTERN_ID = "signature";
 
+const PATTERN_BY_ID = new Map(PATTERNS.map((pattern) => [pattern.id, pattern]));
+const DEFAULT_PATTERN =
+  PATTERN_BY_ID.get(DEFAULT_PATTERN_ID) ?? PATTERNS[0];
+
 export function getPattern(patternId: string): PatternDefinition {
   const normalizedId =
     patternId === "theme-signature" ? DEFAULT_PATTERN_ID : patternId;
-  return (
-    PATTERNS.find((pattern) => pattern.id === normalizedId) ??
-    PATTERNS.find((pattern) => pattern.id === DEFAULT_PATTERN_ID) ??
-    PATTERNS[0]
-  );
+  return PATTERN_BY_ID.get(normalizedId) ?? DEFAULT_PATTERN;
 }

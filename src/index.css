@@ -143,6 +143,14 @@ select {
   color: var(--color-rpg-text-dimmed);
 }
 
+.react-flow__edges {
+  z-index: 0 !important;
+}
+
+.react-flow__nodes {
+  z-index: 10 !important;
+}
+
 .react-flow__edge-path {
   vector-effect: non-scaling-stroke;
   stroke-linecap: round;
@@ -150,9 +158,127 @@ select {
   transition: stroke 0.2s ease, opacity 0.2s ease;
 }
 
+/* Edges stay clickable through the invisible interaction stroke while the
+   visible edge layer remains behind the node cards. */
+.react-flow__edge-interaction {
+  pointer-events: stroke;
+}
+
 .react-flow__handle {
   border-width: 2px;
   box-shadow: 0 0 8px var(--color-rpg-accent-glow);
+}
+
+@keyframes conduit-dash-flow {
+  to {
+    stroke-dashoffset: -168;
+  }
+}
+
+.conduit-dash-flow {
+  animation: conduit-dash-flow 1.6s linear infinite;
+}
+
+@keyframes conduit-beam-shimmer {
+  to {
+    stroke-dashoffset: -192;
+  }
+}
+
+.conduit-beam-shimmer {
+  animation: conduit-beam-shimmer 2.4s linear infinite;
+}
+
+@keyframes conduit-energy-flow {
+  to {
+    stroke-dashoffset: -89;
+  }
+}
+
+.conduit-energy-flow {
+  animation: conduit-energy-flow 1.8s linear infinite;
+}
+
+/* Armory rarity treatments */
+.shop-card-legendary {
+  box-shadow:
+    0 0 0 1px rgba(245, 158, 11, 0.08),
+    0 0 22px rgba(245, 158, 11, 0.12);
+}
+
+.shop-card-legendary:hover {
+  box-shadow:
+    0 0 0 1px rgba(245, 158, 11, 0.2),
+    0 0 30px rgba(245, 158, 11, 0.22);
+}
+
+@keyframes mythic-border {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.mythic-card {
+  border: 1px solid transparent !important;
+  background:
+    linear-gradient(var(--color-rpg-panel), var(--color-rpg-panel)) padding-box,
+    linear-gradient(
+        120deg,
+        #a78bfa,
+        #22d3ee,
+        #fb7185,
+        #fde047,
+        #a78bfa
+      )
+      border-box;
+  background-size: auto, 300% 300%;
+  animation: mythic-border 8s linear infinite;
+}
+
+.mythic-badge {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--color-rpg-panel), var(--color-rpg-panel)) padding-box,
+    linear-gradient(120deg, #a78bfa, #22d3ee, #fb7185, #fde047) border-box;
+  color: #f5d0fe;
+  animation: mythic-border 6s linear infinite;
+}
+
+.mythic-glow {
+  box-shadow: 0 0 24px rgba(167, 139, 250, 0.14);
+}
+
+.mythic-glow:hover {
+  box-shadow:
+    0 0 0 1px rgba(34, 211, 238, 0.18),
+    0 0 34px rgba(192, 132, 252, 0.22);
+}
+
+@keyframes atmos-float {
+  0% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.2;
+  }
+  50% {
+    transform: translate3d(4px, -14px, 0);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(0, -28px, 0);
+    opacity: 0;
+  }
+}
+
+.atmos-dot {
+  position: absolute;
+  border-radius: 9999px;
+  animation-name: atmos-float;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
 }
 
 button:focus-visible,
@@ -217,6 +343,10 @@ select:focus-visible {
   animation: atmosphere-rotate 60s linear infinite;
   transform-origin: center;
   will-change: transform;
+}
+
+.atmosphere-paused {
+  animation-play-state: paused !important;
 }
 
 /* World Atlas signature animation */
@@ -355,7 +485,13 @@ select:focus-visible {
   .atlas-star-twinkle,
   .atlas-compass-needle,
   .atlas-orbit-halo,
-  .atlas-breathe {
+  .atlas-breathe,
+  .conduit-dash-flow,
+  .conduit-beam-shimmer,
+  .conduit-energy-flow,
+  .mythic-card,
+  .mythic-badge,
+  .arcane-halo-frame::after {
     animation: none;
   }
 }
@@ -398,6 +534,35 @@ select:focus-visible {
 
 .node-unlock-pulse {
   animation: node-unlock-pulse 1.4s ease-out;
+}
+
+@keyframes arcane-halo-shimmer {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+}
+
+.arcane-halo-frame {
+  position: relative;
+}
+
+.arcane-halo-frame::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 22px var(--color-rpg-accent-glow),
+    inset 0 0 12px var(--color-rpg-accent-glow);
+  animation: arcane-halo-shimmer 3.5s ease-in-out infinite;
+  will-change: opacity, transform;
 }
 
 /* Lorebook print output */
