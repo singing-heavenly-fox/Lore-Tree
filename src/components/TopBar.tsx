@@ -33,6 +33,7 @@ import {
 import { isSoundMuted, setSoundMuted } from "../utils/soundFx";
 import SigilIcon from "./SigilIcon";
 import { TITLE_ITEMS } from "../data/shopCatalog";
+import { APP_VERSION } from "../data/version";
 
 interface TopBarProps {
   trees: SkillTree[];
@@ -64,6 +65,7 @@ interface TopBarProps {
   onFocusTimerClick: () => void;
   dailyChestReady: boolean;
   onReset: () => void;
+  onOpenChangelog: () => void;
 }
 
 export default function TopBar({
@@ -96,6 +98,7 @@ export default function TopBar({
   onFocusTimerClick,
   dailyChestReady,
   onReset,
+  onOpenChangelog,
 }: TopBarProps) {
   const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
   const activeTree = trees.find((tree) => tree.id === activeTreeId) ?? trees[0];
@@ -263,6 +266,13 @@ export default function TopBar({
           <h1 className="hidden shrink-0 text-base font-bold tracking-tight text-rpg-text md:block">
             LoreTree
           </h1>
+          <button
+            onClick={onOpenChangelog}
+            title="View changelog"
+            className="inline-flex shrink-0 rounded-full border border-rpg-border bg-rpg-panel/50 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed transition hover:border-rpg-accent/40 hover:text-rpg-accent"
+          >
+            v{APP_VERSION}
+          </button>
 
           <div className="relative min-w-0">
             <button
@@ -562,7 +572,7 @@ export default function TopBar({
                       <FileText className="h-3.5 w-3.5 text-rpg-success" />
                       Compile Cheat Sheet
                     </button>
-                    <div className="my-1 h-px bg-rpg-border" />
+
                     <button
                       onClick={() => setResetConfirm(true)}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-medium text-red-400 transition hover:bg-red/10"

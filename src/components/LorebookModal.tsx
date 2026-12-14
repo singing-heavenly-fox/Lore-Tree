@@ -1,5 +1,6 @@
 // Unified Lorebook: master notes notebook + tree-wide cram deck
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BookOpen,
   Check,
@@ -576,8 +577,8 @@ export default function LorebookModal({
     manageGroups.set(card.nodeId, group);
   }
 
-  return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
 
       <div className="relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0">
@@ -829,16 +830,6 @@ export default function LorebookModal({
                       </span>
                       <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/50 p-0.5">
                         <button
-                          onClick={() => setNotesMode("edit")}
-                          className={`px-2.5 py-1 rounded-md text-[9px] font-bold transition ${
-                            notesMode === "edit"
-                              ? "bg-rpg-accent/15 text-rpg-accent"
-                              : "text-rpg-text-dimmed hover:text-rpg-text"
-                          }`}
-                        >
-                          Edit
-                        </button>
-                        <button
                           onClick={() => setNotesMode("preview")}
                           className={`px-2.5 py-1 rounded-md text-[9px] font-bold transition ${
                             notesMode === "preview"
@@ -847,6 +838,16 @@ export default function LorebookModal({
                           }`}
                         >
                           Preview
+                        </button>
+                        <button
+                          onClick={() => setNotesMode("edit")}
+                          className={`px-2.5 py-1 rounded-md text-[9px] font-bold transition ${
+                            notesMode === "edit"
+                              ? "bg-rpg-accent/15 text-rpg-accent"
+                              : "text-rpg-text-dimmed hover:text-rpg-text"
+                          }`}
+                        >
+                          Edit
                         </button>
                       </div>
                     </div>
@@ -1586,6 +1587,7 @@ export default function LorebookModal({
             ))}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

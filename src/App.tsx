@@ -54,6 +54,7 @@ import TreeCanvas from "./components/TreeCanvas";
 import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
 import MobileQuestFeed from "./components/MobileQuestFeed";
+import OpeningAnimation from "./components/OpeningAnimation";
 import { useIsMobile } from "./utils/useMediaQuery";
 import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
 import type { SkillEditorValues } from "./components/SkillEditorModal";
@@ -75,6 +76,7 @@ const QuizModal = lazy(() => import("./components/QuizModal"));
 const ShopModal = lazy(() => import("./components/ShopModal"));
 const ProfileModal = lazy(() => import("./components/ProfileModal"));
 const SkillEditorModal = lazy(() => import("./components/SkillEditorModal"));
+const ChangelogModal = lazy(() => import("./components/ChangelogModal"));
 import type { SkillNode, SkillTree, UserProgress } from "./types/tree";
 
 const INITIAL_PROGRESS: UserProgress = {
@@ -177,6 +179,14 @@ export default function App() {
   const [generateOpen, setGenerateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [showOpening, setShowOpening] = useState(() => {
+    try {
+      return sessionStorage.getItem("loretree-session-intro") === null;
+    } catch {
+      return true;
+    }
+  });
   const [mainView, setMainView] = useState<"tree" | "world">("tree");
   const [mobilePane, setMobilePane] = useState<"feed" | "map">("feed");
   const isMobile = useIsMobile();
@@ -252,6 +262,19 @@ export default function App() {
       root.style.setProperty(name, value);
     }
   }, [profile.activeTheme]);
+
+  const handleCloseChangelog = useCallback(() => {
+    setChangelogOpen(false);
+  }, []);
+
+  const handleOpeningComplete = useCallback(() => {
+    try {
+      sessionStorage.setItem("loretree-session-intro", "1");
+    } catch {
+      // The intro still closes if storage is unavailable.
+    }
+    setShowOpening(false);
+  }, []);
 
   useEffect(() => {
     if (!appToast) return;
@@ -1968,6 +1991,7 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden">
+      {showOpening && <OpeningAnimation onComplete={handleOpeningComplete} />}
       <TopBar
         trees={library.trees}
         activeTreeId={activeTree.id}
@@ -1998,6 +2022,7 @@ export default function App() {
         onFocusTimerClick={handleFocusTimerPillClick}
         dailyChestReady={dailyChestReady}
         onReset={handleReset}
+        onOpenChangelog={() => setChangelogOpen(true)}
       />
       <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
         {mainView === "world" ? (
@@ -2134,6 +2159,7 @@ export default function App() {
           }}
           isCompleted={completedSet.has(drawerNodeId ?? "")}
           isLocked={currentNode?.status === "Locked"}
+          nestedModalOpen={quizNodeId !== null || skillEditor !== null}
         />
           </>
         )}
@@ -2286,13 +2312,20 @@ export default function App() {
             rustyCount={rustyCount}
           />
         )}
+
+        {changelogOpen && (
+          <ChangelogModal
+            isOpen={changelogOpen}
+            onClose={handleCloseChangelog}
+          />
+        )}
       </Suspense>
 
       <XpToastLayer toasts={xpToasts} />
 
       {appToast && (
         <div
-          className={`fixed bottom-5 left-1/2 z-[80] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-[11px] font-bold shadow-2xl backdrop-blur-md ${
+          className={`fixed bottom-5 left-1/2 z-[100] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-[11px] font-bold shadow-2xl backdrop-blur-md ${
             appToast.tone === "warning"
               ? "border-rpg-warning/40 bg-rpg-panel/95 text-rpg-warning"
               : "border-rpg-accent/40 bg-rpg-panel/95 text-rpg-accent"

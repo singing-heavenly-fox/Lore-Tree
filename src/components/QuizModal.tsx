@@ -1,5 +1,6 @@
 // Boss-fight quiz for a single skill node
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   CheckCircle2,
   Loader2,
@@ -43,6 +44,14 @@ export default function QuizModal({
   const [answers, setAnswers] = useState<(number | null)[]>([]);
   const [showResults, setShowResults] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -118,8 +127,8 @@ export default function QuizModal({
   const question = quiz?.[currentIndex];
   const selectedAnswer = answers[currentIndex];
 
-  return (
-    <div className="fixed inset-0 z-[60]">
+  return createPortal(
+    <div className="fixed inset-0 z-[80]">
       <div
         className="absolute inset-0 bg-black/80 backdrop-blur-sm cursor-pointer"
         onClick={onClose}
@@ -327,6 +336,7 @@ export default function QuizModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

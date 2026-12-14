@@ -34,6 +34,7 @@ All app data is stored in your browser's `localStorage`, and AI features call yo
 - 🧹 **Self-cleaning trees** — transitive prerequisite reduction runs after AI generation and on Auto-Layout
 - 🖥️ **FX toggle** for lower-powered devices
 - ⚡ **Performance-minded rendering** — memoized nodes/edges, lazy-loaded modals, and background effects that pause when a modal opens
+- 🆕 **In-app changelog** — a one-time "What's New" after each update plus a permanent changelog in the `⋯` menu
 
 ---
 
@@ -305,6 +306,7 @@ skill-tree-app/
 │  │  ├─ ActivityHeatmap.tsx
 │  │  ├─ AppErrorBoundary.tsx
 │  │  ├─ CanvasAtmosphere.tsx
+│  │  ├─ ChangelogModal.tsx
 │  │  ├─ FocusTimer.tsx
 │  │  ├─ GenerateModal.tsx
 │  │  ├─ LorebookModal.tsx
@@ -321,6 +323,7 @@ skill-tree-app/
 │  │  ├─ WorldMap.tsx
 │  │  └─ XpToastLayer.tsx
 │  ├─ data/
+│  │  ├─ changelog.ts
 │  │  ├─ sampleTree.ts
 │  │  └─ shopCatalog.ts
 │  ├─ types/

@@ -87,6 +87,7 @@ interface NodeDrawerProps {
   onMarkComplete: () => void;
   isCompleted: boolean;
   isLocked: boolean;
+  nestedModalOpen?: boolean;
 }
 
 interface StartTimeInputProps {
@@ -158,6 +159,7 @@ export default function NodeDrawer({
   onMarkComplete,
   isCompleted,
   isLocked,
+  nestedModalOpen = false,
 }: NodeDrawerProps) {
   const [newLink, setNewLink] = useState("");
   const [newSubQuest, setNewSubQuest] = useState("");
@@ -169,7 +171,7 @@ export default function NodeDrawer({
   const [mobileTab, setMobileTab] = useState<
     "notes" | "subquests" | "recall" | "links"
   >("notes");
-  const [notesMode, setNotesMode] = useState<"write" | "preview">("write");
+  const [notesMode, setNotesMode] = useState<"write" | "preview">("preview");
   const [notesHelpOpen, setNotesHelpOpen] = useState(false);
   const notesRef = useRef<HTMLTextAreaElement>(null);
   const [practiceProblems, setPracticeProblems] = useState<
@@ -198,7 +200,8 @@ export default function NodeDrawer({
     useState<FeynmanFeedback | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    // A nested modal (Customize Skill / Boss Fight) owns Escape when open.
+    if (!isOpen || nestedModalOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -206,7 +209,7 @@ export default function NodeDrawer({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, nestedModalOpen]);
 
   if (!isOpen || !node) return null;
 
@@ -356,8 +359,13 @@ export default function NodeDrawer({
     });
   };
 
+  const openNotesEditor = () => {
+    setNotesMode("write");
+    window.setTimeout(() => notesRef.current?.focus(), 0);
+  };
+
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 max-md:p-0">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
 
       <div className="relative w-full max-w-6xl h-[88vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0">
@@ -1064,16 +1072,6 @@ export default function NodeDrawer({
               </div>
               <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/50 p-0.5">
                 <button
-                  onClick={() => setNotesMode("write")}
-                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
-                    notesMode === "write"
-                      ? "bg-rpg-accent/15 text-rpg-accent"
-                      : "text-rpg-text-dimmed hover:text-rpg-text"
-                  }`}
-                >
-                  Write
-                </button>
-                <button
                   onClick={() => setNotesMode("preview")}
                   className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
                     notesMode === "preview"
@@ -1082,6 +1080,16 @@ export default function NodeDrawer({
                   }`}
                 >
                   Preview
+                </button>
+                <button
+                  onClick={() => setNotesMode("write")}
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
+                    notesMode === "write"
+                      ? "bg-rpg-accent/15 text-rpg-accent"
+                      : "text-rpg-text-dimmed hover:text-rpg-text"
+                  }`}
+                >
+                  Write
                 </button>
               </div>
             </div>
@@ -1184,9 +1192,19 @@ export default function NodeDrawer({
                     }}
                   />
                 ) : (
-                  <p className="text-xs text-rpg-text-dimmed">
-                    Nothing to preview yet.
-                  </p>
+                  <button
+                    type="button"
+                    onClick={openNotesEditor}
+                    className="flex h-full min-h-[140px] w-full flex-col items-center justify-center gap-2 rounded-lg text-center transition hover:bg-rpg-panel/40"
+                  >
+                    <Pencil className="h-5 w-5 text-rpg-text-dimmed" />
+                    <span className="text-xs text-rpg-text-dimmed">
+                      No notes yet
+                    </span>
+                    <span className="max-w-[260px] text-[10px] leading-relaxed text-rpg-text-dimmed/80">
+                      Click here or switch to Write to add notes.
+                    </span>
+                  </button>
                 )}
               </div>
             )}

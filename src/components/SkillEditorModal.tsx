@@ -1,5 +1,6 @@
 // Create or customize a skill node and its branch connections
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -121,6 +122,14 @@ export default function SkillEditorModal({
       : []
   );
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
   const isEdit = mode === "edit";
   const candidates = allNodes.filter((candidate) => candidate.id !== node?.id);
   const xpValue = Number(xp);
@@ -159,8 +168,8 @@ export default function SkillEditorModal({
     });
   };
 
-  return (
-    <div className="fixed inset-0 z-50">
+  return createPortal(
+    <div className="fixed inset-0 z-[80]">
       <div
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
@@ -283,6 +292,7 @@ export default function SkillEditorModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

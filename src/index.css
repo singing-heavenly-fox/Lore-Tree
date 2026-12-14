@@ -330,6 +330,165 @@ select:focus-visible {
   will-change: transform, opacity;
 }
 
+/* Launch splash */
+@keyframes opening-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes opening-out {
+  to {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes opening-ring {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.4);
+    opacity: 0;
+  }
+}
+
+@keyframes opening-mark {
+  0% {
+    transform: scale(0.7) translateY(10px);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.06) translateY(0);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes opening-rise {
+  from {
+    transform: translateY(10px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes opening-progress {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(210%);
+  }
+}
+
+@keyframes opening-drift {
+  0%,
+  100% {
+    transform: translate3d(-8px, -6px, 0) scale(1);
+    opacity: 0.2;
+  }
+  50% {
+    transform: translate3d(10px, 8px, 0) scale(1.12);
+    opacity: 0.34;
+  }
+}
+
+.opening-overlay {
+  animation: opening-in 0.4s ease-out both;
+}
+
+.opening-overlay.is-leaving {
+  animation: opening-out 0.5s ease-in forwards;
+  pointer-events: none;
+}
+
+.opening-glow {
+  position: absolute;
+  width: 70vmin;
+  height: 70vmin;
+  border-radius: 9999px;
+  filter: blur(70px);
+  opacity: 0.25;
+  animation: opening-drift 10s ease-in-out infinite alternate;
+}
+
+.opening-glow-a {
+  top: -20%;
+  left: -15%;
+  background: radial-gradient(
+    circle,
+    var(--color-rpg-accent),
+    transparent 68%
+  );
+}
+
+.opening-glow-b {
+  right: -18%;
+  bottom: -22%;
+  background: radial-gradient(
+    circle,
+    var(--color-rpg-success),
+    transparent 68%
+  );
+  animation-delay: -3.5s;
+}
+
+.opening-ring {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--color-rpg-accent);
+  border-radius: 9999px;
+  opacity: 0;
+  animation: opening-ring 4.4s ease-out infinite;
+}
+
+.opening-ring-2 {
+  animation-delay: 1.4s;
+}
+
+.opening-ring-3 {
+  animation-delay: 2.8s;
+}
+
+.opening-mark {
+  animation: opening-mark 1.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  box-shadow:
+    0 0 42px var(--color-rpg-accent-glow),
+    inset 0 0 18px var(--color-rpg-accent-glow);
+}
+
+.opening-title {
+  animation: opening-rise 1.1s 0.35s ease-out both;
+}
+
+.opening-subtitle {
+  animation: opening-rise 1.1s 0.8s ease-out both;
+}
+
+.opening-progress {
+  animation: opening-rise 1.1s 1.1s ease-out both;
+}
+
+.opening-progress-fill {
+  animation: opening-progress 9.2s ease-in-out both;
+}
+
+.opening-version {
+  animation: opening-rise 1.1s 1.4s ease-out both;
+}
+
 @keyframes atmosphere-rotate {
   from {
     transform: rotate(0deg);

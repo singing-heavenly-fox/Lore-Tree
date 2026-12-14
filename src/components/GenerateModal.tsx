@@ -5,6 +5,7 @@ import {
   type ChangeEvent,
   type ClipboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   Copy,
@@ -229,8 +230,8 @@ export default function GenerateModal({
 
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-50">
+  return createPortal(
+    <div className="fixed inset-0 z-[60]">
       <div
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
@@ -605,6 +606,7 @@ export default function GenerateModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

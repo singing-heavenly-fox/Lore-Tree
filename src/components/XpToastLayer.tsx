@@ -10,7 +10,7 @@ interface XpToastLayerProps {
 
 export default function XpToastLayer({ toasts }: XpToastLayerProps) {
   return (
-    <div className="pointer-events-none fixed left-1/2 top-20 z-[90] flex -translate-x-1/2 flex-col items-center gap-1">
+    <div className="pointer-events-none fixed left-1/2 top-20 z-[100] flex -translate-x-1/2 flex-col items-center gap-1">
       {toasts.map((toast) => (
         <div
           key={toast.id}

@@ -1,5 +1,6 @@
 // Character sheet: profile, quests, relics, and offline backup tools
 import { useRef, useState, type ChangeEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Coins,
@@ -132,8 +133,8 @@ export default function ProfileModal({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
 
       <div className="relative w-full max-w-3xl h-[86vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0">
@@ -448,6 +449,7 @@ export default function ProfileModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
