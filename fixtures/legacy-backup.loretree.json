@@ -1,0 +1,62 @@
+{
+  "format": "loretree-backup",
+  "version": 1,
+  "exportedAt": "2025-01-01T00:00:00.000Z",
+  "library": {
+    "trees": [
+      {
+        "id": "legacy-realm",
+        "title": "Legacy Realm",
+        "nodes": [
+          {
+            "id": "legacy-root",
+            "title": "Legacy Root",
+            "description": "An old saved skill.",
+            "xp": 100,
+            "prerequisites": [],
+            "status": "Locked",
+            "notes": "",
+            "links": []
+          },
+          {
+            "id": "legacy-child",
+            "title": "Legacy Child",
+            "description": "Depends on the root.",
+            "xp": 150,
+            "prerequisites": ["legacy-root"],
+            "status": "Locked",
+            "notes": "",
+            "links": []
+          }
+        ],
+        "edges": [{ "source": "legacy-root", "target": "legacy-child" }]
+      }
+    ],
+    "activeTreeId": "legacy-realm"
+  },
+  "progressByTree": {
+    "legacy-realm": {
+      "completed": ["legacy-root"],
+      "xp": 100,
+      "notes": { "legacy-root": "Old note text" },
+      "links": {}
+    }
+  },
+  "resourceUrls": {},
+  "profile": {
+    "lifetimeXp": 100,
+    "spendableXp": 50,
+    "unlockedThemes": ["default"],
+    "activeTheme": "default",
+    "unlockedPatterns": ["signature"],
+    "activePattern": "signature",
+    "ownedFrames": ["classic"],
+    "equippedFrame": "classic",
+    "ownedEdges": ["dashed-pulse"],
+    "equippedEdge": "dashed-pulse",
+    "ownedTitles": ["novice"],
+    "equippedTitle": "novice",
+    "ownedSigils": ["sapling"],
+    "equippedSigil": "sapling"
+  }
+}

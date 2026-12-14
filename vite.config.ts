@@ -654,8 +654,8 @@ function youtubeMetaPlugin(): Plugin {
               continuationToken &&
               apiKey &&
               clientVersion &&
-              videos.length < 100 &&
-              pageCount < 10
+              videos.length < 300 &&
+              pageCount < 12
             ) {
               try {
                 const continuationResponse = await fetch(
@@ -793,7 +793,7 @@ function youtubeMetaPlugin(): Plugin {
               let channelTitle = "";
               let pageToken = "";
 
-              for (let page = 0; page < 2; page += 1) {
+              for (let page = 0; page < 6; page += 1) {
                 const itemsResponse = await fetch(
                   `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
                     playlistId
@@ -835,7 +835,7 @@ function youtubeMetaPlugin(): Plugin {
                 }
 
                 pageToken = itemsData.nextPageToken ?? "";
-                if (!pageToken || collected.length >= 100) break;
+                if (!pageToken || collected.length >= 300) break;
               }
 
               if (collected.length === 0) {
@@ -845,7 +845,7 @@ function youtubeMetaPlugin(): Plugin {
               const durationById = new Map<string, number>();
               const videoIds = [
                 ...new Set(collected.map((item) => item.videoId)),
-              ].slice(0, 100);
+              ].slice(0, 300);
 
               for (let index = 0; index < videoIds.length; index += 50) {
                 const chunk = videoIds.slice(index, index + 50);
@@ -962,7 +962,7 @@ function youtubeMetaPlugin(): Plugin {
             }
           }
 
-          videos = videos.slice(0, 100);
+          videos = videos.slice(0, 300);
           const truncatedAt15 = source === "rss";
 
           if (videos.length === 0) {

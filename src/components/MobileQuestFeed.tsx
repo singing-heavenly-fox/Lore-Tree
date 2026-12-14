@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Trophy,
 } from "lucide-react";
 import type { SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
@@ -19,6 +20,10 @@ interface MobileQuestFeedProps {
   onOpenNode: (nodeId: string) => void;
   onNewTree: () => void;
   onShowMap: () => void;
+  realmBounty: number;
+  realmBountyClaimed: boolean;
+  realmComplete: boolean;
+  onClaimRealmBounty: () => void;
 }
 
 type SectionId = "available" | "rusty" | "completed" | "locked";
@@ -76,6 +81,10 @@ export default function MobileQuestFeed({
   onOpenNode,
   onNewTree,
   onShowMap,
+  realmBounty,
+  realmBountyClaimed,
+  realmComplete,
+  onClaimRealmBounty,
 }: MobileQuestFeedProps) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<SectionId, boolean>>({
@@ -142,6 +151,31 @@ export default function MobileQuestFeed({
             className="w-full rounded-lg border border-rpg-border bg-rpg-panel/60 py-2 pl-8 pr-3 text-xs text-rpg-text placeholder:text-rpg-text-dimmed transition focus:border-rpg-accent/60 focus:outline-none focus:ring-1 focus:ring-rpg-accent"
           />
         </div>
+
+        {realmBounty > 0 && (
+          <div className="flex items-center gap-2 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5">
+            <Trophy className="h-3.5 w-3.5 shrink-0 text-rpg-warning" />
+            <span className="min-w-0 flex-1 truncate text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+              Realm Bounty
+            </span>
+            {realmBountyClaimed ? (
+              <span className="shrink-0 text-[9px] font-bold text-rpg-success">
+                ✓ Cleared
+              </span>
+            ) : realmComplete ? (
+              <button
+                onClick={onClaimRealmBounty}
+                className="shrink-0 rounded-md border border-rpg-warning/50 bg-rpg-warning/15 px-2 py-1 text-[9px] font-bold text-rpg-warning shadow-[0_0_14px_var(--color-rpg-warning-glow)]"
+              >
+                Claim +{realmBounty.toLocaleString()} XP
+              </button>
+            ) : (
+              <span className="shrink-0 text-[9px] font-bold text-rpg-text-dimmed">
+                +{realmBounty.toLocaleString()} XP
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3 pb-24">

@@ -71,7 +71,7 @@ export default function GenerateModal({
     loadYouTubeApiKey()
   );
   const [maxNodesOption, setMaxNodesOption] = useState<
-    "auto" | "15" | "25" | "40" | "60" | "80"
+    "auto" | "15" | "25" | "40" | "60" | "80" | "120" | "200" | "300"
   >("auto");
   const [sourceNotice, setSourceNotice] = useState("");
   const [playlistInfo, setPlaylistInfo] = useState<{
@@ -434,6 +434,9 @@ export default function GenerateModal({
                     | "40"
                     | "60"
                     | "80"
+                    | "120"
+                    | "200"
+                    | "300"
                 )
               }
               style={{ colorScheme: "dark" }}
@@ -445,6 +448,9 @@ export default function GenerateModal({
               <option value="40">40</option>
               <option value="60">60</option>
               <option value="80">80</option>
+              <option value="120">120</option>
+              <option value="200">200</option>
+              <option value="300">300</option>
             </select>
           </div>
 

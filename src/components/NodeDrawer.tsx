@@ -1,5 +1,11 @@
 // Centered study modal for a skill: video, resources, notes, and actions
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -21,6 +27,9 @@ import {
   List,
   Loader2,
   Lock,
+  Maximize2,
+  Minus,
+  MonitorPlay,
   Pencil,
   PlayCircle,
   Plus,
@@ -88,6 +97,8 @@ interface NodeDrawerProps {
   isCompleted: boolean;
   isLocked: boolean;
   nestedModalOpen?: boolean;
+  isMinimized?: boolean;
+  onMinimize: () => void;
 }
 
 interface StartTimeInputProps {
@@ -130,6 +141,42 @@ function StartTimeInput({ initialSeconds, onCommit }: StartTimeInputProps) {
   );
 }
 
+type StudyLayoutMode = "balanced" | "theater" | "cinema" | "custom";
+
+interface StudyLayout {
+  mode: StudyLayoutMode;
+  ratio: number;
+}
+
+const STUDY_LAYOUT_KEY = "loretree-study-layout";
+const BALANCED_RATIO = 55;
+const THEATER_RATIO = 70;
+const MIN_SPLIT = 40;
+const MAX_SPLIT = 78;
+
+function loadStudyLayout(): StudyLayout {
+  try {
+    const raw = localStorage.getItem(STUDY_LAYOUT_KEY);
+    if (!raw) return { mode: "balanced", ratio: BALANCED_RATIO };
+    const parsed = JSON.parse(raw) as Partial<StudyLayout>;
+    const mode: StudyLayoutMode =
+      parsed.mode === "theater" ||
+      parsed.mode === "cinema" ||
+      parsed.mode === "custom"
+        ? parsed.mode
+        : "balanced";
+    const ratio =
+      typeof parsed.ratio === "number" && Number.isFinite(parsed.ratio)
+        ? Math.min(MAX_SPLIT, Math.max(MIN_SPLIT, Math.round(parsed.ratio)))
+        : mode === "theater"
+          ? THEATER_RATIO
+          : BALANCED_RATIO;
+    return { mode, ratio };
+  } catch {
+    return { mode: "balanced", ratio: BALANCED_RATIO };
+  }
+}
+
 export default function NodeDrawer({
   node,
   tree,
@@ -160,6 +207,8 @@ export default function NodeDrawer({
   isCompleted,
   isLocked,
   nestedModalOpen = false,
+  isMinimized = false,
+  onMinimize,
 }: NodeDrawerProps) {
   const [newLink, setNewLink] = useState("");
   const [newSubQuest, setNewSubQuest] = useState("");
@@ -199,9 +248,79 @@ export default function NodeDrawer({
   const [feynmanFeedback, setFeynmanFeedback] =
     useState<FeynmanFeedback | null>(null);
 
+  const [studyLayout, setStudyLayout] = useState<StudyLayout>(loadStudyLayout);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const preCinemaLayout = useRef<StudyLayout>({
+    mode: "balanced",
+    ratio: BALANCED_RATIO,
+  });
+
   useEffect(() => {
-    // A nested modal (Customize Skill / Boss Fight) owns Escape when open.
-    if (!isOpen || nestedModalOpen) return;
+    const timeout = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STUDY_LAYOUT_KEY, JSON.stringify(studyLayout));
+      } catch {
+        // Layout persistence is optional.
+      }
+    }, 250);
+    return () => window.clearTimeout(timeout);
+  }, [studyLayout]);
+
+  const applyLayout = (mode: StudyLayoutMode) => {
+    if (mode === "cinema" && studyLayout.mode !== "cinema") {
+      preCinemaLayout.current = studyLayout;
+    }
+    const ratio =
+      mode === "balanced"
+        ? BALANCED_RATIO
+        : mode === "theater"
+          ? THEATER_RATIO
+          : studyLayout.ratio;
+    setStudyLayout({ mode, ratio });
+  };
+
+  const exitCinema = () => {
+    const previous = preCinemaLayout.current;
+    setStudyLayout({
+      mode: previous.mode === "cinema" ? "balanced" : previous.mode,
+      ratio: previous.ratio,
+    });
+  };
+
+  const handleSplitPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDraggingSplit(true);
+  };
+
+  const handleSplitPointerMove = (
+    event: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    if (!draggingSplit) return;
+    const rect = splitContainerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0) return;
+    const percent = Math.min(
+      MAX_SPLIT,
+      Math.max(MIN_SPLIT, ((event.clientX - rect.left) / rect.width) * 100)
+    );
+    setStudyLayout({ mode: "custom", ratio: Math.round(percent) });
+  };
+
+  const handleSplitPointerUp = (
+    event: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    if (!draggingSplit) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setDraggingSplit(false);
+  };
+
+  useEffect(() => {
+    // A nested modal owns Escape when open; a minimized node is not blocking.
+    if (!isOpen || nestedModalOpen || isMinimized) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -209,7 +328,7 @@ export default function NodeDrawer({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose, nestedModalOpen]);
+  }, [isOpen, onClose, nestedModalOpen, isMinimized]);
 
   if (!isOpen || !node) return null;
 
@@ -364,11 +483,22 @@ export default function NodeDrawer({
     window.setTimeout(() => notesRef.current?.focus(), 0);
   };
 
-  return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 max-md:p-0">
-      <div className="absolute inset-0" onClick={onClose} />
+  const cinemaMode = studyLayout.mode === "cinema";
+  const effectiveLeft = cinemaMode ? 100 : studyLayout.ratio;
 
-      <div className="relative w-full max-w-6xl h-[88vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0">
+  return createPortal(
+    <div
+      aria-hidden={isMinimized}
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 transition-opacity duration-200 max-md:p-0 ${
+        isMinimized ? "pointer-events-none opacity-0" : "opacity-100"
+      }`}
+    >
+      <div
+        className="absolute inset-0"
+        onClick={isMinimized ? undefined : onClose}
+      />
+
+      <div className="relative flex h-[88vh] max-h-[880px] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 md:h-[94vh] md:max-h-none md:w-[96vw] md:max-w-[1680px]">
         {/* Compact header */}
         <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -412,77 +542,135 @@ export default function NodeDrawer({
           </div>
 
           <button
+            onClick={onMinimize}
+            title="Minimize (keep video open)"
+            aria-label="Minimize (keep video open)"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+          >
+            <Minus className="h-4 w-4" />
+          </button>
+          <button
             onClick={onClose}
-            className="w-8 h-8 shrink-0 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
+            title="Close node"
+            aria-label="Close node"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Responsive split body */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden max-md:flex max-md:flex-col">
-          <div
-            className={`${
-              hasVideo ? "lg:col-span-7" : "lg:col-span-5"
-            } min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5 border-b border-rpg-border lg:border-b-0 lg:border-r max-md:shrink-0 max-md:overflow-visible`}
-          >
+        <div
+          ref={splitContainerRef}
+          style={{ "--study-left": `${effectiveLeft}%` } as CSSProperties}
+          className="flex flex-1 min-h-0 flex-col overflow-y-auto md:flex-row md:overflow-hidden"
+        >
+          <div className="min-h-0 w-full space-y-5 overflow-y-auto border-b border-rpg-border p-4 sm:p-6 md:w-[var(--study-left)] md:shrink-0 md:border-b-0 md:border-r max-md:shrink-0 max-md:overflow-visible">
+
             {hasVideo && youtube && embedUrl ? (
-              <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 overflow-hidden">
-                <button
-                  onClick={() => setWatchOpen((open) => !open)}
-                  className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-rpg-panel-hover/50 transition"
-                >
-                  <span className="flex items-center gap-2 text-xs font-bold text-rpg-text">
-                    <PlayCircle className="h-4 w-4 text-rpg-accent" />
-                    Watch Video
-                  </span>
-                  <span className="flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
-                    {youtube.startSeconds > 0 &&
-                      `Starts at ${formatTimestamp(youtube.startSeconds)}`}
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 transition-transform ${
-                        watchOpen ? "rotate-180" : ""
-                      }`}
-                    />
-                  </span>
-                </button>
+              <div className="overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel/40">
+                <div className="flex items-center gap-2 px-3.5 py-2.5">
+                  <button
+                    onClick={() => setWatchOpen((open) => !open)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left transition hover:opacity-80"
+                  >
+                    <span className="flex items-center gap-2 text-xs font-bold text-rpg-text">
+                      <PlayCircle className="h-4 w-4 text-rpg-accent" />
+                      Watch Video
+                    </span>
+                    <span className="ml-auto flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
+                      {youtube.startSeconds > 0 &&
+                        `Starts at ${formatTimestamp(youtube.startSeconds)}`}
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${
+                          watchOpen ? "rotate-180" : ""
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  <div className="hidden shrink-0 items-center gap-0.5 rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5 md:flex">
+                    {cinemaMode ? (
+                      <button
+                        onClick={exitCinema}
+                        className="flex items-center gap-1 rounded-md bg-rpg-accent/15 px-2 py-1 text-[9px] font-bold text-rpg-accent"
+                      >
+                        <Maximize2 className="h-3 w-3" />
+                        Show Notes
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => applyLayout("balanced")}
+                          className={`rounded-md px-2 py-1 text-[9px] font-bold transition ${
+                            studyLayout.mode === "balanced"
+                              ? "bg-rpg-accent/15 text-rpg-accent"
+                              : "text-rpg-text-dimmed hover:text-rpg-text"
+                          }`}
+                        >
+                          Balanced
+                        </button>
+                        <button
+                          onClick={() => applyLayout("theater")}
+                          className={`flex items-center gap-1 rounded-md px-2 py-1 text-[9px] font-bold transition ${
+                            studyLayout.mode === "theater"
+                              ? "bg-rpg-accent/15 text-rpg-accent"
+                              : "text-rpg-text-dimmed hover:text-rpg-text"
+                          }`}
+                        >
+                          <MonitorPlay className="h-3 w-3" />
+                          Theater
+                        </button>
+                        <button
+                          onClick={() => applyLayout("cinema")}
+                          className="flex items-center gap-1 rounded-md px-2 py-1 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+                        >
+                          <Maximize2 className="h-3 w-3" />
+                          Cinema
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
 
                 {watchOpen && (
-                  <div className="px-3.5 pb-3.5">
-                    <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-rpg-border bg-black">
-                      <iframe
-                        key={`${youtube.videoId}-${youtube.startSeconds}`}
-                        src={embedUrl}
-                        title={`YouTube video for ${node.title}`}
-                        className="absolute inset-0 h-full w-full"
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                        allowFullScreen
-                        referrerPolicy="strict-origin-when-cross-origin"
-                        onLoad={(event) => {
-                          // Mobile embeds sometimes ignore ?start= until the
-                          // player is ready, so nudge it once via the IFrame API.
-                          if (youtube.startSeconds <= 0) return;
-                          const player = event.currentTarget.contentWindow;
-                          window.setTimeout(() => {
-                            player?.postMessage(
-                              JSON.stringify({
-                                event: "command",
-                                func: "seekTo",
-                                args: [youtube.startSeconds, true],
-                              }),
-                              "*"
-                            );
-                          }, 700);
-                        }}
-                      />
-                    </div>
+                  <div className="relative aspect-video max-h-[68vh] w-full overflow-hidden bg-black">
+                    <iframe
+                      key={`${youtube.videoId}-${youtube.startSeconds}`}
+                      src={embedUrl}
+                      title={`YouTube video for ${node.title}`}
+                      className="absolute inset-0 h-full w-full"
+                      style={{
+                        pointerEvents:
+                          draggingSplit || isMinimized ? "none" : "auto",
+                      }}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                      referrerPolicy="strict-origin-when-cross-origin"
+                      onLoad={(event) => {
+                        // Mobile embeds sometimes ignore ?start= until the
+                        // player is ready, so nudge it once via the IFrame API.
+                        if (youtube.startSeconds <= 0) return;
+                        const player = event.currentTarget.contentWindow;
+                        window.setTimeout(() => {
+                          player?.postMessage(
+                            JSON.stringify({
+                              event: "command",
+                              func: "seekTo",
+                              args: [youtube.startSeconds, true],
+                            }),
+                            "*"
+                          );
+                        }, 700);
+                      }}
+                    />
                   </div>
                 )}
 
                 {resourceUrl && (
                   <button
                     onClick={() => setVideoSourceOpen((open) => !open)}
-                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2 border-t border-rpg-border text-[10px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover/40 transition"
+                    className="flex w-full items-center justify-between gap-2 border-t border-rpg-border px-3.5 py-2 text-[10px] font-bold text-rpg-text-dimmed transition hover:bg-rpg-panel-hover/40 hover:text-rpg-text"
                   >
                     <span className="flex items-center gap-1.5">
                       <Link className="h-3 w-3" />
@@ -954,13 +1142,27 @@ export default function NodeDrawer({
             </div>
           </div>
 
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title="Drag to resize · double-click to reset"
+            onPointerDown={handleSplitPointerDown}
+            onPointerMove={handleSplitPointerMove}
+            onPointerUp={handleSplitPointerUp}
+            onPointerCancel={handleSplitPointerUp}
+            onDoubleClick={() => applyLayout("balanced")}
+            className={`hidden w-2 shrink-0 cursor-col-resize touch-none items-center justify-center bg-rpg-panel/60 transition-colors hover:bg-rpg-accent/10 ${
+              cinemaMode ? "" : "md:flex"
+            }`}
+          >
+            <span className="h-16 w-1 rounded-full bg-rpg-border" />
+          </div>
+
           {/* Notes column */}
           <div
-            className={`${
-              hasVideo ? "lg:col-span-5" : "lg:col-span-7"
-            } relative flex h-full min-h-0 flex-col overflow-hidden p-4 sm:p-6 max-md:h-auto max-md:shrink-0 max-md:overflow-visible max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] ${
+            className={`relative flex h-full min-h-0 flex-col overflow-hidden p-4 sm:p-6 max-md:h-auto max-md:shrink-0 max-md:overflow-visible max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] md:min-w-0 md:flex-1 ${
               mobileTab === "notes" ? "" : "max-md:hidden"
-            }`}
+            } ${cinemaMode ? "md:hidden" : ""}`}
           >
             <div
               className={`flex flex-1 min-h-0 flex-col max-md:flex-none ${

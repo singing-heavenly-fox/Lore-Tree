@@ -88,7 +88,7 @@ function SkillNode({ data }: SkillNodeProps) {
   return (
     <div
       style={nodeStyle}
-      className={`group w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-all duration-300 hover:-translate-y-0.5`}
+      className={`group w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-colors duration-200`}
     >
       {frame.runes &&
         ["top-1 left-1", "top-1 right-1 rotate-90", "bottom-1 right-1 rotate-180", "bottom-1 left-1 -rotate-90"].map(

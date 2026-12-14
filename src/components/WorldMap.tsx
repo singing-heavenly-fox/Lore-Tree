@@ -14,13 +14,20 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Trophy,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { SkillEdge, SkillNode, SkillTree } from "../types/tree";
+import type {
+  RealmBonusClaims,
+  SkillEdge,
+  SkillNode,
+  SkillTree,
+} from "../types/tree";
 import type { ProgressMap } from "../utils/storage";
 import { isNodeRusty } from "../utils/review";
+import { getRealmCompletionBonus } from "../utils/rewards";
 
 interface WorldMapProps {
   trees: SkillTree[];
@@ -33,6 +40,8 @@ interface WorldMapProps {
   onDeleteTree: (treeId: string) => void;
   onPrestigeTree: (treeId: string) => void;
   onCreateTree: () => void;
+  claimedRealmBonuses: RealmBonusClaims;
+  onClaimRealmBounty: (treeId: string) => void;
 }
 
 interface TreeStats {
@@ -43,6 +52,7 @@ interface TreeStats {
   rustyCount: number;
   totalXp: number;
   minutesStudied: number;
+  timeSpentMs: number;
   percent: number;
   prestige: number;
 }
@@ -57,11 +67,39 @@ const OCTAGON_POINTS = Array.from({ length: 8 }, (_, index) => {
   return `${60 + 44 * Math.cos(angle)},${60 + 44 * Math.sin(angle)}`;
 }).join(" ");
 
-function formatMinutes(totalMinutes: number): string {
-  const safe = Math.max(0, Math.floor(totalMinutes));
-  const hours = Math.floor(safe / 60);
-  const minutes = safe % 60;
-  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+function formatRealmTime(totalMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(totalMs / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0) {
+    return `${hours}h ${String(minutes).padStart(2, "0")}m ${String(
+      seconds
+    ).padStart(2, "0")}s`;
+  }
+  return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+}
+
+function RealmTimeTimer({
+  storedMs,
+  running,
+}: {
+  storedMs: number;
+  running: boolean;
+}) {
+  const [extraMs, setExtraMs] = useState(0);
+
+  useEffect(() => {
+    if (!running) return;
+    const interval = window.setInterval(
+      () => setExtraMs((previous) => previous + 1000),
+      1000
+    );
+    return () => window.clearInterval(interval);
+  }, [running]);
+
+  return <>{formatRealmTime(storedMs + extraMs)}</>;
 }
 
 function getTreeStats(
@@ -105,6 +143,7 @@ function getTreeStats(
     rustyCount,
     totalXp,
     minutesStudied,
+    timeSpentMs: Math.max(0, Math.floor(progress?.timeSpentMs ?? 0)),
     percent:
       nodes.length === 0
         ? 0
@@ -216,6 +255,8 @@ function RealmGridCard({
   onExportTree,
   onDeleteTree,
   onPrestigeTree,
+  bountyClaimed,
+  onClaimBounty,
 }: {
   tree: SkillTree;
   stats: TreeStats;
@@ -225,7 +266,10 @@ function RealmGridCard({
   onExportTree: (treeId: string) => void;
   onDeleteTree: (treeId: string) => void;
   onPrestigeTree: (treeId: string) => void;
+  bountyClaimed: boolean;
+  onClaimBounty: (treeId: string) => void;
 }) {
+  const realmBounty = getRealmCompletionBonus(stats.totalSkills);
   return (
     <div
       role="button"
@@ -319,6 +363,35 @@ function RealmGridCard({
         </div>
       </div>
 
+      {realmBounty > 0 && (
+        <div className="mt-2">
+          {bountyClaimed ? (
+            <span className="flex items-center gap-1 rounded-md border border-rpg-success/30 bg-rpg-success/10 px-2 py-1 text-[9px] font-bold text-rpg-success">
+              ✓ Cleared
+            </span>
+          ) : stats.percent === 100 && stats.totalSkills > 0 ? (
+            <button
+              onClick={(event) => {
+                event.stopPropagation();
+                onClaimBounty(tree.id);
+              }}
+              className="flex w-full items-center justify-center gap-1 rounded-md border border-rpg-warning/50 bg-rpg-warning/15 px-2 py-1.5 text-[9px] font-bold text-rpg-warning shadow-[0_0_14px_var(--color-rpg-warning-glow)] transition hover:bg-rpg-warning/25"
+            >
+              <Trophy className="h-3 w-3" />
+              Claim +{realmBounty.toLocaleString()} XP
+            </button>
+          ) : (
+            <span
+              title={`Complete all ${stats.totalSkills} skills to earn +${realmBounty.toLocaleString()} bonus XP`}
+              className="flex items-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1 text-[9px] font-bold text-rpg-text-dimmed"
+            >
+              <Trophy className="h-3 w-3 text-rpg-warning" />+
+              {realmBounty.toLocaleString()} XP
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
         <span className="flex items-center gap-1 rounded-md border border-rpg-success/30 bg-rpg-success/10 px-1.5 py-0.5 text-[9px] font-bold text-rpg-success">
           <Crown className="h-3 w-3" />
@@ -332,7 +405,7 @@ function RealmGridCard({
         )}
         <span className="flex items-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 py-0.5 text-[9px] font-bold text-rpg-text-dimmed">
           <Clock3 className="h-3 w-3" />
-          {formatMinutes(stats.minutesStudied)}
+          {formatRealmTime(stats.timeSpentMs)}
         </span>
         {stats.prestige > 0 && (
           <span className="flex items-center gap-0.5 rounded-md border border-rpg-warning/40 bg-rpg-warning/10 px-1.5 py-0.5 text-[9px] font-bold text-rpg-warning">
@@ -370,6 +443,8 @@ function GridView({
   onPrestigeTree,
   onCreateTree,
   onShowAtlas,
+  claimedRealmBonuses,
+  onClaimRealmBounty,
 }: WorldMapProps & { onShowAtlas: () => void }) {
   return (
     <div className="h-full w-full overflow-y-auto bg-rpg-bg p-4 sm:p-6">
@@ -422,6 +497,8 @@ function GridView({
               onExportTree={onExportTree}
               onDeleteTree={onDeleteTree}
               onPrestigeTree={onPrestigeTree}
+              bountyClaimed={Boolean(claimedRealmBonuses[tree.id])}
+              onClaimBounty={onClaimRealmBounty}
             />
           ))}
 
@@ -457,6 +534,8 @@ function AtlasView({
   onPrestigeTree,
   onCreateTree,
   onShowGrid,
+  claimedRealmBonuses,
+  onClaimRealmBounty,
 }: WorldMapProps & { onShowGrid: () => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const dragPreviewRef = useRef<{ treeId: string; x: number; y: number } | null>(
@@ -1523,9 +1602,52 @@ function AtlasView({
               Rusty <b className="text-amber-300">{selected.stats.rustyCount}</b>
             </span>
             <span className="rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 py-1 text-rpg-text-dimmed">
-              Time <b className="text-rpg-text">{formatMinutes(selected.stats.minutesStudied)}</b>
+              In Realm{" "}
+              <b className="font-mono text-rpg-text">
+                <RealmTimeTimer
+                  key={selected.stats.timeSpentMs}
+                  storedMs={selected.stats.timeSpentMs}
+                  running={selected.tree.id === activeTreeId}
+                />
+              </b>
             </span>
           </div>
+
+          {getRealmCompletionBonus(selected.stats.totalSkills) > 0 && (
+            <div className="mt-2">
+              {claimedRealmBonuses[selected.tree.id] ? (
+                <span className="flex items-center gap-1 rounded-lg border border-rpg-success/30 bg-rpg-success/10 px-2 py-1.5 text-[9px] font-bold text-rpg-success">
+                  ✓ Cleared
+                </span>
+              ) : selected.stats.percent === 100 &&
+                selected.stats.totalSkills > 0 ? (
+                <button
+                  onClick={() => onClaimRealmBounty(selected.tree.id)}
+                  className="flex w-full items-center justify-center gap-1 rounded-lg border border-rpg-warning/50 bg-rpg-warning/15 px-2 py-2 text-[10px] font-bold text-rpg-warning shadow-[0_0_16px_var(--color-rpg-warning-glow)] transition hover:bg-rpg-warning/25"
+                >
+                  <Trophy className="h-3.5 w-3.5" />
+                  Claim +
+                  {getRealmCompletionBonus(
+                    selected.stats.totalSkills
+                  ).toLocaleString()}{" "}
+                  XP
+                </button>
+              ) : (
+                <span
+                  title={`Complete all ${selected.stats.totalSkills} skills to earn +${getRealmCompletionBonus(
+                    selected.stats.totalSkills
+                  ).toLocaleString()} bonus XP`}
+                  className="flex items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed"
+                >
+                  <Trophy className="h-3 w-3 text-rpg-warning" />+
+                  {getRealmCompletionBonus(
+                    selected.stats.totalSkills
+                  ).toLocaleString()}{" "}
+                  XP
+                </span>
+              )}
+            </div>
+          )}
 
           <button
             onClick={() => onEnterTree(selected.tree.id)}

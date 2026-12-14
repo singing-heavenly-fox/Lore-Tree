@@ -10,6 +10,7 @@ import type {
 const NODE_STATUSES: NodeStatus[] = ["Locked", "Available", "Completed"];
 
 export const MAX_SKILL_XP = 500;
+export const MAX_TREE_NODES = 300;
 
 export function hasSubstantialNotes(notes?: string): boolean {
   if (!notes) return false;
@@ -123,6 +124,23 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
       ];
     });
 
+    const rawPosition = rawNode.position;
+    const positionRecord =
+      rawPosition && typeof rawPosition === "object" && !Array.isArray(rawPosition)
+        ? (rawPosition as Record<string, unknown>)
+        : null;
+    const position =
+      positionRecord &&
+      typeof positionRecord.x === "number" &&
+      Number.isFinite(positionRecord.x) &&
+      typeof positionRecord.y === "number" &&
+      Number.isFinite(positionRecord.y)
+        ? {
+            x: Math.round(positionRecord.x),
+            y: Math.round(positionRecord.y),
+          }
+        : undefined;
+
     nodes.push({
       id: nodeId,
       title: asString(rawNode.title, nodeId),
@@ -161,6 +179,7 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
           }
         : {}),
       ...(rawNode.isBoss === true ? { isBoss: true } : {}),
+      ...(position ? { position } : {}),
     });
   }
 
@@ -217,11 +236,38 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
       ? (rawMapPosition as Record<string, unknown>)
       : null;
 
+  const nodePositions: Record<string, { x: number; y: number }> = {};
+  const rawNodePositions = input.nodePositions;
+  if (
+    rawNodePositions &&
+    typeof rawNodePositions === "object" &&
+    !Array.isArray(rawNodePositions)
+  ) {
+    for (const [nodeId, value] of Object.entries(
+      rawNodePositions as Record<string, unknown>
+    )) {
+      if (!nodeIds.has(nodeId) || !value || typeof value !== "object") continue;
+      const position = value as Record<string, unknown>;
+      if (
+        typeof position.x === "number" &&
+        Number.isFinite(position.x) &&
+        typeof position.y === "number" &&
+        Number.isFinite(position.y)
+      ) {
+        nodePositions[nodeId] = {
+          x: Math.round(position.x),
+          y: Math.round(position.y),
+        };
+      }
+    }
+  }
+
   return {
     id,
     title,
     nodes: normalizedNodes,
     edges,
+    ...(Object.keys(nodePositions).length > 0 ? { nodePositions } : {}),
     ...(typeof (input.prestigeLevel ?? input.prestige) === "number" &&
     Number.isFinite(input.prestigeLevel ?? input.prestige) &&
     Number(input.prestigeLevel ?? input.prestige) > 0
@@ -262,5 +308,5 @@ export function progressFromTree(tree: SkillTree): UserProgress {
     if (node.links.length > 0) links[node.id] = node.links;
   }
 
-  return { completed, xp, notes, links };
+  return { completed, xp, notes, links, timeSpentMs: 0 };
 }

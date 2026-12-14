@@ -82,3 +82,13 @@ export function playVictory(): void {
     playTone(frequency, index * 0.12, 0.28, "sine", 0.03);
   });
 }
+
+export function playRealmConquered(): void {
+  const melody = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+  melody.forEach((frequency, index) => {
+    playTone(frequency, index * 0.14, 0.4, "triangle", 0.032);
+  });
+  playTone(261.63, 0.1, 0.7, "sine", 0.02);
+  playTone(392, 0.24, 0.7, "sine", 0.02);
+  playTone(523.25, 0.38, 0.8, "sine", 0.022);
+}

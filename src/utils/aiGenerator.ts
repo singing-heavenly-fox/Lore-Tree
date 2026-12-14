@@ -1,6 +1,10 @@
 // Multi-provider AI generation for trees, quizzes, and recall tools
 import type { SkillNode, SkillTree } from "../types/tree";
-import { hasSubstantialNotes, normalizeSkillTree } from "./tree";
+import {
+  MAX_TREE_NODES,
+  hasSubstantialNotes,
+  normalizeSkillTree,
+} from "./tree";
 import { pruneTreePrerequisites } from "./layout";
 import {
   isOnlyYouTubePlaylistUrl,
@@ -365,7 +369,7 @@ export async function fetchYouTubePlaylistContext(
     let channelTitle = "";
     let pageToken = "";
 
-    for (let page = 0; page < 2; page += 1) {
+    for (let page = 0; page < 6; page += 1) {
       const itemsResponse = await fetch(
         `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
           playlistId
@@ -408,23 +412,26 @@ export async function fetchYouTubePlaylistContext(
       }
 
       pageToken = itemsData.nextPageToken ?? "";
-      if (!pageToken || collected.length >= 100) break;
+      if (!pageToken || collected.length >= MAX_TREE_NODES) break;
     }
 
-    const items = collected.slice(0, 100);
+    const items = collected.slice(0, MAX_TREE_NODES);
     if (items.length === 0) {
       throw new Error("YouTube Data API returned no playlist videos.");
     }
 
-    const videoIds = items.map((item) => item.videoId).join(",");
-    const durationsResponse = await fetch(
-      `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(
-        videoIds
-      )}&key=${encodeURIComponent(apiKey)}`
-    );
-
     const durationById = new Map<string, number>();
-    if (durationsResponse.ok) {
+    const videoIds = items.map((item) => item.videoId);
+
+    for (let index = 0; index < videoIds.length; index += 50) {
+      const chunk = videoIds.slice(index, index + 50);
+      const durationsResponse = await fetch(
+        `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(
+          chunk.join(",")
+        )}&key=${encodeURIComponent(apiKey)}`
+      );
+      if (!durationsResponse.ok) continue;
+
       const durationsData = (await durationsResponse.json()) as {
         items?: {
           id?: string;
@@ -1186,8 +1193,8 @@ YouTube-specific rules:
     Boolean(playlist) && averageDurationSeconds > 45 * 60;
 
   const videoLimit = oneVideoPerNode
-    ? Math.min(100, playlistVideos.length, maxNodes ?? 60)
-    : Math.min(100, playlistVideos.length);
+    ? Math.min(MAX_TREE_NODES, playlistVideos.length, maxNodes ?? 60)
+    : Math.min(MAX_TREE_NODES, playlistVideos.length);
   const cappedVideos = playlistVideos.slice(0, videoLimit);
   const playlistCapped = playlistVideos.length > cappedVideos.length;
 
@@ -1199,7 +1206,7 @@ YouTube-specific rules:
     );
   }
 
-  const nodeLimit = maxNodes ?? 20;
+  const nodeLimit = Math.min(MAX_TREE_NODES, maxNodes ?? 20);
 
   if (playlist && oneVideoPerNode) {
     const enriched = await generateEnrichedPlaylistTree(playlist, cappedVideos);

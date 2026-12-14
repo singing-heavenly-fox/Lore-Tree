@@ -8,6 +8,58 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: "v1.1.2",
+    date: "Dec 15, 2026",
+    title: "Version 1.1.2",
+    changes: [
+      "The changelog now opens from the version button; the automatic What's New popup and duplicate menu entry were removed.",
+      "The launch splash was slowed to a full ~10s sequence with tap-to-skip, and the reduced-motion shortcut was removed.",
+      "Added the per-realm In Realm timer that tracks time spent in each tree.",
+      "Added First / Recent / Last jump controls and a collapsible control bar on the skill tree canvas.",
+      "Polished the canvas filter, search, Lorebook, FX, and hide/show buttons.",
+      "Node dragging is smoother, and manual node positions persist across reloads and backups until Auto-Layout resets them.",
+      "The desktop study drawer is wider with an edge-to-edge video, draggable split pane, and Balanced / Theater / Cinema presets persisted locally.",
+      "Added Minimize Node, keeping videos and editor state alive in a dock, with support for up to 5 open nodes and a replace-or-cancel prompt for a sixth.",
+      "Moved the MiniMap to the top-right so it no longer overlaps the minimized-node dock.",
+    ],
+  },
+  {
+    id: "2026-12-15-study-layout-minimize",
+    date: "Dec 15, 2026",
+    title: "Resizable study view & minimize-to-dock",
+    changes: [
+      "The desktop study view is wider with an edge-to-edge video player.",
+      "Drag the divider to resize the video and notes panes, or use Balanced, Theater, and Cinema presets.",
+      "Minimize keeps the node and its video playing in the background; restore from the dock pill at the same timestamp.",
+      "The mobile study layout stays stacked, with the minimize dock above the bottom navigation.",
+      "No existing storage keys or .loretree.json backup formats were changed.",
+    ],
+  },
+  {
+    id: "2026-12-15-smooth-dragging",
+    date: "Dec 15, 2026",
+    title: "Smoother node dragging",
+    changes: [
+      "Dragging skill nodes is now smooth and flicker-free.",
+      "Manual node positions are preserved across reloads and .loretree.json backups.",
+      "Auto-Layout resets manual positions and rebuilds a clean tree layout.",
+      "No storage keys, saved data, or backup formats were changed.",
+    ],
+  },
+  {
+    id: "2026-12-15-realm-bounties",
+    date: "Dec 15, 2026",
+    title: "Realm Completion Bounties",
+    changes: [
+      "Completing every skill in a realm now awards a large one-time XP bounty that scales with the realm's skill count.",
+      "Bounty XP is added to both level progress and spendable Armory XP.",
+      "Finished realms show a Claim button in the top bar, World Atlas dispatch panel, Grid cards, and the mobile quest feed.",
+      "A Realm Conquered celebration appears when the final skill completes a realm.",
+      "Existing trees automatically qualify for their scaled bounty, and .loretree.json backups remain compatible.",
+      "The maximum skills per realm has been raised to 300.",
+    ],
+  },
+  {
     id: "2026-12-14-modal-layer-notes",
     date: "Dec 14, 2026",
     title: "Modal layering & preview-first notes",

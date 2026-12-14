@@ -26,6 +26,7 @@ export interface SkillNode {
   lastReviewedAt?: number;
   reviewStage?: number;
   isBoss?: boolean;
+  position?: { x: number; y: number };
 }
 
 export interface SkillEdge {
@@ -40,11 +41,21 @@ export interface SkillTree {
   edges: SkillEdge[];
   prestigeLevel?: number;
   mapPosition?: { x: number; y: number };
+  nodePositions?: Record<string, { x: number; y: number }>;
 }
+
+export interface RealmBonusClaim {
+  xp: number;
+  claimedAt: number;
+  nodeCount: number;
+}
+
+export type RealmBonusClaims = Record<string, RealmBonusClaim>;
 
 export interface UserProgress {
   completed: string[]; // node ids
   xp: number;
   notes: Record<string, string>; // node id -> notes
   links: Record<string, string[]>; // node id -> links
+  timeSpentMs?: number; // wall-clock time spent in this realm
 }

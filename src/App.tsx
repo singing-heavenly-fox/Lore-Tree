@@ -37,14 +37,17 @@ import {
   getLevel,
 } from "./utils/profile";
 import { getTheme } from "./utils/themes";
+import { getRealmCompletionBonus } from "./utils/rewards";
 import { isNodeRusty } from "./utils/review";
 import {
+  formatTimerClock,
   playFocusChime,
   type FocusTimerState,
 } from "./utils/focusTimer";
 import {
   playComplete,
   playLevelUp,
+  playRealmConquered,
   playTick,
   playVictory,
 } from "./utils/soundFx";
@@ -62,9 +65,11 @@ import {
   BookOpen,
   ListChecks,
   Map as MapIcon,
+  PlayCircle,
   Plus,
   Store,
   UserRound,
+  X,
 } from "lucide-react";
 
 // Modals and the world map are only needed on demand, so keep them out of the
@@ -77,6 +82,9 @@ const ShopModal = lazy(() => import("./components/ShopModal"));
 const ProfileModal = lazy(() => import("./components/ProfileModal"));
 const SkillEditorModal = lazy(() => import("./components/SkillEditorModal"));
 const ChangelogModal = lazy(() => import("./components/ChangelogModal"));
+const RealmConqueredModal = lazy(
+  () => import("./components/RealmConqueredModal")
+);
 import type { SkillNode, SkillTree, UserProgress } from "./types/tree";
 
 const INITIAL_PROGRESS: UserProgress = {
@@ -84,12 +92,23 @@ const INITIAL_PROGRESS: UserProgress = {
   xp: 0,
   notes: {},
   links: {},
+  timeSpentMs: 0,
 };
 
 type SkillEditorState =
   | { mode: "create" }
   | { mode: "edit"; nodeId: string }
   | null;
+
+interface OpenNodeEntry {
+  nodeId: string;
+  treeId: string;
+  treeTitle: string;
+  nodeSnapshot: SkillNode;
+  resourceUrl: string;
+}
+
+const MAX_OPEN_NODES = 5;
 
 function slugify(value: string): string {
   return (
@@ -176,10 +195,27 @@ function addXpToProfile(profile: Profile, xp: number): Profile {
 
 export default function App() {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
+  const [openNodes, setOpenNodes] = useState<OpenNodeEntry[]>([]);
+  const [pendingOpenNode, setPendingOpenNode] =
+    useState<OpenNodeEntry | null>(null);
+  const isNodeMinimized = drawerNodeId === null && openNodes.length > 0;
+
+  const closeActiveNode = useCallback(() => {
+    if (!drawerNodeId) return;
+    setOpenNodes((previous) =>
+      previous.filter((entry) => entry.nodeId !== drawerNodeId)
+    );
+    setDrawerNodeId(null);
+  }, [drawerNodeId]);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [realmCelebration, setRealmCelebration] = useState<{
+    treeTitle: string;
+    xp: number;
+    nodeCount: number;
+  } | null>(null);
   const [showOpening, setShowOpening] = useState(() => {
     try {
       return sessionStorage.getItem("loretree-session-intro") === null;
@@ -266,6 +302,40 @@ export default function App() {
   const handleCloseChangelog = useCallback(() => {
     setChangelogOpen(false);
   }, []);
+
+  const claimRealmBounty = useCallback(
+    (
+      treeId: string,
+      treeTitle: string,
+      nodeCount: number,
+      celebrate = true
+    ) => {
+      if ((profile.claimedRealmBonuses ?? {})[treeId]) return;
+      const bonus = getRealmCompletionBonus(nodeCount);
+      if (bonus <= 0) return;
+
+      setProfile((previous) => {
+        if ((previous.claimedRealmBonuses ?? {})[treeId]) return previous;
+        return {
+          ...addXpToProfile(previous, bonus),
+          claimedRealmBonuses: {
+            ...(previous.claimedRealmBonuses ?? {}),
+            [treeId]: {
+              xp: bonus,
+              claimedAt: Date.now(),
+              nodeCount,
+            },
+          },
+        };
+      });
+
+      if (celebrate) {
+        setRealmCelebration({ treeTitle, xp: bonus, nodeCount });
+        playRealmConquered();
+      }
+    },
+    [profile.claimedRealmBonuses]
+  );
 
   const handleOpeningComplete = useCallback(() => {
     try {
@@ -386,6 +456,46 @@ export default function App() {
     [activeTree.id]
   );
 
+  // Track wall-clock time spent in the active realm without re-rendering every
+  // second. Time is flushed every 30s, when the tab hides, and when switching.
+  useEffect(() => {
+    let accumulated = 0;
+    let last = Date.now();
+
+    const flush = () => {
+      if (accumulated <= 0) return;
+      const delta = accumulated;
+      accumulated = 0;
+      updateProgress((previous) => ({
+        ...previous,
+        timeSpentMs: (previous.timeSpentMs ?? 0) + delta,
+      }));
+    };
+
+    const tick = () => {
+      const now = Date.now();
+      if (document.visibilityState === "visible") {
+        accumulated += now - last;
+      }
+      last = now;
+      if (accumulated >= 30000) flush();
+    };
+
+    const interval = window.setInterval(tick, 1000);
+    const handleVisibility = () => {
+      tick();
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      tick();
+      flush();
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [activeTree.id, updateProgress]);
+
   const updateActiveTree = useCallback(
     (updater: (tree: SkillTree) => SkillTree) => {
       setLibrary((previous) => ({
@@ -401,9 +511,50 @@ export default function App() {
   const handleAutoLayout = useCallback(() => {
     // Clean up redundant transitive prerequisites before Dagre re-runs so
     // existing spiderweb trees simplify in place (and persist via storage).
-    updateActiveTree((current) => pruneTreePrerequisites(current));
+    updateActiveTree((current) => {
+      const pruned = pruneTreePrerequisites(current);
+      const positioned = layoutTree(pruned);
+      const byId = new Map(positioned.map((p) => [p.id, p]));
+
+      return {
+        ...pruned,
+        nodePositions: undefined,
+        nodes: pruned.nodes.map((node) => {
+          const position = byId.get(node.id);
+          return position
+            ? {
+                ...node,
+                position: {
+                  x: Math.round(position.x),
+                  y: Math.round(position.y),
+                },
+              }
+            : node;
+        }),
+      };
+    });
     setLayoutNonce((nonce) => nonce + 1);
   }, [updateActiveTree]);
+
+  const handleMoveNode = useCallback(
+    (nodeId: string, position: { x: number; y: number }) => {
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                position: {
+                  x: Math.round(position.x),
+                  y: Math.round(position.y),
+                },
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
 
   const handleConnectNodes = useCallback(
     (sourceId: string, targetId: string) => {
@@ -505,8 +656,31 @@ export default function App() {
     // user clicks Auto-Layout.
     void layoutNonce;
     const positioned = layoutTree(activeTree);
+    const saved = new Map<string, { x: number; y: number }>();
+
+    // Legacy tree-level positions first, then per-node positions take priority.
+    for (const [nodeId, position] of Object.entries(
+      activeTree.nodePositions ?? {}
+    )) {
+      if (
+        Number.isFinite(position.x) &&
+        Number.isFinite(position.y)
+      ) {
+        saved.set(nodeId, position);
+      }
+    }
+    for (const node of activeTree.nodes) {
+      if (
+        node.position &&
+        Number.isFinite(node.position.x) &&
+        Number.isFinite(node.position.y)
+      ) {
+        saved.set(node.id, node.position);
+      }
+    }
+
     return Object.fromEntries(
-      positioned.map((p) => [p.id, { x: p.x, y: p.y }])
+      positioned.map((p) => [p.id, saved.get(p.id) ?? { x: p.x, y: p.y }])
     );
   }, [activeTree, layoutNonce]);
 
@@ -547,10 +721,9 @@ export default function App() {
       }));
 
       updateProgress((previous) => ({
+        ...previous,
         completed: [...previous.completed, nodeId],
         xp: previous.xp + node.xp,
-        notes: previous.notes,
-        links: previous.links,
       }));
 
       setProfile((previous) => {
@@ -566,11 +739,26 @@ export default function App() {
         ...quest,
         skills: quest.skills + 1,
       }));
-      playComplete();
+
+      const completesRealm = activeTree.nodes.every(
+        (candidate) => candidate.id === nodeId || completedSet.has(candidate.id)
+      );
+      if (completesRealm) {
+        claimRealmBounty(
+          activeTree.id,
+          activeTree.title,
+          activeTree.nodes.length
+        );
+      } else {
+        playComplete();
+      }
       setDrawerNodeId(null);
     },
     [
+      activeTree.id,
       activeTree.nodes,
+      activeTree.title,
+      claimRealmBounty,
       completedSet,
       updateActiveTree,
       updateProgress,
@@ -639,11 +827,28 @@ export default function App() {
         recall: quest.recall + 1,
         ...(alreadyCompleted ? {} : { skills: quest.skills + 1 }),
       }));
-      playVictory();
+
+      const completesRealm =
+        !alreadyCompleted &&
+        activeTree.nodes.every(
+          (candidate) =>
+            candidate.id === nodeId || completedSet.has(candidate.id)
+        );
+      if (completesRealm) {
+        claimRealmBounty(
+          activeTree.id,
+          activeTree.title,
+          activeTree.nodes.length
+        );
+      } else {
+        playVictory();
+      }
     },
     [
       activeTree.id,
       activeTree.nodes,
+      activeTree.title,
+      claimRealmBounty,
       completedSet,
       updateActiveTree,
       updateProgress,
@@ -725,13 +930,29 @@ export default function App() {
         recall: quest.recall + 1,
         ...(alreadyCompleted ? {} : { skills: quest.skills + 1 }),
       }));
-      playVictory();
+
+      const completesRealm =
+        !alreadyCompleted &&
+        activeTree.nodes.every(
+          (candidate) =>
+            candidate.id === nodeId || completedSet.has(candidate.id)
+        );
+      if (completesRealm) {
+        claimRealmBounty(
+          activeTree.id,
+          activeTree.title,
+          activeTree.nodes.length
+        );
+      } else {
+        playVictory();
+      }
     },
     [
       activeTree.id,
       activeTree.nodes,
       activeTree.prestigeLevel,
       activeTree.title,
+      claimRealmBounty,
       completedSet,
       updateActiveTree,
       updateProgress,
@@ -767,11 +988,32 @@ export default function App() {
     [activeTree.id, profile.feynmanNodeKeys, updateDailyQuest]
   );
 
-  const handleJumpToNode = useCallback((nodeId: string) => {
-    setLorebookOpen(false);
-    setDrawerNodeId(nodeId);
-    setFocusRequest({ nodeId, nonce: Date.now() });
-  }, []);
+  const handleJumpToNode = useCallback(
+    (nodeId: string) => {
+      setLorebookOpen(false);
+      setOpenNodes((previous) => {
+        if (previous.some((entry) => entry.nodeId === nodeId)) {
+          return previous;
+        }
+        const target = activeTree.nodes.find((node) => node.id === nodeId);
+        if (!target || previous.length >= MAX_OPEN_NODES) return previous;
+        return [
+          ...previous,
+          {
+            nodeId,
+            treeId: activeTree.id,
+            treeTitle: activeTree.title,
+            nodeSnapshot: target,
+            resourceUrl:
+              resourceUrls[`${activeTree.id}:${nodeId}`] ?? "",
+          },
+        ];
+      });
+      setDrawerNodeId(nodeId);
+      setFocusRequest({ nodeId, nonce: Date.now() });
+    },
+    [activeTree.id, activeTree.nodes, activeTree.title, resourceUrls]
+  );
 
   const handleCramFinished = useCallback(() => {
     const rewardKey = `${activeTree.id}:${getDateKey(new Date())}`;
@@ -1399,6 +1641,7 @@ export default function App() {
     setFocusTimer((previous) =>
       previous && previous.nodeId === nodeId ? null : previous
     );
+    setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -1419,21 +1662,25 @@ export default function App() {
       [nextTree.id]: progressFromTree(nextTree),
     }));
     setResourceUrls((previous) => seedResourceUrls([nextTree], previous));
+    setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
   }, []);
 
-  const handleSelectTree = useCallback((treeId: string) => {
-    setLibrary((previous) =>
-      previous.trees.some((tree) => tree.id === treeId)
-        ? { ...previous, activeTreeId: treeId }
-        : previous
-    );
-    setDrawerNodeId(null);
-    setSkillEditor(null);
-    setQuizNodeId(null);
-  }, []);
+  const handleSelectTree = useCallback(
+    (treeId: string) => {
+      setLibrary((previous) =>
+        previous.trees.some((tree) => tree.id === treeId)
+          ? { ...previous, activeTreeId: treeId }
+          : previous
+      );
+      closeActiveNode();
+      setSkillEditor(null);
+      setQuizNodeId(null);
+    },
+    [closeActiveNode]
+  );
 
   const handleDeleteTree = useCallback((treeId: string) => {
     setLibrary((previous) => {
@@ -1467,6 +1714,7 @@ export default function App() {
     setFocusTimer((previous) =>
       previous && previous.treeId === treeId ? null : previous
     );
+    setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -1484,6 +1732,7 @@ export default function App() {
         activeTreeId: sampleTree.id,
       };
     });
+    setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -1491,22 +1740,25 @@ export default function App() {
 
   const handleToggleWorldMap = useCallback(() => {
     setMainView((previous) => (previous === "world" ? "tree" : "world"));
-    setDrawerNodeId(null);
+    closeActiveNode();
     setSkillEditor(null);
     setQuizNodeId(null);
-  }, []);
+  }, [closeActiveNode]);
 
-  const handleEnterRealm = useCallback((treeId: string) => {
-    setLibrary((previous) =>
-      previous.trees.some((tree) => tree.id === treeId)
-        ? { ...previous, activeTreeId: treeId }
-        : previous
-    );
-    setMainView("tree");
-    setDrawerNodeId(null);
-    setSkillEditor(null);
-    setQuizNodeId(null);
-  }, []);
+  const handleEnterRealm = useCallback(
+    (treeId: string) => {
+      setLibrary((previous) =>
+        previous.trees.some((tree) => tree.id === treeId)
+          ? { ...previous, activeTreeId: treeId }
+          : previous
+      );
+      setMainView("tree");
+      closeActiveNode();
+      setSkillEditor(null);
+      setQuizNodeId(null);
+    },
+    [closeActiveNode]
+  );
 
   const handleRenameTree = useCallback((treeId: string, title: string) => {
     setLibrary((previous) => ({
@@ -1915,6 +2167,7 @@ export default function App() {
     setProgressByTree(backup.progressByTree);
     setResourceUrls(restoredResourceUrls);
     setProfile(backup.profile);
+    setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -1929,6 +2182,7 @@ export default function App() {
     setResourceUrls({});
     setProfile(loadProfile());
     setFocusTimer(null);
+    setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
@@ -1963,6 +2217,131 @@ export default function App() {
   const currentResourceUrl = drawerNodeId
     ? (resourceUrls[`${activeTree.id}:${drawerNodeId}`] ?? "")
     : "";
+
+  const minimizedEntries = openNodes.filter(
+    (entry) => entry.nodeId !== drawerNodeId
+  );
+
+  const removeOpenNode = useCallback(
+    (nodeId: string) => {
+      setOpenNodes((previous) =>
+        previous.filter((entry) => entry.nodeId !== nodeId)
+      );
+      if (drawerNodeId === nodeId) setDrawerNodeId(null);
+    },
+    [drawerNodeId]
+  );
+
+  const restoreOpenNode = useCallback(
+    (nodeId: string) => {
+      const entry = openNodes.find((item) => item.nodeId === nodeId);
+      if (!entry) return;
+      setLibrary((previous) =>
+        previous.trees.some((treeItem) => treeItem.id === entry.treeId)
+          ? { ...previous, activeTreeId: entry.treeId }
+          : previous
+      );
+      setDrawerNodeId(nodeId);
+    },
+    [openNodes]
+  );
+
+  const openNode = useCallback(
+    (nodeId: string) => {
+      const existing = openNodes.find((entry) => entry.nodeId === nodeId);
+      if (existing) {
+        setPendingOpenNode(null);
+        restoreOpenNode(nodeId);
+        return;
+      }
+
+      const liveNode = tree.nodes.find((node) => node.id === nodeId);
+      if (!liveNode) return;
+
+      const entry: OpenNodeEntry = {
+        nodeId,
+        treeId: activeTree.id,
+        treeTitle: activeTree.title,
+        nodeSnapshot: liveNode,
+        resourceUrl: resourceUrls[`${activeTree.id}:${nodeId}`] ?? "",
+      };
+
+      if (openNodes.length >= MAX_OPEN_NODES) {
+        setPendingOpenNode(entry);
+        return;
+      }
+
+      setOpenNodes((previous) => [...previous, entry]);
+      setDrawerNodeId(nodeId);
+    },
+    [
+      activeTree.id,
+      activeTree.title,
+      openNodes,
+      resourceUrls,
+      restoreOpenNode,
+      tree.nodes,
+    ]
+  );
+
+  const handleCanvasNodeClick = useCallback(
+    (nodeId: string) => {
+      if (drawerNodeId === nodeId) {
+        if (isNodeMinimized) {
+          restoreOpenNode(nodeId);
+        } else {
+          removeOpenNode(nodeId);
+        }
+        return;
+      }
+      openNode(nodeId);
+    },
+    [
+      drawerNodeId,
+      isNodeMinimized,
+      openNode,
+      removeOpenNode,
+      restoreOpenNode,
+    ]
+  );
+
+  const handleMinimizeNode = useCallback(() => {
+    if (drawerNodeId) {
+      setOpenNodes((previous) =>
+        previous.map((entry) =>
+          entry.nodeId === drawerNodeId
+            ? {
+                ...entry,
+                nodeSnapshot: currentNode ?? entry.nodeSnapshot,
+                resourceUrl: currentResourceUrl,
+                treeId: activeTree.id,
+                treeTitle: activeTree.title,
+              }
+            : entry
+        )
+      );
+    }
+    setDrawerNodeId(null);
+  }, [
+    activeTree.id,
+    activeTree.title,
+    currentNode,
+    currentResourceUrl,
+    drawerNodeId,
+  ]);
+
+  const handleReplaceOpenNode = useCallback(
+    (replaceNodeId: string) => {
+      if (!pendingOpenNode) return;
+      setOpenNodes((previous) => [
+        ...previous.filter((entry) => entry.nodeId !== replaceNodeId),
+        pendingOpenNode,
+      ]);
+      setDrawerNodeId(pendingOpenNode.nodeId);
+      setPendingOpenNode(null);
+    },
+    [pendingOpenNode]
+  );
   const editorNode =
     skillEditor?.mode === "edit"
       ? (activeTree.nodes.find((node) => node.id === skillEditor.nodeId) ??
@@ -1980,6 +2359,16 @@ export default function App() {
     activeTree.nodes.length > 0 &&
     completedCount === activeTree.nodes.length;
   const rustyCount = tree.nodes.filter(isNodeRusty).length;
+  const totalTreeXp = useMemo(
+    () => activeTree.nodes.reduce((sum, node) => sum + node.xp, 0),
+    [activeTree.nodes]
+  );
+  const realmBounty = getRealmCompletionBonus(activeTree.nodes.length);
+  const realmBountyClaimed = Boolean(
+    (profile.claimedRealmBonuses ?? {})[activeTree.id]
+  );
+  const realmComplete =
+    activeTree.nodes.length > 0 && completedCount === activeTree.nodes.length;
   const atmospherePaused =
     shopOpen ||
     lorebookOpen ||
@@ -2007,6 +2396,13 @@ export default function App() {
         completed={completedCount}
         total={activeTree.nodes.length}
         xp={totalXp}
+        treeXp={totalTreeXp}
+        realmBounty={realmBounty}
+        realmBountyClaimed={realmBountyClaimed}
+        realmComplete={realmComplete}
+        onClaimRealmBounty={() =>
+          claimRealmBounty(activeTree.id, activeTree.title, activeTree.nodes.length)
+        }
         onSelectTree={handleSelectTree}
         onDeleteTree={handleDeleteTree}
         onLoadSampleTree={handleLoadSampleTree}
@@ -2038,6 +2434,13 @@ export default function App() {
               onDeleteTree={handleDeleteTree}
               onPrestigeTree={handlePrestigeTree}
               onCreateTree={() => setGenerateOpen(true)}
+              claimedRealmBonuses={profile.claimedRealmBonuses ?? {}}
+              onClaimRealmBounty={(treeId) => {
+                const target = library.trees.find((t) => t.id === treeId);
+                if (target) {
+                  claimRealmBounty(target.id, target.title, target.nodes.length);
+                }
+              }}
             />
           </Suspense>
         ) : (
@@ -2046,19 +2449,27 @@ export default function App() {
           {isMobile && mobilePane === "feed" ? (
             <MobileQuestFeed
               tree={tree}
-              onOpenNode={(nodeId) => setDrawerNodeId(nodeId)}
+              onOpenNode={openNode}
               onNewTree={() => setGenerateOpen(true)}
               onShowMap={() => setMobilePane("map")}
+              realmBounty={realmBounty}
+              realmBountyClaimed={realmBountyClaimed}
+              realmComplete={realmComplete}
+              onClaimRealmBounty={() =>
+                claimRealmBounty(
+                  activeTree.id,
+                  activeTree.title,
+                  activeTree.nodes.length
+                )
+              }
             />
           ) : (
             <>
               <TreeCanvas
                 tree={tree}
                 nodePositions={nodePositions}
-                onNodeClick={(nodeId) => {
-                  setDrawerNodeId((prev) => (prev === nodeId ? null : nodeId));
-                }}
-                onNodeOpen={(nodeId) => setDrawerNodeId(nodeId)}
+                onNodeClick={handleCanvasNodeClick}
+                onNodeOpen={openNode}
                 onConnectNodes={handleConnectNodes}
                 onDisconnectNodes={handleDisconnectNodes}
                 onOpenLorebook={() => setLorebookOpen(true)}
@@ -2072,6 +2483,10 @@ export default function App() {
                 equippedFrame={profile.equippedFrame ?? "classic"}
                 equippedEdge={profile.equippedEdge ?? "dashed-pulse"}
                 atmospherePaused={atmospherePaused}
+                onNodeMove={handleMoveNode}
+                recentCompletedNodeId={
+                  progress.completed[progress.completed.length - 1] ?? null
+                }
               />
               <button
                 onClick={() => setSkillEditor({ mode: "create" })}
@@ -2092,78 +2507,181 @@ export default function App() {
             </>
           )}
         </div>
-        <NodeDrawer
-          key={drawerNodeId ?? "closed"}
-          node={currentNode ?? null}
-          tree={tree}
-          isOpen={drawerNodeId !== null}
-          onClose={() => setDrawerNodeId(null)}
-          onSaveNotes={(notes) => {
-            if (drawerNodeId) handleSaveNotes(drawerNodeId, notes);
-          }}
-          onAddLink={(link) => {
-            if (drawerNodeId) handleAddLink(drawerNodeId, link);
-          }}
-          onRemoveLink={(link) => {
-            if (drawerNodeId) handleRemoveLink(drawerNodeId, link);
-          }}
-          onAddSubQuest={(text) => {
-            if (drawerNodeId) handleAddSubQuest(drawerNodeId, text);
-          }}
-          onToggleSubQuest={(subQuestId) => {
-            if (drawerNodeId) handleToggleSubQuest(drawerNodeId, subQuestId);
-          }}
-          onDeleteSubQuest={(subQuestId) => {
-            if (drawerNodeId) handleDeleteSubQuest(drawerNodeId, subQuestId);
-          }}
-          onFeynmanPassed={() => {
-            if (drawerNodeId) handleFeynmanPassed(drawerNodeId);
-          }}
-          onAiRecallActivity={() =>
-            updateDailyQuest((quest) => ({
-              ...quest,
-              recall: quest.recall + 1,
-            }))
-          }
-          onSaveRecallCards={(cards) => {
-            if (drawerNodeId) handleSaveRecallCards(drawerNodeId, cards);
-          }}
-          focusTimer={focusTimer}
-          onStartFocusTimer={(minutes) => {
-            if (drawerNodeId) handleFocusTimerStart(drawerNodeId, minutes);
-          }}
-          onPauseFocusTimer={handleFocusTimerPause}
-          onResumeFocusTimer={handleFocusTimerResume}
-          onResetFocusTimer={handleFocusTimerReset}
-          resourceUrl={currentResourceUrl}
-          onSaveResourceUrl={handleSaveResourceUrl}
-          onEditSkill={() => {
-            if (drawerNodeId) {
-              setSkillEditor({ mode: "edit", nodeId: drawerNodeId });
-            }
-          }}
-          onToggleBoss={() => {
-            if (drawerNodeId) handleToggleBoss(drawerNodeId);
-          }}
-          onDeleteSkill={() => {
-            if (drawerNodeId) handleDeleteNode(drawerNodeId);
-          }}
-          onChallenge={() => {
-            if (drawerNodeId) setQuizNodeId(drawerNodeId);
-          }}
-          onReforge={() => {
-            if (drawerNodeId) handleReforge(drawerNodeId);
-          }}
-          onMarkComplete={() => {
-            if (drawerNodeId) handleMarkComplete(drawerNodeId);
-          }}
-          isCompleted={completedSet.has(drawerNodeId ?? "")}
-          isLocked={currentNode?.status === "Locked"}
-          nestedModalOpen={quizNodeId !== null || skillEditor !== null}
-        />
+        {openNodes.map((entry) => {
+          const isActive = entry.nodeId === drawerNodeId;
+          const entryNode = isActive
+            ? currentNode
+            : entry.nodeSnapshot;
+          const entryTree = isActive
+            ? tree
+            : (library.trees.find((item) => item.id === entry.treeId) ?? tree);
+          const entryResourceUrl = isActive
+            ? currentResourceUrl
+            : (resourceUrls[`${entry.treeId}:${entry.nodeId}`] ??
+              entry.resourceUrl);
+
+          if (!entryNode) return null;
+
+          return (
+            <NodeDrawer
+              key={entry.nodeId}
+              node={entryNode}
+              tree={entryTree}
+              isOpen
+              onClose={() => removeOpenNode(entry.nodeId)}
+              isMinimized={!isActive}
+              onMinimize={handleMinimizeNode}
+              onSaveNotes={(notes) => {
+                if (drawerNodeId) handleSaveNotes(drawerNodeId, notes);
+              }}
+              onAddLink={(link) => {
+                if (drawerNodeId) handleAddLink(drawerNodeId, link);
+              }}
+              onRemoveLink={(link) => {
+                if (drawerNodeId) handleRemoveLink(drawerNodeId, link);
+              }}
+              onAddSubQuest={(text) => {
+                if (drawerNodeId) handleAddSubQuest(drawerNodeId, text);
+              }}
+              onToggleSubQuest={(subQuestId) => {
+                if (drawerNodeId) handleToggleSubQuest(drawerNodeId, subQuestId);
+              }}
+              onDeleteSubQuest={(subQuestId) => {
+                if (drawerNodeId) handleDeleteSubQuest(drawerNodeId, subQuestId);
+              }}
+              onFeynmanPassed={() => {
+                if (drawerNodeId) handleFeynmanPassed(drawerNodeId);
+              }}
+              onAiRecallActivity={() =>
+                updateDailyQuest((quest) => ({
+                  ...quest,
+                  recall: quest.recall + 1,
+                }))
+              }
+              onSaveRecallCards={(cards) => {
+                if (drawerNodeId) handleSaveRecallCards(drawerNodeId, cards);
+              }}
+              focusTimer={focusTimer}
+              onStartFocusTimer={(minutes) => {
+                if (drawerNodeId) handleFocusTimerStart(drawerNodeId, minutes);
+              }}
+              onPauseFocusTimer={handleFocusTimerPause}
+              onResumeFocusTimer={handleFocusTimerResume}
+              onResetFocusTimer={handleFocusTimerReset}
+              resourceUrl={entryResourceUrl}
+              onSaveResourceUrl={handleSaveResourceUrl}
+              onEditSkill={() => {
+                if (drawerNodeId) {
+                  setSkillEditor({ mode: "edit", nodeId: drawerNodeId });
+                }
+              }}
+              onToggleBoss={() => {
+                if (drawerNodeId) handleToggleBoss(drawerNodeId);
+              }}
+              onDeleteSkill={() => {
+                if (drawerNodeId) handleDeleteNode(drawerNodeId);
+              }}
+              onChallenge={() => {
+                if (drawerNodeId) setQuizNodeId(drawerNodeId);
+              }}
+              onReforge={() => {
+                if (drawerNodeId) handleReforge(drawerNodeId);
+              }}
+              onMarkComplete={() => {
+                if (drawerNodeId) handleMarkComplete(drawerNodeId);
+              }}
+              isCompleted={entryNode.status === "Completed"}
+              isLocked={entryNode.status === "Locked"}
+              nestedModalOpen={quizNodeId !== null || skillEditor !== null}
+            />
+          );
+        })}
           </>
         )}
       </div>
+
+      {minimizedEntries.length > 0 && (
+        <div className="fixed right-3 z-[55] flex max-w-[calc(100vw-1.5rem)] flex-col items-end gap-1.5 bottom-[calc(64px+env(safe-area-inset-bottom))] md:bottom-4 md:right-4">
+          {minimizedEntries.map((entry) => (
+            <div
+              key={entry.nodeId}
+              className="flex max-w-full items-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel/95 p-1 shadow-2xl backdrop-blur"
+            >
+              <button
+                onClick={() => restoreOpenNode(entry.nodeId)}
+                className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-rpg-panel-hover"
+                title="Restore minimized node"
+              >
+                <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+                  <PlayCircle className="h-3.5 w-3.5" />
+                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-rpg-success" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block max-w-[150px] truncate text-[10px] font-bold text-rpg-text">
+                    {entry.nodeSnapshot.title}
+                  </span>
+                  <span className="block max-w-[150px] truncate text-[8px] text-rpg-text-dimmed">
+                    {entry.treeTitle}
+                  </span>
+                </span>
+                {focusTimer?.isRunning &&
+                  focusTimer.nodeId === entry.nodeId && (
+                    <span className="shrink-0 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-1.5 py-0.5 font-mono text-[9px] font-bold text-rpg-warning">
+                      {formatTimerClock(focusTimer.secondsLeft)}
+                    </span>
+                  )}
+              </button>
+              <button
+                onClick={() => removeOpenNode(entry.nodeId)}
+                aria-label="Close minimized node"
+                title="Close node"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-red/10 hover:text-red-400"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {pendingOpenNode && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-rpg-warning/40 bg-rpg-panel p-4 shadow-2xl">
+            <h3 className="text-sm font-bold text-rpg-text">
+              5 nodes are already open
+            </h3>
+            <p className="mt-1 text-[10px] leading-relaxed text-rpg-text-dimmed">
+              Choose one to replace with “
+              {pendingOpenNode.nodeSnapshot.title}”, or cancel.
+            </p>
+            <div className="mt-3 space-y-1.5">
+              {openNodes.map((entry) => (
+                <button
+                  key={entry.nodeId}
+                  onClick={() => handleReplaceOpenNode(entry.nodeId)}
+                  className="flex w-full items-center gap-2 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-2.5 text-left transition hover:border-rpg-warning/50 hover:bg-rpg-warning/10"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[11px] font-bold text-rpg-text">
+                      {entry.nodeSnapshot.title}
+                    </span>
+                    <span className="block truncate text-[9px] text-rpg-text-dimmed">
+                      {entry.treeTitle}
+                    </span>
+                  </span>
+                  <X className="h-3.5 w-3.5 shrink-0 text-rpg-text-dimmed" />
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={() => setPendingOpenNode(null)}
+              className="mt-3 w-full rounded-lg border border-rpg-border bg-rpg-panel/60 px-3 py-2.5 text-[11px] font-bold text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       <nav
         className="fixed inset-x-0 bottom-0 z-40 border-t border-rpg-border bg-rpg-panel/95 backdrop-blur md:hidden"
@@ -2317,6 +2835,17 @@ export default function App() {
           <ChangelogModal
             isOpen={changelogOpen}
             onClose={handleCloseChangelog}
+          />
+        )}
+
+        {realmCelebration && (
+          <RealmConqueredModal
+            treeTitle={realmCelebration.treeTitle}
+            xp={realmCelebration.xp}
+            nodeCount={realmCelebration.nodeCount}
+            spendableXp={profile.spendableXp ?? 0}
+            level={getLevel(profile.lifetimeXp)}
+            onClose={() => setRealmCelebration(null)}
           />
         )}
       </Suspense>

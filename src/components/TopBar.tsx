@@ -18,6 +18,7 @@ import {
   ScrollText,
   Trash2,
   TreePine,
+  Trophy,
   Upload,
   Volume2,
   VolumeX,
@@ -50,6 +51,11 @@ interface TopBarProps {
   completed: number;
   total: number;
   xp: number;
+  treeXp: number;
+  realmBounty: number;
+  realmBountyClaimed: boolean;
+  realmComplete: boolean;
+  onClaimRealmBounty: () => void;
   onSelectTree: (treeId: string) => void;
   onDeleteTree: (treeId: string) => void;
   onLoadSampleTree: () => void;
@@ -83,6 +89,11 @@ export default function TopBar({
   completed,
   total,
   xp,
+  treeXp,
+  realmBounty,
+  realmBountyClaimed,
+  realmComplete,
+  onClaimRealmBounty,
   onSelectTree,
   onDeleteTree,
   onLoadSampleTree,
@@ -244,7 +255,9 @@ export default function TopBar({
         <span className="truncate font-bold text-rpg-text-dimmed">
           {completed} / {total} · {percent}%
         </span>
-        <span className="shrink-0 font-bold text-rpg-accent">{xp} XP</span>
+        <span className="shrink-0 font-bold text-rpg-accent">
+          {xp.toLocaleString()} / {treeXp.toLocaleString()} XP
+        </span>
       </div>
       <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full border border-rpg-border bg-rpg-panel/40">
         <div
@@ -380,6 +393,28 @@ export default function TopBar({
         {/* Center: progress + live status */}
         <div className="hidden min-w-0 flex-1 items-center justify-center gap-2 px-1 md:flex">
           {progressBlock}
+          {realmBounty > 0 &&
+            (realmBountyClaimed ? (
+              <span className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-success/40 bg-rpg-success/10 px-2 py-1.5 text-[10px] font-bold text-rpg-success">
+                ✓ Bounty Claimed
+              </span>
+            ) : realmComplete ? (
+              <button
+                onClick={onClaimRealmBounty}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/60 bg-rpg-warning/15 px-2.5 py-1.5 text-[10px] font-bold text-rpg-warning shadow-[0_0_18px_var(--color-rpg-warning-glow)] transition hover:bg-rpg-warning/25"
+              >
+                <Trophy className="h-3 w-3" />
+                Claim +{realmBounty.toLocaleString()} XP
+              </button>
+            ) : (
+              <span
+                title={`Complete all ${total} skills in this realm to earn +${realmBounty.toLocaleString()} bonus XP`}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[10px] font-bold text-rpg-text-dimmed"
+              >
+                <Trophy className="h-3 w-3 text-rpg-warning" />+
+                {realmBounty.toLocaleString()} XP
+              </span>
+            ))}
           {doubleXpRemaining > 0 && (
             <span className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/50 bg-rpg-warning/10 px-2 py-1.5 text-[10px] font-bold text-rpg-warning">
               <Zap className="h-3 w-3" />

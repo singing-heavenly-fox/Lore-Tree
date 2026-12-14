@@ -413,7 +413,7 @@ async function fetchPlaylistFromDataApi(
     }
 
     pageToken = itemsData.nextPageToken ?? "";
-    if (!pageToken || collected.length >= 100) break;
+    if (!pageToken || collected.length >= 300) break;
   }
 
   if (collected.length === 0) {
@@ -423,7 +423,7 @@ async function fetchPlaylistFromDataApi(
   const durationById = new Map<string, number>();
   const videoIds = [...new Set(collected.map((item) => item.videoId))].slice(
     0,
-    100
+    300
   );
 
   for (let index = 0; index < videoIds.length; index += 50) {
@@ -512,8 +512,8 @@ async function fetchPlaylistFromHtml(
     continuationToken &&
     apiKey &&
     clientVersion &&
-    videos.length < 100 &&
-    pageCount < 4
+    videos.length < 300 &&
+    pageCount < 8
   ) {
     try {
       const continuationResponse = await fetch(
@@ -683,7 +683,7 @@ export async function fetchPlaylist(
     }
   }
 
-  videos = videos.slice(0, 100);
+  videos = videos.slice(0, 300);
   const truncatedAt15 = source === "rss";
 
   if (videos.length === 0) {

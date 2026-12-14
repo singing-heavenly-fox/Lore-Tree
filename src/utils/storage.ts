@@ -1,5 +1,9 @@
 // Save/load the tree library, progress & notes from localStorage
-import type { SkillTree, UserProgress } from "../types/tree";
+import type {
+  RealmBonusClaims,
+  SkillTree,
+  UserProgress,
+} from "../types/tree";
 import { normalizeSkillTree } from "./tree";
 import { DEFAULT_THEME_ID } from "./themes";
 import { DEFAULT_PATTERN_ID } from "./patterns";
@@ -60,6 +64,7 @@ export interface Profile {
   equippedTitle: string;
   ownedSigils: string[];
   equippedSigil: string;
+  claimedRealmBonuses?: RealmBonusClaims;
   consumables: {
     doubleXpElixirs: number;
     grandWhetstones: number;
@@ -92,6 +97,7 @@ function createDefaultProfile(): Profile {
     equippedTitle: "novice",
     ownedSigils: ["sapling"],
     equippedSigil: "sapling",
+    claimedRealmBonuses: {},
     consumables: {
       doubleXpElixirs: 0,
       grandWhetstones: 0,
@@ -172,15 +178,23 @@ function normalizeProgress(value: unknown): UserProgress | null {
     Array.isArray(parsed.completed) ||
     typeof parsed.xp === "number" ||
     parsed.notes !== undefined ||
-    parsed.links !== undefined;
+    parsed.links !== undefined ||
+    parsed.timeSpentMs !== undefined;
 
   if (!looksLikeProgress) return null;
 
   return {
+    ...parsed,
     completed: Array.isArray(parsed.completed) ? parsed.completed : [],
     xp: typeof parsed.xp === "number" ? parsed.xp : 0,
     notes: parsed.notes ?? {},
     links: parsed.links ?? {},
+    timeSpentMs:
+      typeof parsed.timeSpentMs === "number" &&
+      Number.isFinite(parsed.timeSpentMs) &&
+      parsed.timeSpentMs >= 0
+        ? Math.floor(parsed.timeSpentMs)
+        : 0,
   };
 }
 
@@ -302,6 +316,40 @@ function normalizeDailyActivity(value: unknown): Record<string, number> {
   return activity;
 }
 
+function normalizeRealmBonusClaims(value: unknown): RealmBonusClaims {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+
+  const claims: RealmBonusClaims = {};
+  for (const [treeId, entry] of Object.entries(
+    value as Record<string, unknown>
+  )) {
+    if (!treeId || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    const xp =
+      typeof record.xp === "number" &&
+      Number.isFinite(record.xp) &&
+      record.xp >= 0
+        ? Math.floor(record.xp)
+        : 0;
+    const claimedAt =
+      typeof record.claimedAt === "number" &&
+      Number.isFinite(record.claimedAt) &&
+      record.claimedAt > 0
+        ? Math.floor(record.claimedAt)
+        : 0;
+    const nodeCount =
+      typeof record.nodeCount === "number" &&
+      Number.isFinite(record.nodeCount) &&
+      record.nodeCount >= 0
+        ? Math.floor(record.nodeCount)
+        : 0;
+    claims[treeId] = { xp, claimedAt, nodeCount };
+  }
+  return claims;
+}
+
 function normalizeProfile(value: unknown): Profile {
   const fallback = createDefaultProfile();
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -373,6 +421,8 @@ function normalizeProfile(value: unknown): Profile {
   const ownedSigils = normalizeOwned(parsed.ownedSigils, "sapling");
 
   return {
+    // Preserve unknown/future fields so backups never lose data on save.
+    ...parsed,
     lifetimeXp:
       typeof parsed.lifetimeXp === "number" &&
       Number.isFinite(parsed.lifetimeXp) &&
@@ -475,6 +525,9 @@ function normalizeProfile(value: unknown): Profile {
     ),
     ownedSigils,
     equippedSigil: pickEquipped(ownedSigils, parsed.equippedSigil, "sapling"),
+    claimedRealmBonuses: normalizeRealmBonusClaims(
+      parsed.claimedRealmBonuses
+    ),
     consumables: {
       doubleXpElixirs:
         typeof parsed.consumables?.doubleXpElixirs === "number" &&
