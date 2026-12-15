@@ -5,6 +5,7 @@ import {
   hasSubstantialNotes,
   normalizeSkillTree,
 } from "./tree";
+import { stripNoteFormatting } from "./markdown";
 import { pruneTreePrerequisites } from "./layout";
 import {
   isOnlyYouTubePlaylistUrl,
@@ -1498,7 +1499,9 @@ export async function generateNodeQuiz(
     `Tree: ${treeTitle}`,
     `Skill: ${node.title}`,
     `Summary: ${node.description || "No summary provided."}`,
-    `User notes: ${node.notes.trim() || "No user notes."}`,
+    `User notes: ${
+      stripNoteFormatting(node.notes).trim() || "No user notes."
+    }`,
   ].join("\n");
 
   const parsed = await requestStructuredJson({
@@ -1638,7 +1641,9 @@ async function requestNodeJson(
   const nodeContext = [
     `Skill: ${node.title}`,
     `Summary: ${node.description || "No summary provided."}`,
-    `User notes: ${node.notes.trim() || "No user notes."}`,
+    `User notes: ${
+      stripNoteFormatting(node.notes).trim() || "No user notes."
+    }`,
   ].join("\n");
 
   return requestStructuredJson({
@@ -1782,7 +1787,7 @@ export async function generateRecallCards(
 
     const parsed = await requestStructuredJson({
       systemPrompt: NOTES_RECALL_SYSTEM_PROMPT,
-      userText: `User notes ONLY:\n${node.notes.trim()}`,
+      userText: `User notes ONLY:\n${stripNoteFormatting(node.notes).trim()}`,
       maxOutputTokens: 2048,
       temperature: 0.6,
     });
@@ -1876,7 +1881,9 @@ export async function generateFeynmanFeedback(
   const userText = [
     `Skill: ${node.title}`,
     `Summary: ${node.description || "No summary provided."}`,
-    `User notes: ${node.notes.trim() || "No user notes."}`,
+    `User notes: ${
+      stripNoteFormatting(node.notes).trim() || "No user notes."
+    }`,
     `Learner explanation:\n${trimmedExplanation}`,
   ].join("\n\n");
 

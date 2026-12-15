@@ -54,7 +54,6 @@ import {
 import type { GenerationStats } from "./utils/aiGenerator";
 import type { ShopItemKind } from "./data/shopCatalog";
 import TreeCanvas from "./components/TreeCanvas";
-import NodeDrawer from "./components/NodeDrawer";
 import TopBar from "./components/TopBar";
 import MobileQuestFeed from "./components/MobileQuestFeed";
 import OpeningAnimation from "./components/OpeningAnimation";
@@ -74,6 +73,7 @@ import {
 
 // Modals and the world map are only needed on demand, so keep them out of the
 // initial bundle.
+const NodeDrawer = lazy(() => import("./components/NodeDrawer"));
 const GenerateModal = lazy(() => import("./components/GenerateModal"));
 const LorebookModal = lazy(() => import("./components/LorebookModal"));
 const WorldMap = lazy(() => import("./components/WorldMap"));
@@ -643,29 +643,29 @@ export default function App() {
     });
   }, [activeTree.nodes, completedSet, progress.notes, progress.links]);
 
-  const tree: SkillTree = {
-    id: activeTree.id,
-    title: activeTree.title,
-    nodes: nodesWithStatus,
-    edges: activeTree.edges,
-  };
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization
+  const tree: SkillTree = useMemo(
+    () => ({
+      id: activeTree.id,
+      title: activeTree.title,
+      nodes: nodesWithStatus,
+      edges: activeTree.edges,
+    }),
+    [activeTree.id, activeTree.title, activeTree.edges, nodesWithStatus]
+  );
 
   // Re-run Dagre only when the tree structure changes (not on progress changes)
   const nodePositions = useMemo(() => {
     // Referencing the nonce intentionally forces a fresh Dagre pass when the
     // user clicks Auto-Layout.
     void layoutNonce;
-    const positioned = layoutTree(activeTree);
     const saved = new Map<string, { x: number; y: number }>();
 
     // Legacy tree-level positions first, then per-node positions take priority.
     for (const [nodeId, position] of Object.entries(
       activeTree.nodePositions ?? {}
     )) {
-      if (
-        Number.isFinite(position.x) &&
-        Number.isFinite(position.y)
-      ) {
+      if (Number.isFinite(position.x) && Number.isFinite(position.y)) {
         saved.set(nodeId, position);
       }
     }
@@ -679,8 +679,22 @@ export default function App() {
       }
     }
 
+    // Skip the full Dagre pass when every node already has a manual position.
+    const allSaved =
+      activeTree.nodes.length > 0 &&
+      activeTree.nodes.every((node) => saved.has(node.id));
+    const dagreById = new Map<string, { x: number; y: number }>();
+    if (!allSaved) {
+      for (const position of layoutTree(activeTree)) {
+        dagreById.set(position.id, { x: position.x, y: position.y });
+      }
+    }
+
     return Object.fromEntries(
-      positioned.map((p) => [p.id, saved.get(p.id) ?? { x: p.x, y: p.y }])
+      activeTree.nodes.map((node) => [
+        node.id,
+        saved.get(node.id) ?? dagreById.get(node.id) ?? { x: 0, y: 0 },
+      ])
     );
   }, [activeTree, layoutNonce]);
 
@@ -2369,6 +2383,12 @@ export default function App() {
   );
   const realmComplete =
     activeTree.nodes.length > 0 && completedCount === activeTree.nodes.length;
+  const handleOpenLorebook = useCallback(() => setLorebookOpen(true), []);
+  const handlePrestigeActiveTree = useCallback(
+    () => handlePrestigeTree(activeTree.id),
+    [activeTree.id, handlePrestigeTree]
+  );
+
   const atmospherePaused =
     shopOpen ||
     lorebookOpen ||
@@ -2472,12 +2492,12 @@ export default function App() {
                 onNodeOpen={openNode}
                 onConnectNodes={handleConnectNodes}
                 onDisconnectNodes={handleDisconnectNodes}
-                onOpenLorebook={() => setLorebookOpen(true)}
+                onOpenLorebook={handleOpenLorebook}
                 focusRequest={focusRequest}
                 onAutoLayout={handleAutoLayout}
                 layoutNonce={layoutNonce}
                 canPrestige={canPrestige}
-                onPrestige={() => handlePrestigeTree(activeTree.id)}
+                onPrestige={handlePrestigeActiveTree}
                 activeTheme={profile.activeTheme}
                 activePattern={profile.activePattern}
                 equippedFrame={profile.equippedFrame ?? "classic"}
@@ -2507,6 +2527,7 @@ export default function App() {
             </>
           )}
         </div>
+        <Suspense fallback={null}>
         {openNodes.map((entry) => {
           const isActive = entry.nodeId === drawerNodeId;
           const entryNode = isActive
@@ -2596,6 +2617,7 @@ export default function App() {
             />
           );
         })}
+        </Suspense>
           </>
         )}
       </div>

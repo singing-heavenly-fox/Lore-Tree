@@ -338,9 +338,9 @@ function CanvasAtmosphere({
 
     const container = containerRef.current;
 
-    const resize = () => {
+    const applyResize = () => {
       const rect = container?.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
       width = Math.max(1, rect?.width || canvas.clientWidth || 1);
       height = Math.max(1, rect?.height || canvas.clientHeight || 1);
       canvas.width = Math.floor(width * dpr);
@@ -349,19 +349,26 @@ function CanvasAtmosphere({
       particles = createParticles(width, height, effect, preset);
     };
 
-    resize();
+    applyResize();
+
+    let resizeFrame = 0;
+    const scheduleResize = () => {
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(applyResize);
+    };
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined" && container) {
-      observer = new ResizeObserver(resize);
+      observer = new ResizeObserver(scheduleResize);
       observer.observe(container);
     } else {
-      window.addEventListener("resize", resize);
+      window.addEventListener("resize", scheduleResize);
     }
 
     const cleanupResize = () => {
+      cancelAnimationFrame(resizeFrame);
       observer?.disconnect();
-      window.removeEventListener("resize", resize);
+      window.removeEventListener("resize", scheduleResize);
     };
 
     if (!fxEnabled || paused) {

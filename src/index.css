@@ -936,6 +936,226 @@ select:focus-visible {
   font-size: 0.8em;
 }
 
+.md-bg {
+  background: var(--md-bg);
+  border: 1px solid var(--md-bg-border);
+  border-radius: 0.3rem;
+  padding: 0 0.18rem;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.md-highlight {
+  background: var(--color-rpg-accent-glow);
+  border-radius: 0.25rem;
+  padding: 0 0.15rem;
+  color: inherit;
+}
+
+.md-table-wrap {
+  margin: 0.8rem 0;
+  overflow-x: auto;
+  border: 1px solid var(--color-rpg-border);
+  border-radius: 0.65rem;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.md-table th,
+.md-table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--color-rpg-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table th {
+  background: var(--color-rpg-panel);
+  color: var(--color-rpg-text);
+  font-weight: 700;
+}
+
+.md-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.md-callout {
+  margin: 0.8rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-rpg-border);
+  border-left-width: 3px;
+  border-radius: 0.65rem;
+  background: var(--color-rpg-panel);
+}
+
+.md-callout-def {
+  border-left-color: var(--color-rpg-accent);
+}
+.md-callout-tip {
+  border-left-color: var(--color-rpg-success);
+}
+.md-callout-warn,
+.md-callout-exam {
+  border-left-color: var(--color-rpg-warning);
+}
+.md-callout-note {
+  border-left-color: var(--color-rpg-text-dimmed);
+}
+
+.md-callout-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.35rem;
+}
+
+.md-callout-badge {
+  border: 1px solid var(--color-rpg-border);
+  border-radius: 999px;
+  padding: 0.05rem 0.4rem;
+  color: var(--color-rpg-text);
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.md-callout-title {
+  color: var(--color-rpg-text);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.md-callout-body > :first-child {
+  margin-top: 0;
+}
+.md-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.md-spoiler {
+  margin: 0.8rem 0;
+  border: 1px solid var(--color-rpg-border);
+  border-radius: 0.65rem;
+  background: var(--color-rpg-panel);
+  overflow: hidden;
+}
+
+.md-spoiler summary {
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.7rem;
+  color: var(--color-rpg-text);
+  font-size: 0.72rem;
+  font-weight: 700;
+  list-style: none;
+}
+
+.md-spoiler summary::-webkit-details-marker {
+  display: none;
+}
+
+.md-spoiler-chevron {
+  transition: transform 0.2s ease;
+}
+
+.md-spoiler[open] .md-spoiler-chevron {
+  transform: rotate(180deg);
+}
+
+.md-spoiler-body {
+  padding: 0 0.7rem 0.7rem;
+}
+
+.md-code-block {
+  margin: 0.8rem 0;
+  overflow: hidden;
+  border: 1px solid var(--color-rpg-border);
+  border-radius: 0.65rem;
+}
+
+.md-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 0.55rem;
+  border-bottom: 1px solid var(--color-rpg-border);
+  background: var(--color-rpg-panel);
+}
+
+.md-code-lang {
+  color: var(--color-rpg-text-dimmed);
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.md-copy {
+  cursor: pointer;
+  border: 1px solid var(--color-rpg-border);
+  border-radius: 0.3rem;
+  background: var(--color-rpg-bg);
+  padding: 0.05rem 0.4rem;
+  color: var(--color-rpg-text-dimmed);
+  font-size: 0.58rem;
+  font-weight: 700;
+}
+
+.md-copy:hover {
+  color: var(--color-rpg-text);
+  border-color: var(--color-rpg-border-hover);
+}
+
+.md-code {
+  margin: 0;
+  overflow-x: auto;
+  background: var(--color-rpg-bg);
+  padding: 0.8rem;
+}
+
+.md-task {
+  margin-right: 0.3rem;
+  accent-color: var(--color-rpg-accent);
+}
+
+.md-task-done {
+  color: var(--color-rpg-text-dimmed);
+  text-decoration: line-through;
+}
+
+.md-divider {
+  margin: 1rem 0;
+  border: 0;
+  border-top: 1px solid var(--color-rpg-border);
+}
+
+.md-list {
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+
+ol.md-list {
+  list-style: decimal;
+}
+
+.md-list .md-list {
+  margin-top: 0.25rem;
+}
+
+.notes-preview pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .notes-preview pre.md-code {
   position: relative;
   margin: 0.8rem 0;

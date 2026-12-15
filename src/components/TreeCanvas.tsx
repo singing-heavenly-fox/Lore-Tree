@@ -1042,10 +1042,12 @@ function TreeCanvasInner({
   );
 }
 
-export default function TreeCanvas(props: TreeCanvasProps) {
+function TreeCanvas(props: TreeCanvasProps) {
   return (
     <ReactFlowProvider>
       <TreeCanvasInner {...props} />
     </ReactFlowProvider>
   );
 }
+
+export default memo(TreeCanvas);

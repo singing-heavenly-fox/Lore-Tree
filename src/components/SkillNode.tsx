@@ -10,38 +10,40 @@ interface SkillNodeProps {
   data: { label: string; node: SkillNode; frame?: string };
 }
 
+const STATUS_CONFIG: Record<
+  SkillNode["status"],
+  { border: string; bg: string; glow: string; text: string; cursor: string }
+> = {
+  Locked: {
+    border: "border-rpg-border/60",
+    bg: "bg-rpg-panel/60",
+    glow: "shadow-[0_0_14px_rgba(75,85,99,0.25)]",
+    text: "text-rpg-text-dimmed",
+    cursor:
+      "cursor-pointer hover:border-rpg-border-hover hover:shadow-[0_0_20px_rgba(75,85,99,0.35)]",
+  },
+  Available: {
+    border: "border-[color:var(--color-rpg-accent)]",
+    bg: "bg-[var(--color-rpg-accent-glow)]",
+    glow: "shadow-[0_0_22px_var(--color-rpg-accent-glow)] ring-1 ring-[color:var(--color-rpg-accent)]",
+    text: "text-[color:var(--color-rpg-accent)]",
+    cursor:
+      "node-unlock-pulse cursor-pointer hover:shadow-[0_0_28px_var(--color-rpg-accent-glow)] hover:border-[color:var(--color-rpg-accent)]",
+  },
+  Completed: {
+    border: "border-[color:var(--color-rpg-success)]",
+    bg: "bg-[var(--color-rpg-success-glow)]",
+    glow: "shadow-[0_0_18px_var(--color-rpg-success-glow)] ring-1 ring-[color:var(--color-rpg-success)]",
+    text: "text-rpg-text",
+    cursor:
+      "cursor-pointer hover:shadow-[0_0_24px_var(--color-rpg-success-glow)]",
+  },
+};
+
 function SkillNode({ data }: SkillNodeProps) {
   const { node } = data;
   const frame = getFrameStyle(data.frame ?? "classic");
-
-  const statusConfig: Record<
-    SkillNode["status"],
-    { border: string; bg: string; glow: string; text: string; cursor: string }
-  > = {
-    Locked: {
-      border: "border-rpg-border/60",
-      bg: "bg-rpg-panel/60",
-      glow: "shadow-[0_0_14px_rgba(75,85,99,0.25)]",
-      text: "text-rpg-text-dimmed",
-      cursor: "cursor-pointer hover:border-rpg-border-hover hover:shadow-[0_0_20px_rgba(75,85,99,0.35)]",
-    },
-    Available: {
-      border: "border-[color:var(--color-rpg-accent)]",
-      bg: "bg-[var(--color-rpg-accent-glow)]",
-      glow: "shadow-[0_0_22px_var(--color-rpg-accent-glow)] ring-1 ring-[color:var(--color-rpg-accent)]",
-      text: "text-[color:var(--color-rpg-accent)]",
-      cursor: "node-unlock-pulse cursor-pointer hover:shadow-[0_0_28px_var(--color-rpg-accent-glow)] hover:border-[color:var(--color-rpg-accent)]",
-    },
-    Completed: {
-      border: "border-[color:var(--color-rpg-success)]",
-      bg: "bg-[var(--color-rpg-success-glow)]",
-      glow: "shadow-[0_0_18px_var(--color-rpg-success-glow)] ring-1 ring-[color:var(--color-rpg-success)]",
-      text: "text-rpg-text",
-      cursor: "cursor-pointer hover:shadow-[0_0_24px_var(--color-rpg-success-glow)]",
-    },
-  };
-
-  const s = statusConfig[node.status];
+  const s = STATUS_CONFIG[node.status];
   const isMastered = node.mastered === true;
   const isBoss = node.isBoss === true;
   const isRusty = isNodeRusty(node);

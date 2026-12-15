@@ -21,7 +21,12 @@ import type { SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
 import { hasSubstantialNotes } from "../utils/tree";
 import { downloadTextFile } from "../utils/download";
-import { renderMarkdown } from "../utils/markdown";
+import { renderMarkdown, stripNoteFormatting } from "../utils/markdown";
+import NotesToolbar from "./notes/NotesToolbar";
+import NotesPreview from "./notes/NotesPreview";
+import NotesGuide from "./notes/NotesGuide";
+import PortalPopover from "./notes/PortalPopover";
+import { handleNotesKeyDown, loadNotesPrefs } from "../utils/notes";
 import { formatTimestamp, parseYouTubeUrl } from "../utils/youtube";
 import { generateRecallCards } from "../utils/aiGenerator";
 
@@ -160,6 +165,12 @@ export default function LorebookModal({
       null
   );
   const [notesMode, setNotesMode] = useState<"edit" | "preview">("preview");
+  const [notesGuideOpen, setNotesGuideOpen] = useState(false);
+  const [notesGuideAnchor, setNotesGuideAnchor] = useState<DOMRect | null>(
+    null
+  );
+  const [notesPrefs] = useState(loadNotesPrefs);
+  const lorebookNotesRef = useRef<HTMLTextAreaElement>(null);
   const [mobileNotesOpen, setMobileNotesOpen] = useState(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressFlipRef = useRef(false);
@@ -218,7 +229,9 @@ export default function LorebookModal({
       if (!query) return true;
       return (
         node.title.toLowerCase().includes(query) ||
-        (node.notes ?? "").toLowerCase().includes(query)
+        stripNoteFormatting(node.notes ?? "")
+          .toLowerCase()
+          .includes(query)
       );
     });
   }, [tree.nodes, notesSearch, notesFilter]);
@@ -825,9 +838,23 @@ export default function LorebookModal({
                     </div>
 
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                        Notes
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                          Notes
+                        </span>
+                        <button
+                          onClick={(event) => {
+                            setNotesGuideAnchor(
+                              event.currentTarget.getBoundingClientRect()
+                            );
+                            setNotesGuideOpen((open) => !open);
+                          }}
+                          aria-label="Notes formatting help"
+                          className="flex h-5 w-5 items-center justify-center rounded-full border border-rpg-border text-[10px] font-bold text-rpg-text-dimmed transition hover:border-rpg-accent/40 hover:text-rpg-accent"
+                        >
+                          ?
+                        </button>
+                      </div>
                       <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/50 p-0.5">
                         <button
                           onClick={() => setNotesMode("preview")}
@@ -852,25 +879,58 @@ export default function LorebookModal({
                       </div>
                     </div>
 
+                    {notesGuideOpen && notesGuideAnchor && (
+                      <PortalPopover
+                        anchor={notesGuideAnchor}
+                        onClose={() => setNotesGuideOpen(false)}
+                        width={380}
+                        maxHeight={460}
+                        align="left"
+                      >
+                        <NotesGuide />
+                      </PortalPopover>
+                    )}
+
                     {notesMode === "edit" ? (
-                      <textarea
-                        value={selectedNode.notes}
-                        onChange={(event) =>
-                          onSaveNotes(selectedNode.id, event.target.value)
-                        }
-                        className="w-full min-h-[320px] resize-y p-4 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm leading-relaxed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
-                        placeholder="Write notes for this skill..."
-                      />
+                      <div className="space-y-2">
+                        <NotesToolbar
+                          value={selectedNode.notes}
+                          onChange={(next) =>
+                            onSaveNotes(selectedNode.id, next)
+                          }
+                          textareaRef={lorebookNotesRef}
+                        />
+                        <textarea
+                          ref={lorebookNotesRef}
+                          value={selectedNode.notes}
+                          onChange={(event) =>
+                            onSaveNotes(selectedNode.id, event.target.value)
+                          }
+                          onKeyDown={(event) =>
+                            handleNotesKeyDown(
+                              event,
+                              selectedNode.notes,
+                              (next) => onSaveNotes(selectedNode.id, next),
+                              lorebookNotesRef,
+                              notesPrefs.highlightColor
+                            )
+                          }
+                          className="w-full min-h-[320px] resize-y p-4 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-sm leading-relaxed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
+                          placeholder="Write notes for this skill..."
+                        />
+                      </div>
                     ) : (
-                      <div className="notes-preview min-h-[320px] rounded-xl border border-rpg-border bg-rpg-panel/40 p-4">
+                      <div className="min-h-[320px] rounded-xl border border-rpg-border bg-rpg-panel/40">
                         {selectedNode.notes.trim() ? (
-                          <div
-                            dangerouslySetInnerHTML={{
-                              __html: renderMarkdown(selectedNode.notes),
-                            }}
+                          <NotesPreview
+                            value={selectedNode.notes}
+                            onChange={(next) =>
+                              onSaveNotes(selectedNode.id, next)
+                            }
+                            className="min-h-[320px] p-4"
                           />
                         ) : (
-                          <p className="text-xs text-rpg-text-dimmed">
+                          <p className="p-4 text-xs text-rpg-text-dimmed">
                             No notes yet. Switch to Edit and start writing.
                           </p>
                         )}
