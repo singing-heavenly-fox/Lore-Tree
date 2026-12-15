@@ -497,8 +497,8 @@ function TreeCanvasInner({
     useState<MinimapPrefs>(loadMinimapPrefs);
   const [minimapStyleAnchor, setMinimapStyleAnchor] =
     useState<DOMRect | null>(null);
-  const minimapWidgetRef = useRef<HTMLDivElement>(null);
-  const [minimapWidgetWidth, setMinimapWidgetWidth] = useState(0);
+  const minimapHeaderRef = useRef<HTMLDivElement>(null);
+  const [minimapHeaderHeight, setMinimapHeaderHeight] = useState(32);
   const [outlineFilter, setOutlineFilter] = useState<
     "all" | "available" | "rusty" | "done"
   >("all");
@@ -589,10 +589,10 @@ function TreeCanvasInner({
   };
 
   useEffect(() => {
-    const element = minimapWidgetRef.current;
+    const element = minimapHeaderRef.current;
     if (!element) return;
     const observer = new ResizeObserver((entries) => {
-      setMinimapWidgetWidth(entries[0]?.contentRect.width ?? 0);
+      setMinimapHeaderHeight(entries[0]?.contentRect.height ?? 32);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -1410,10 +1410,18 @@ function TreeCanvasInner({
               </button>
             ) : (
               <div
-                ref={minimapWidgetRef}
-                className="overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl backdrop-blur"
+                style={{
+                  width:
+                    minimapPrefs.viewMode === "radar"
+                      ? radarSize.width + 2
+                      : outlineSize.width,
+                }}
+                className="max-w-full overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl backdrop-blur"
               >
-                <div className="flex h-8 items-center gap-1 border-b border-rpg-border px-1.5">
+                <div
+                  ref={minimapHeaderRef}
+                  className="flex min-h-8 flex-wrap items-center justify-center gap-1 border-b border-rpg-border px-1.5 py-1"
+                >
                   <div className="flex rounded-md border border-rpg-border bg-rpg-panel/60 p-0.5">
                     <button
                       onClick={() =>
@@ -1495,9 +1503,8 @@ function TreeCanvasInner({
 
                 {minimapPrefs.viewMode === "radar" ? (
                   <div
-                    className="pointer-events-none relative"
+                    className="pointer-events-none relative w-full"
                     style={{
-                      width: radarSize.width,
                       height: radarSize.height,
                     }}
                   >
@@ -1645,11 +1652,8 @@ function TreeCanvasInner({
                 position="top-right"
                 className="hidden md:block !z-30"
                 style={{
-                  marginTop: 45,
-                  marginRight: Math.max(
-                    12,
-                    (minimapWidgetWidth - radarSize.width) / 2
-                  ),
+                  marginTop: 12 + minimapHeaderHeight + 1,
+                  marginRight: 12,
                 }}
                 pannable
                 zoomable
