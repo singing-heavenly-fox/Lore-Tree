@@ -737,6 +737,24 @@ select:focus-visible {
   animation: node-unlock-pulse 1.4s ease-out;
 }
 
+@keyframes node-focus-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--color-rpg-accent-glow);
+  }
+  40% {
+    box-shadow:
+      0 0 0 4px var(--color-rpg-accent-glow),
+      0 0 30px var(--color-rpg-accent-glow);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.node-focus-pulse {
+  animation: node-focus-pulse 1.1s ease-out;
+}
+
 @keyframes arcane-halo-shimmer {
   0%,
   100% {
@@ -1097,6 +1115,26 @@ select:focus-visible {
   font-size: 0.58rem;
   font-weight: 800;
   letter-spacing: 0.08em;
+}
+
+.md-timestamp {
+  display: inline-flex;
+  cursor: pointer;
+  align-items: center;
+  gap: 0.15rem;
+  margin: 0 0.1rem;
+  padding: 0.02rem 0.38rem;
+  border: 1px solid color-mix(in srgb, var(--color-rpg-accent) 45%, transparent);
+  border-radius: 999px;
+  background: var(--color-rpg-accent-glow);
+  color: var(--color-rpg-accent);
+  font-size: 0.72em;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.md-timestamp:hover {
+  background: color-mix(in srgb, var(--color-rpg-accent) 24%, transparent);
 }
 
 .md-copy {

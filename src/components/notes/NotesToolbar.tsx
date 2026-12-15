@@ -10,6 +10,7 @@ import {
 import {
   Bold,
   ChevronDown,
+  Clock,
   Code,
   Code2,
   Heading1,
@@ -29,6 +30,7 @@ import {
   NOTES_COLOR_PALETTE,
   applyColorTag,
   clearColorTags,
+  formatNoteTimestamp,
   insertAfterSelection,
   insertWrappedBlock,
   loadNotesPrefs,
@@ -43,6 +45,7 @@ interface NotesToolbarProps {
   value: string;
   onChange: (next: string) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  getTimestamp?: () => number | null;
 }
 
 type MenuKind = "color" | "bg" | "callout";
@@ -71,10 +74,10 @@ function ToolButton({
       onClick={onClick}
       title={title}
       aria-label={title}
-      className={`flex h-7 min-w-7 items-center justify-center rounded-md border px-1.5 text-[10px] transition ${
+      className={`flex h-8 min-w-8 items-center justify-center rounded-md border px-2 text-[10px] font-bold shadow-sm transition ${
         active
-          ? "border-rpg-accent/60 bg-rpg-accent/15 text-rpg-accent"
-          : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:border-rpg-border-hover hover:text-rpg-text"
+          ? "border-rpg-accent/70 bg-rpg-accent/20 text-rpg-accent shadow-[0_0_12px_var(--color-rpg-accent-glow)]"
+          : "border-rpg-border bg-rpg-panel/80 text-rpg-text hover:border-rpg-accent/50 hover:bg-rpg-panel-hover hover:text-rpg-accent hover:shadow-[0_0_10px_var(--color-rpg-accent-glow)]"
       }`}
     >
       {children}
@@ -86,6 +89,7 @@ export default function NotesToolbar({
   value,
   onChange,
   textareaRef,
+  getTimestamp,
 }: NotesToolbarProps) {
   const [prefs, setPrefs] = useState(loadNotesPrefs);
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -162,6 +166,22 @@ export default function NotesToolbar({
         placeholder
       )
     );
+  };
+
+  const insertTimestamp = () => {
+    const seconds = getTimestamp?.();
+    if (seconds === null || seconds === undefined) return;
+    const label = formatNoteTimestamp(seconds);
+    const selection = readSelection();
+    const next =
+      value.slice(0, selection.start) +
+      label +
+      value.slice(selection.end);
+    applyEdit({
+      next,
+      start: selection.start + label.length,
+      end: selection.start + label.length,
+    });
   };
 
   const applyColor = (
@@ -241,6 +261,12 @@ export default function NotesToolbar({
       >
         <Heading3 className="h-3.5 w-3.5" />
       </ToolButton>
+      {getTimestamp && (
+        <ToolButton title="Stamp current video time" onClick={insertTimestamp}>
+          <Clock className="h-3.5 w-3.5" />
+          <span className="ml-0.5 text-[8px]">Stamp</span>
+        </ToolButton>
+      )}
       <ToolButton
         title="Bold"
         onClick={() => toggleInline("**", "**", "bold")}
@@ -266,13 +292,13 @@ export default function NotesToolbar({
         <Strikethrough className="h-3.5 w-3.5" />
       </ToolButton>
 
-      <div className="relative flex items-center rounded-md border border-rpg-border bg-rpg-panel/50">
+      <div className="relative flex items-center rounded-md border border-rpg-border bg-rpg-panel/80 shadow-sm">
         <button
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => applyColor("color", prefs.textColor)}
           title="Apply text color"
-          className="flex h-7 items-center gap-1 px-1.5 text-[11px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+          className="flex h-8 items-center gap-1 px-1.5 text-[11px] font-bold text-rpg-text transition hover:text-rpg-accent"
         >
           <span className="flex flex-col items-center leading-none">
             <span>A</span>
@@ -287,19 +313,19 @@ export default function NotesToolbar({
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => openMenu("color", event)}
           title="Text color palette"
-          className="flex h-7 items-center px-0.5 text-rpg-text-dimmed hover:text-rpg-text"
+          className="flex h-8 items-center px-0.5 text-rpg-text-dimmed hover:text-rpg-accent"
         >
           <ChevronDown className="h-3 w-3" />
         </button>
       </div>
 
-      <div className="relative flex items-center rounded-md border border-rpg-border bg-rpg-panel/50">
+      <div className="relative flex items-center rounded-md border border-rpg-border bg-rpg-panel/80 shadow-sm">
         <button
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => applyColor("bg", prefs.highlightColor)}
           title="Apply highlight"
-          className="flex h-7 items-center gap-1 px-1.5 text-rpg-text-dimmed transition hover:text-rpg-text"
+          className="flex h-8 items-center gap-1 px-1.5 text-rpg-text transition hover:text-rpg-accent"
         >
           <span className="flex flex-col items-center leading-none">
             <Highlighter className="h-3.5 w-3.5" />
@@ -314,7 +340,7 @@ export default function NotesToolbar({
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => openMenu("bg", event)}
           title="Highlight palette"
-          className="flex h-7 items-center px-0.5 text-rpg-text-dimmed hover:text-rpg-text"
+          className="flex h-8 items-center px-0.5 text-rpg-text-dimmed hover:text-rpg-accent"
         >
           <ChevronDown className="h-3 w-3" />
         </button>

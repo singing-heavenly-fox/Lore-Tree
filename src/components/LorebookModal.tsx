@@ -46,8 +46,10 @@ interface CramCard {
 
 interface LorebookModalProps {
   tree: SkillTree;
+  embedded?: boolean;
   onClose: () => void;
   onJumpToNode: (nodeId: string) => void;
+  onJumpToTimestamp: (nodeId: string, seconds: number) => void;
   onFinishCram: () => void;
   canEarnReward: boolean;
   onSaveNotes: (nodeId: string, notes: string) => void;
@@ -143,8 +145,10 @@ function buildAllNotesMarkdown(tree: SkillTree): string {
 
 export default function LorebookModal({
   tree,
+  embedded = false,
   onClose,
   onJumpToNode,
+  onJumpToTimestamp,
   onFinishCram,
   canEarnReward,
   onSaveNotes,
@@ -590,11 +594,8 @@ export default function LorebookModal({
     manageGroups.set(card.nodeId, group);
   }
 
-  return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
-      <div className="absolute inset-0" onClick={onClose} />
-
-      <div className="relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0">
+  const card = (
+      <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
         <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -633,13 +634,15 @@ export default function LorebookModal({
                 Cram Deck
               </button>
             </div>
-            <button
-              onClick={onClose}
-              aria-label="Close Lorebook"
-              className="w-8 h-8 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {!embedded && (
+              <button
+                onClick={onClose}
+                aria-label="Close Lorebook"
+                className="w-8 h-8 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -773,6 +776,19 @@ export default function LorebookModal({
                           </h4>
                           <div
                             className="notes-preview"
+                            onClick={(event) => {
+                              const target = event.target as HTMLElement;
+                              const pill = target.closest(
+                                ".md-timestamp"
+                              ) as HTMLElement | null;
+                              if (!pill) return;
+                              const seconds = Number(
+                                pill.dataset.seconds ?? ""
+                              );
+                              if (Number.isFinite(seconds)) {
+                                onJumpToTimestamp(node.id, seconds);
+                              }
+                            }}
                             dangerouslySetInnerHTML={{
                               __html: renderMarkdown(node.notes),
                             }}
@@ -926,6 +942,9 @@ export default function LorebookModal({
                             value={selectedNode.notes}
                             onChange={(next) =>
                               onSaveNotes(selectedNode.id, next)
+                            }
+                            onTimestampClick={(seconds) =>
+                              onJumpToTimestamp(selectedNode.id, seconds)
                             }
                             className="min-h-[320px] p-4"
                           />
@@ -1647,6 +1666,14 @@ export default function LorebookModal({
             ))}
         </div>
       </div>
+  );
+
+  if (embedded) return card;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+      <div className="absolute inset-0" onClick={onClose} />
+      {card}
     </div>,
     document.body
   );

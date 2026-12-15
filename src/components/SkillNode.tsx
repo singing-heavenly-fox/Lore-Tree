@@ -1,5 +1,5 @@
 // Custom RPG-styled node card (Locked / Available / Completed)
-import { memo } from "react";
+import { memo, type MouseEvent as ReactMouseEvent } from "react";
 import { Handle, Position } from "@xyflow/react";
 import { Crown, ListChecks, Skull } from "lucide-react";
 import type { SkillNode } from "../types/tree";
@@ -7,7 +7,17 @@ import { getFrameStyle } from "../utils/cosmetics";
 import { isNodeRusty } from "../utils/review";
 
 interface SkillNodeProps {
-  data: { label: string; node: SkillNode; frame?: string };
+  data: {
+    label: string;
+    node: SkillNode;
+    frame?: string;
+    activeNode?: boolean;
+    activeNodeMinimized?: boolean;
+    onContextMenu?: (
+      event: ReactMouseEvent<HTMLDivElement>,
+      nodeId: string
+    ) => void;
+  };
 }
 
 const STATUS_CONFIG: Record<
@@ -44,6 +54,8 @@ function SkillNode({ data }: SkillNodeProps) {
   const { node } = data;
   const frame = getFrameStyle(data.frame ?? "classic");
   const s = STATUS_CONFIG[node.status];
+  const activeNode = data.activeNode === true;
+  const activeNodeMinimized = data.activeNodeMinimized === true;
   const isMastered = node.mastered === true;
   const isBoss = node.isBoss === true;
   const isRusty = isNodeRusty(node);
@@ -90,7 +102,17 @@ function SkillNode({ data }: SkillNodeProps) {
   return (
     <div
       style={nodeStyle}
-      className={`group w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-colors duration-200`}
+      onContextMenu={(event) => {
+        if (!data.onContextMenu) return;
+        event.preventDefault();
+        event.stopPropagation();
+        data.onContextMenu(event, node.id);
+      }}
+      className={`group w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-colors duration-200 ${
+        activeNode
+          ? "outline outline-2 outline-offset-2 outline-[color:var(--color-rpg-accent)]"
+          : ""
+      }`}
     >
       {frame.runes &&
         ["top-1 left-1", "top-1 right-1 rotate-90", "bottom-1 right-1 rotate-180", "bottom-1 left-1 -rotate-90"].map(
@@ -145,6 +167,11 @@ function SkillNode({ data }: SkillNodeProps) {
         >
           {node.title}
         </h3>
+        {activeNode && (
+          <span className="flex shrink-0 items-center rounded-full border border-rpg-accent/50 bg-rpg-accent/15 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-accent">
+            {activeNodeMinimized ? "Minimized" : "Open"}
+          </span>
+        )}
         {isBoss && (
           <span
             title="Final Boss"

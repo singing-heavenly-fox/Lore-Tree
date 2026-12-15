@@ -1,5 +1,6 @@
 // Centered study modal for a skill: video, resources, notes, and actions
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -27,6 +28,7 @@ import {
   Pencil,
   Play,
   PlayCircle,
+  RefreshCw,
   RotateCcw,
   Plus,
   Save,
@@ -106,6 +108,7 @@ interface NodeDrawerProps {
   nestedModalOpen?: boolean;
   isMinimized?: boolean;
   onMinimize: () => void;
+  seekRequest?: { nodeId: string; seconds: number; nonce: number } | null;
 }
 
 interface StartTimeInputProps {
@@ -223,10 +226,16 @@ function loadStudyLayout(): StudyLayout {
     const legacyMode = parsed.mode ?? "";
     let layoutMode: StudyLayoutMode = "balanced";
 
-    if (storedMode === "balanced" || storedMode === "theater" || storedMode === "cinema" || storedMode === "stack" || storedMode === "float") {
+    if (
+      storedMode === "balanced" ||
+      storedMode === "theater" ||
+      storedMode === "cinema" ||
+      storedMode === "float"
+    ) {
       layoutMode = storedMode;
-    } else if (storedMode === "stacked") {
-      layoutMode = "stack";
+    } else if (storedMode === "stack" || storedMode === "stacked") {
+      // Retired layout: keep old saves working by falling back to Balanced.
+      layoutMode = "balanced";
     } else if (storedMode === "split") {
       layoutMode = "balanced";
     } else if (legacyMode === "theater") {
@@ -332,10 +341,12 @@ export default function NodeDrawer({
   nestedModalOpen = false,
   isMinimized = false,
   onMinimize,
+  seekRequest = null,
 }: NodeDrawerProps) {
   const [newLink, setNewLink] = useState("");
   const [newSubQuest, setNewSubQuest] = useState("");
   const [watchOpen, setWatchOpen] = useState(true);
+  const [playerReloadKey, setPlayerReloadKey] = useState(0);
   const [videoSourceOpen, setVideoSourceOpen] = useState(false);
   const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
   const [toolsTab, setToolsTab] = useState<"subquests" | "recall" | "links">(
@@ -351,6 +362,10 @@ export default function NodeDrawer({
     null
   );
   const notesRef = useRef<HTMLTextAreaElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const playerTimeRef = useRef(0);
+  const pendingSeekRef = useRef<number | null>(null);
+  const handledSeekRef = useRef<number | null>(null);
   const [practiceProblems, setPracticeProblems] = useState<
     PracticeProblem[] | null
   >(null);
@@ -778,6 +793,67 @@ export default function NodeDrawer({
     return () => element.removeEventListener("wheel", handleWheel);
   }, [videoPan.enabled]);
 
+  const seekTo = useCallback((seconds: number) => {
+    const safe = Math.max(0, Math.floor(seconds));
+    pendingSeekRef.current = safe;
+    iframeRef.current?.contentWindow?.postMessage(
+      JSON.stringify({
+        event: "command",
+        func: "seekTo",
+        args: [safe, true],
+      }),
+      "*"
+    );
+  }, []);
+
+  const getCurrentTime = useCallback(() => playerTimeRef.current, []);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const iframe = iframeRef.current;
+      if (!iframe || event.source !== iframe.contentWindow) return;
+      try {
+        const data =
+          typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+        const time = data?.info?.currentTime;
+        if (data?.event === "infoDelivery" && typeof time === "number") {
+          playerTimeRef.current = time;
+        }
+      } catch {
+        // Ignore non-JSON player messages.
+      }
+    };
+
+    window.addEventListener("message", handleMessage);
+    const interval = window.setInterval(() => {
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({
+          event: "command",
+          func: "getCurrentTime",
+          args: [],
+        }),
+        "*"
+      );
+    }, 1000);
+
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    // A new video source starts from its own timestamp, not an old seek.
+    pendingSeekRef.current = null;
+  }, [resourceUrl]);
+
+  useEffect(() => {
+    if (!seekRequest || !node || seekRequest.nodeId !== node.id) return;
+    if (handledSeekRef.current === seekRequest.nonce) return;
+    handledSeekRef.current = seekRequest.nonce;
+    seekTo(seekRequest.seconds);
+  }, [node, seekRequest, seekTo]);
+
   useEffect(() => {
     // A nested modal owns Escape when open; a minimized node is not blocking.
     if (!isOpen || nestedModalOpen || isMinimized) return;
@@ -905,7 +981,9 @@ export default function NodeDrawer({
     <div
       aria-hidden={isMinimized}
       className={`fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 transition-opacity duration-200 max-md:p-0 ${
-        isMinimized ? "pointer-events-none opacity-0" : "opacity-100"
+        isMinimized
+          ? "pointer-events-none invisible opacity-0"
+          : "visible opacity-100"
       }`}
     >
       <div
@@ -1057,11 +1135,12 @@ export default function NodeDrawer({
                     className={`relative w-full overflow-hidden bg-black ${
                       stackedMode
                         ? "min-h-0 flex-1"
-                        : "min-h-[200px] flex-1"
+                        : "aspect-video w-full shrink-0 max-h-[calc(100%-54px)]"
                     }`}
                   >
                     <iframe
-                      key={`${youtube.videoId}-${youtube.startSeconds}`}
+                      ref={iframeRef}
+                      key={`${youtube.videoId}-${youtube.startSeconds}-${playerReloadKey}`}
                       src={embedUrl}
                       title={`YouTube video for ${node.title}`}
                       className="absolute inset-0 h-full w-full"
@@ -1083,17 +1162,29 @@ export default function NodeDrawer({
                       onLoad={(event) => {
                         // Mobile embeds sometimes ignore ?start= until the
                         // player is ready, so nudge it once via the IFrame API.
-                        if (youtube.startSeconds <= 0) return;
                         const player = event.currentTarget.contentWindow;
+                        player?.postMessage(
+                          JSON.stringify({
+                            event: "listening",
+                            id: "loretree",
+                          }),
+                          "*"
+                        );
+                        const target =
+                          pendingSeekRef.current ?? youtube.startSeconds;
+                        if (target <= 0) return;
                         window.setTimeout(() => {
                           player?.postMessage(
                             JSON.stringify({
                               event: "command",
                               func: "seekTo",
-                              args: [youtube.startSeconds, true],
+                              args: [target, true],
                             }),
                             "*"
                           );
+                          if (pendingSeekRef.current === target) {
+                            pendingSeekRef.current = null;
+                          }
                         }, 700);
                       }}
                     />
@@ -1293,6 +1384,17 @@ export default function NodeDrawer({
                         </div>
 
                         <button
+                          onClick={() => {
+                            pendingSeekRef.current = playerTimeRef.current;
+                            setPlayerReloadKey((key) => key + 1);
+                          }}
+                          title="Reload player at current time"
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed transition hover:text-rpg-text"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+
+                        <button
                           onClick={() =>
                             updateLayout({
                               videoPan: {
@@ -1353,7 +1455,6 @@ export default function NodeDrawer({
                               { id: "balanced", label: "Balanced" },
                               { id: "theater", label: "Theater" },
                               { id: "cinema", label: "Cinema" },
-                              { id: "stack", label: "Stack" },
                               { id: "float", label: "Float" },
                             ] as const
                           ).map((mode) => (
@@ -1950,6 +2051,7 @@ export default function NodeDrawer({
                     value={node.notes}
                     onChange={onSaveNotes}
                     textareaRef={notesRef}
+                    getTimestamp={hasVideo ? getCurrentTime : undefined}
                   />
                 </div>
 
@@ -1976,6 +2078,7 @@ export default function NodeDrawer({
                   <NotesPreview
                     value={node.notes}
                     onChange={onSaveNotes}
+                    onTimestampClick={hasVideo ? seekTo : undefined}
                     className="flex-1 min-h-0 overflow-y-auto break-words p-4 [overflow-wrap:anywhere]"
                   />
                 ) : (

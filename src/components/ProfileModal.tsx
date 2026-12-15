@@ -28,6 +28,7 @@ import { SIGIL_ITEMS, TITLE_ITEMS } from "../data/shopCatalog";
 interface ProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
+  embedded?: boolean;
   profile: Profile;
   onOpenShop: () => void;
   onRestoreBackup: (raw: string) => string;
@@ -80,6 +81,7 @@ function QuestRow({
 export default function ProfileModal({
   isOpen,
   onClose,
+  embedded = false,
   profile,
   onOpenShop,
   onRestoreBackup,
@@ -133,11 +135,8 @@ export default function ProfileModal({
     }
   };
 
-  return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
-      <div className="absolute inset-0" onClick={onClose} />
-
-      <div className="relative w-full max-w-3xl h-[86vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0">
+  const card = (
+      <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative w-full max-w-3xl h-[86vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0"}>
         <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -161,13 +160,15 @@ export default function ProfileModal({
               Open Shop
               <span aria-hidden="true">→</span>
             </button>
-            <button
-              onClick={onClose}
-              aria-label="Close profile"
-              className="w-8 h-8 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {!embedded && (
+              <button
+                onClick={onClose}
+                aria-label="Close profile"
+                className="w-8 h-8 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -449,6 +450,14 @@ export default function ProfileModal({
           </div>
         </div>
       </div>
+  );
+
+  if (embedded) return card;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+      <div className="absolute inset-0" onClick={onClose} />
+      {card}
     </div>,
     document.body
   );

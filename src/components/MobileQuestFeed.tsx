@@ -24,6 +24,8 @@ interface MobileQuestFeedProps {
   realmBountyClaimed: boolean;
   realmComplete: boolean;
   onClaimRealmBounty: () => void;
+  activeNodeId?: string | null;
+  activeNodeMinimized?: boolean;
 }
 
 type SectionId = "available" | "rusty" | "completed" | "locked";
@@ -85,6 +87,8 @@ export default function MobileQuestFeed({
   realmBountyClaimed,
   realmComplete,
   onClaimRealmBounty,
+  activeNodeId = null,
+  activeNodeMinimized = false,
 }: MobileQuestFeedProps) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<SectionId, boolean>>({
@@ -126,9 +130,6 @@ export default function MobileQuestFeed({
       <div className="shrink-0 space-y-2 border-b border-rpg-border bg-rpg-panel/80 px-3 py-2 backdrop-blur">
         <div className="flex items-center gap-2">
           <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
-            <span className="rounded-md bg-rpg-accent/15 px-3 py-1.5 text-[10px] font-bold text-rpg-accent">
-              Feed
-            </span>
             <button
               onClick={onShowMap}
               className="flex items-center gap-1 rounded-md px-3 py-1.5 text-[10px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
@@ -136,6 +137,9 @@ export default function MobileQuestFeed({
               <MapIcon className="h-3 w-3" />
               Map
             </button>
+            <span className="rounded-md bg-rpg-accent/15 px-3 py-1.5 text-[10px] font-bold text-rpg-accent">
+              Feed
+            </span>
           </div>
           <span className="ml-auto truncate text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
             {tree.nodes.length} skills
@@ -233,18 +237,28 @@ export default function MobileQuestFeed({
                         total === 0
                           ? "Root skill"
                           : `${done}/${total} prerequisites done`;
+                      const isActive = node.id === activeNodeId;
 
                       return (
                         <button
                           key={node.id}
                           onClick={() => onOpenNode(node.id)}
-                          className="flex min-h-[56px] w-full items-start gap-2 rounded-lg border border-rpg-border/70 bg-rpg-panel/40 p-2.5 text-left transition active:scale-[0.99] hover:border-rpg-accent/40"
+                          className={`flex min-h-[56px] w-full items-start gap-2 rounded-lg border p-2.5 text-left transition active:scale-[0.99] ${
+                            isActive
+                              ? "border-rpg-accent bg-rpg-accent/10 ring-1 ring-rpg-accent/50"
+                              : "border-rpg-border/70 bg-rpg-panel/40 hover:border-rpg-accent/40"
+                          }`}
                         >
                           <span className="min-w-0 flex-1">
                             <span className="flex items-center gap-1.5">
                               <span className="truncate text-[11px] font-bold text-rpg-text">
                                 {node.title}
                               </span>
+                              {isActive && (
+                                <span className="shrink-0 rounded border border-rpg-accent/50 bg-rpg-accent/15 px-1 py-0.5 text-[7px] font-bold uppercase tracking-wider text-rpg-accent">
+                                  {activeNodeMinimized ? "Min" : "Open"}
+                                </span>
+                              )}
                               {node.isBoss && (
                                 <span className="shrink-0 rounded border border-rpg-warning/40 bg-rpg-warning/10 px-1 py-0.5 text-[8px] font-bold uppercase text-rpg-warning">
                                   Boss

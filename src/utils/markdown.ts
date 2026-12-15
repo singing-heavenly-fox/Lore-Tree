@@ -97,6 +97,19 @@ function renderInline(raw: string): string {
   text = renderColorTags(text, tokens);
   text = escapeHtml(text);
 
+  // Clickable [MM:SS] / [H:MM:SS] timestamp pills (never markdown links).
+  text = text.replace(
+    /\[(\d{1,2}:\d{2}(?::\d{2})?)\](?!\()/g,
+    (match, label: string) => {
+      const parts = label.split(":").map(Number);
+      const seconds = parts.reduce((total, part) => total * 60 + part, 0);
+      return `<button type="button" class="md-timestamp" data-seconds="${seconds}">▶ ${match.slice(
+        1,
+        -1
+      )}</button>`;
+    }
+  );
+
   // Safe links only.
   text = text.replace(
     /\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/gi,

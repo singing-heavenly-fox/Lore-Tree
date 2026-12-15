@@ -8,6 +8,8 @@ export interface PositionedNode {
   y: number;
 }
 
+export type TreeLayoutMode = "vertical" | "snake" | "horizontal";
+
 export const NODE_WIDTH = 260;
 export const NODE_HEIGHT = 150;
 
@@ -17,11 +19,75 @@ const RANK_SEP = 105;
 const NODE_SEP = 70;
 const MARGIN = 40;
 
-export function layoutTree(tree: SkillTree): PositionedNode[] {
+function topologicalOrder(tree: SkillTree): string[] {
+  const ids = new Set(tree.nodes.map((node) => node.id));
+  const indegree = new Map(tree.nodes.map((node) => [node.id, 0]));
+  const children = new Map<string, string[]>();
+
+  for (const edge of tree.edges) {
+    if (!ids.has(edge.source) || !ids.has(edge.target)) continue;
+    indegree.set(edge.target, (indegree.get(edge.target) ?? 0) + 1);
+    const list = children.get(edge.source) ?? [];
+    list.push(edge.target);
+    children.set(edge.source, list);
+  }
+
+  const queue = tree.nodes
+    .filter((node) => (indegree.get(node.id) ?? 0) === 0)
+    .map((node) => node.id);
+  const order: string[] = [];
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current) continue;
+    order.push(current);
+    for (const child of children.get(current) ?? []) {
+      const remaining = (indegree.get(child) ?? 1) - 1;
+      indegree.set(child, remaining);
+      if (remaining === 0) queue.push(child);
+    }
+  }
+
+  for (const node of tree.nodes) {
+    if (!order.includes(node.id)) order.push(node.id);
+  }
+  return order;
+}
+
+function layoutSnake(tree: SkillTree): PositionedNode[] {
+  const order = topologicalOrder(tree);
+  const columns = Math.min(
+    6,
+    Math.max(3, Math.round(Math.sqrt(order.length * 1.2)))
+  );
+  const positions = new Map<string, { x: number; y: number }>();
+
+  order.forEach((id, index) => {
+    const row = Math.floor(index / columns);
+    const columnInRow = index % columns;
+    const column = row % 2 === 0 ? columnInRow : columns - 1 - columnInRow;
+    positions.set(id, {
+      x: column * (NODE_WIDTH + 70),
+      y: row * (NODE_HEIGHT + 90),
+    });
+  });
+
+  return tree.nodes.map((node) => ({
+    id: node.id,
+    ...(positions.get(node.id) ?? { x: 0, y: 0 }),
+  }));
+}
+
+export function layoutTree(
+  tree: SkillTree,
+  mode: TreeLayoutMode = "vertical"
+): PositionedNode[] {
+  if (mode === "snake") return layoutSnake(tree);
+
   const g = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
 
   g.setGraph({
-    rankdir: "TB",
+    rankdir: mode === "horizontal" ? "LR" : "TB",
     nodesep: NODE_SEP,
     ranksep: RANK_SEP,
     marginx: MARGIN,

@@ -60,6 +60,7 @@ interface ShopModalProps {
   onEquipItem: (kind: ShopItemKind, id: string) => void;
   onUseConsumable: (id: string) => void;
   rustyCount: number;
+  embedded?: boolean;
 }
 
 const SORTED_THEMES = sortShopItems(THEME_ITEMS);
@@ -417,6 +418,7 @@ export default function ShopModal({
   onEquipItem,
   onUseConsumable,
   rustyCount,
+  embedded = false,
 }: ShopModalProps) {
   const [activeTab, setActiveTab] = useState<ShopTab>("themes");
   const [previewThemeId, setPreviewThemeId] = useState<string | null>(null);
@@ -744,11 +746,8 @@ export default function ShopModal({
     consumableCounts.set(item.id, { consumableCount: count, canUse });
   }
 
-  return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
-      <div className="absolute inset-0" onClick={closeShop} />
-
-      <div className="relative flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0">
+  const card = (
+      <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-rpg-border px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -769,13 +768,15 @@ export default function ShopModal({
               <Gem className="h-3.5 w-3.5" />
               {spendableXp.toLocaleString()}
             </span>
-            <button
-              onClick={closeShop}
-              aria-label="Close shop"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {!embedded && (
+              <button
+                onClick={closeShop}
+                aria-label="Close shop"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -927,6 +928,14 @@ export default function ShopModal({
           )}
         </div>
       </div>
+  );
+
+  if (embedded) return card;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+      <div className="absolute inset-0" onClick={closeShop} />
+      {card}
     </div>,
     document.body
   );

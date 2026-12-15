@@ -12,6 +12,7 @@ import { NOTES_COLOR_PALETTE } from "../../utils/notes";
 interface NotesPreviewProps {
   value: string;
   onChange?: (next: string) => void;
+  onTimestampClick?: (seconds: number) => void;
   className?: string;
 }
 
@@ -26,6 +27,7 @@ const QUICK_COLORS = NOTES_COLOR_PALETTE.slice(0, 6);
 export default function NotesPreview({
   value,
   onChange,
+  onTimestampClick,
   className = "",
 }: NotesPreviewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -50,6 +52,14 @@ export default function NotesPreview({
 
   const handleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+
+    const timestamp = target.closest(".md-timestamp") as HTMLElement | null;
+    if (timestamp) {
+      event.preventDefault();
+      const seconds = Number(timestamp.dataset.seconds ?? "");
+      if (Number.isFinite(seconds)) onTimestampClick?.(seconds);
+      return;
+    }
 
     const copyButton = target.closest(".md-copy") as HTMLElement | null;
     if (copyButton) {

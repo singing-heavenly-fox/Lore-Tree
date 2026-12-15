@@ -7,9 +7,15 @@ import {
   useCallback,
   useEffect,
   useRef,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { sampleTree } from "./data/sampleTree";
-import { layoutTree, pruneTreePrerequisites } from "./utils/layout";
+import {
+  layoutTree,
+  pruneTreePrerequisites,
+  type TreeLayoutMode,
+} from "./utils/layout";
 import {
   createBackup,
   hardResetAll,
@@ -61,12 +67,19 @@ import { useIsMobile } from "./utils/useMediaQuery";
 import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
 import type { SkillEditorValues } from "./components/SkillEditorModal";
 import {
+  AlertTriangle,
   BookOpen,
+  CheckCircle2,
+  Circle,
+  Crown,
+  ExternalLink,
   ListChecks,
   Map as MapIcon,
   PlayCircle,
   Plus,
   Store,
+  Timer,
+  Trash2,
   UserRound,
   X,
 } from "lucide-react";
@@ -109,6 +122,20 @@ interface OpenNodeEntry {
 }
 
 const MAX_OPEN_NODES = 5;
+
+function clampOrbPosition(x: number, y: number): { x: number; y: number } {
+  const size = 52;
+  const margin = 10;
+  const minY = 64;
+  const maxY = Math.max(
+    minY,
+    window.innerHeight - 56 - 76 - size
+  );
+  return {
+    x: Math.min(Math.max(x, margin), window.innerWidth - size - margin),
+    y: Math.min(Math.max(y, minY), maxY),
+  };
+}
 
 function slugify(value: string): string {
   return (
@@ -216,6 +243,18 @@ export default function App() {
     xp: number;
     nodeCount: number;
   } | null>(null);
+  const [videoSeekRequest, setVideoSeekRequest] = useState<{
+    nodeId: string;
+    seconds: number;
+    nonce: number;
+  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    nodeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [deleteConfirmNode, setDeleteConfirmNode] =
+    useState<SkillNode | null>(null);
   const [showOpening, setShowOpening] = useState(() => {
     try {
       return sessionStorage.getItem("loretree-session-intro") === null;
@@ -224,7 +263,35 @@ export default function App() {
     }
   });
   const [mainView, setMainView] = useState<"tree" | "world">("tree");
-  const [mobilePane, setMobilePane] = useState<"feed" | "map">("feed");
+  const [mobilePane, setMobilePane] = useState<"feed" | "map">("map");
+  const [activeMobileTab, setActiveMobileTab] = useState<
+    "skills" | "atlas" | "lorebook" | "armory" | "profile"
+  >("skills");
+  const [orbPosition, setOrbPosition] = useState(() =>
+    clampOrbPosition(
+      typeof window === "undefined" ? 320 : window.innerWidth - 62,
+      typeof window === "undefined" ? 600 : window.innerHeight - 200
+    )
+  );
+  const [orbSnapping, setOrbSnapping] = useState(false);
+  const [orbTrayOpen, setOrbTrayOpen] = useState(false);
+  const [orbTrayPosition, setOrbTrayPosition] = useState<{
+    top: number;
+    left?: number;
+    right?: number;
+  } | null>(null);
+  const [orbEdge, setOrbEdge] = useState<"left" | "right">("right");
+  const [orbPeeking, setOrbPeeking] = useState(false);
+  const [orbLabel, setOrbLabel] = useState<string | null>(null);
+  const orbHoldTimerRef = useRef<number | null>(null);
+  const orbLabelTimerRef = useRef<number | null>(null);
+  const orbDragRef = useRef<{
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    moved: boolean;
+  } | null>(null);
   const isMobile = useIsMobile();
   const [lorebookOpen, setLorebookOpen] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{
@@ -289,6 +356,43 @@ export default function App() {
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
   }, [progressByTree, profile]);
+
+  useEffect(() => {
+    const handleResize = () =>
+      setOrbPosition((previous) => clampOrbPosition(previous.x, previous.y));
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (orbHoldTimerRef.current !== null) {
+        window.clearTimeout(orbHoldTimerRef.current);
+      }
+      if (orbLabelTimerRef.current !== null) {
+        window.clearTimeout(orbLabelTimerRef.current);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [contextMenu]);
+
+  useEffect(() => {
+    if (!deleteConfirmNode) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDeleteConfirmNode(null);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [deleteConfirmNode]);
 
   useEffect(() => {
     const theme = getTheme(profile.activeTheme);
@@ -508,33 +612,36 @@ export default function App() {
     [activeTree.id]
   );
 
-  const handleAutoLayout = useCallback(() => {
-    // Clean up redundant transitive prerequisites before Dagre re-runs so
-    // existing spiderweb trees simplify in place (and persist via storage).
-    updateActiveTree((current) => {
-      const pruned = pruneTreePrerequisites(current);
-      const positioned = layoutTree(pruned);
-      const byId = new Map(positioned.map((p) => [p.id, p]));
+  const handleAutoLayout = useCallback(
+    (mode: TreeLayoutMode = "vertical") => {
+      // Clean up redundant transitive prerequisites before Dagre re-runs so
+      // existing spiderweb trees simplify in place (and persist via storage).
+      updateActiveTree((current) => {
+        const pruned = pruneTreePrerequisites(current);
+        const positioned = layoutTree(pruned, mode);
+        const byId = new Map(positioned.map((p) => [p.id, p]));
 
-      return {
-        ...pruned,
-        nodePositions: undefined,
-        nodes: pruned.nodes.map((node) => {
-          const position = byId.get(node.id);
-          return position
-            ? {
-                ...node,
-                position: {
-                  x: Math.round(position.x),
-                  y: Math.round(position.y),
-                },
-              }
-            : node;
-        }),
-      };
-    });
-    setLayoutNonce((nonce) => nonce + 1);
-  }, [updateActiveTree]);
+        return {
+          ...pruned,
+          nodePositions: undefined,
+          nodes: pruned.nodes.map((node) => {
+            const position = byId.get(node.id);
+            return position
+              ? {
+                  ...node,
+                  position: {
+                    x: Math.round(position.x),
+                    y: Math.round(position.y),
+                  },
+                }
+              : node;
+          }),
+        };
+      });
+      setLayoutNonce((nonce) => nonce + 1);
+    },
+    [updateActiveTree]
+  );
 
   const handleMoveNode = useCallback(
     (nodeId: string, position: { x: number; y: number }) => {
@@ -780,6 +887,22 @@ export default function App() {
     ]
   );
 
+  const handleUncompleteNode = useCallback(
+    (nodeId: string) => {
+      const node = activeTree.nodes.find((item) => item.id === nodeId);
+      if (!node) return;
+      updateProgress((previous) => {
+        if (!previous.completed.includes(nodeId)) return previous;
+        return {
+          ...previous,
+          completed: previous.completed.filter((id) => id !== nodeId),
+          xp: Math.max(0, previous.xp - node.xp),
+        };
+      });
+    },
+    [activeTree.nodes, updateProgress]
+  );
+
   const handleQuizPassed = useCallback(
     (nodeId: string) => {
       const node = activeTree.nodes.find((candidate) => candidate.id === nodeId);
@@ -1005,6 +1128,8 @@ export default function App() {
   const handleJumpToNode = useCallback(
     (nodeId: string) => {
       setLorebookOpen(false);
+      setActiveMobileTab("skills");
+      setMobilePane("map");
       setOpenNodes((previous) => {
         if (previous.some((entry) => entry.nodeId === nodeId)) {
           return previous;
@@ -1027,6 +1152,14 @@ export default function App() {
       setFocusRequest({ nodeId, nonce: Date.now() });
     },
     [activeTree.id, activeTree.nodes, activeTree.title, resourceUrls]
+  );
+
+  const handleJumpToTimestamp = useCallback(
+    (nodeId: string, seconds: number) => {
+      setVideoSeekRequest({ nodeId, seconds, nonce: Date.now() });
+      handleJumpToNode(nodeId);
+    },
+    [handleJumpToNode]
   );
 
   const handleCramFinished = useCallback(() => {
@@ -1364,10 +1497,39 @@ export default function App() {
         ? { ...previous, activeTreeId: focusTimer.treeId }
         : previous
     );
-    setDrawerNodeId(focusTimer.nodeId);
+    const targetTree = library.trees.find(
+      (treeItem) => treeItem.id === focusTimer.treeId
+    );
+    const targetNode = targetTree?.nodes.find(
+      (node) => node.id === focusTimer.nodeId
+    );
+
+    if (targetTree && targetNode) {
+      const existing = openNodes.find(
+        (entry) => entry.nodeId === focusTimer.nodeId
+      );
+      if (existing) {
+        setDrawerNodeId(focusTimer.nodeId);
+      } else {
+        const entry: OpenNodeEntry = {
+          nodeId: focusTimer.nodeId,
+          treeId: targetTree.id,
+          treeTitle: targetTree.title,
+          nodeSnapshot: targetNode,
+          resourceUrl:
+            resourceUrls[`${targetTree.id}:${focusTimer.nodeId}`] ?? "",
+        };
+        if (openNodes.length >= MAX_OPEN_NODES) {
+          setPendingOpenNode(entry);
+        } else {
+          setOpenNodes((previous) => [...previous, entry]);
+          setDrawerNodeId(focusTimer.nodeId);
+        }
+      }
+    }
     setSkillEditor(null);
     setQuizNodeId(null);
-  }, [focusTimer]);
+  }, [focusTimer, library.trees, openNodes, resourceUrls]);
 
   useEffect(() => {
     if (!focusTimer?.isRunning) return;
@@ -1531,7 +1693,33 @@ export default function App() {
           return { ...tree, nodes: [...nodes, newNode], edges };
         });
 
-        setDrawerNodeId(newNodeId);
+        const entry: OpenNodeEntry = {
+          nodeId: newNodeId,
+          treeId: activeTree.id,
+          treeTitle: activeTree.title,
+          nodeSnapshot: {
+            id: newNodeId,
+            title: values.title,
+            description: values.description,
+            xp: skillXp,
+            prerequisites: values.prerequisites.filter((id) =>
+              activeTree.nodes.some((node) => node.id === id)
+            ),
+            status: "Locked",
+            notes: "",
+            links: [],
+          },
+          resourceUrl: "",
+        };
+
+        if (openNodes.some((item) => item.nodeId === newNodeId)) {
+          setDrawerNodeId(newNodeId);
+        } else if (openNodes.length >= MAX_OPEN_NODES) {
+          setPendingOpenNode(entry);
+        } else {
+          setOpenNodes((previous) => [...previous, entry]);
+          setDrawerNodeId(newNodeId);
+        }
       } else {
         const nodeId = skillEditor.nodeId;
 
@@ -1601,18 +1789,27 @@ export default function App() {
 
       setSkillEditor(null);
     },
-    [activeTree.nodes, skillEditor, updateActiveTree]
+    [
+      activeTree.id,
+      activeTree.nodes,
+      activeTree.title,
+      openNodes,
+      skillEditor,
+      updateActiveTree,
+    ]
   );
 
-  const handleDeleteNode = useCallback((nodeId: string) => {
-    const node = activeTree.nodes.find((candidate) => candidate.id === nodeId);
-    if (
-      node &&
-      !window.confirm(`Delete "${node.title}" from this tree?`)
-    ) {
-      return;
-    }
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      const node = activeTree.nodes.find(
+        (candidate) => candidate.id === nodeId
+      );
+      if (node) setDeleteConfirmNode(node);
+    },
+    [activeTree.nodes]
+  );
 
+  const performDeleteNode = useCallback((nodeId: string) => {
     updateActiveTree((tree) => ({
       ...tree,
       nodes: tree.nodes
@@ -1659,7 +1856,7 @@ export default function App() {
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
-  }, [activeTree.id, activeTree.nodes, updateActiveTree]);
+  }, [activeTree.id, updateActiveTree]);
 
   const handleAddTree = useCallback((nextTree: SkillTree) => {
     setLibrary((previous) => {
@@ -1767,6 +1964,8 @@ export default function App() {
           : previous
       );
       setMainView("tree");
+      setActiveMobileTab("skills");
+      setMobilePane("map");
       closeActiveNode();
       setSkillEditor(null);
       setQuizNodeId(null);
@@ -2260,6 +2459,177 @@ export default function App() {
     [openNodes]
   );
 
+  const handleAddChildSkill = useCallback(
+    (parentId: string) => {
+      const parent = activeTree.nodes.find((node) => node.id === parentId);
+      if (!parent) return;
+
+      const newNodeId = uniqueNodeId("New Skill", activeTree.nodes);
+      const newNode: SkillNode = {
+        id: newNodeId,
+        title: "New Skill",
+        description: "",
+        xp: 100,
+        prerequisites: [parentId],
+        status: "Locked",
+        notes: "",
+        links: [],
+      };
+
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: [...current.nodes, newNode],
+        edges: [
+          ...current.edges,
+          { source: parentId, target: newNodeId },
+        ],
+      }));
+
+      const entry: OpenNodeEntry = {
+        nodeId: newNodeId,
+        treeId: activeTree.id,
+        treeTitle: activeTree.title,
+        nodeSnapshot: newNode,
+        resourceUrl: "",
+      };
+
+      if (openNodes.some((item) => item.nodeId === newNodeId)) {
+        setDrawerNodeId(newNodeId);
+      } else if (openNodes.length >= MAX_OPEN_NODES) {
+        setPendingOpenNode(entry);
+      } else {
+        setOpenNodes((previous) => [...previous, entry]);
+        setDrawerNodeId(newNodeId);
+      }
+    },
+    [activeTree.id, activeTree.nodes, activeTree.title, openNodes, updateActiveTree]
+  );
+
+  const orbEntry = minimizedEntries[minimizedEntries.length - 1] ?? null;
+  const activeNodeId = drawerNodeId ?? orbEntry?.nodeId ?? null;
+  const activeNodeMinimized =
+    drawerNodeId === null && Boolean(orbEntry);
+  const contextNode = contextMenu
+    ? tree.nodes.find((node) => node.id === contextMenu.nodeId) ?? null
+    : null;
+  const contextResourceUrl = contextNode
+    ? (resourceUrls[`${activeTree.id}:${contextNode.id}`] ??
+      contextNode.resourceUrl ??
+      "")
+    : "";
+  const orbTimer =
+    orbEntry && focusTimer?.nodeId === orbEntry.nodeId ? focusTimer : null;
+  const orbProgress =
+    orbTimer && orbTimer.durationMinutes > 0
+      ? Math.min(
+          1,
+          Math.max(
+            0,
+            1 - orbTimer.secondsLeft / (orbTimer.durationMinutes * 60)
+          )
+        )
+      : 0;
+  const orbRing = 2 * Math.PI * 24;
+
+  const handleOrbPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    orbDragRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      x: orbPosition.x,
+      y: orbPosition.y,
+      moved: false,
+    };
+    setOrbSnapping(false);
+    setOrbPeeking(false);
+    if (orbHoldTimerRef.current !== null) {
+      window.clearTimeout(orbHoldTimerRef.current);
+    }
+    orbHoldTimerRef.current = window.setTimeout(() => {
+      const start = orbDragRef.current;
+      if (start && !start.moved) setOrbPeeking(true);
+    }, 420);
+  };
+
+  const handleOrbPointerMove = (
+    event: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    const start = orbDragRef.current;
+    if (!start) return;
+    const dx = event.clientX - start.startX;
+    const dy = event.clientY - start.startY;
+    if (!start.moved && Math.hypot(dx, dy) >= 6) {
+      start.moved = true;
+      if (orbHoldTimerRef.current !== null) {
+        window.clearTimeout(orbHoldTimerRef.current);
+      }
+      if (orbPeeking) setOrbPeeking(false);
+    }
+    if (start.moved) {
+      setOrbPosition(clampOrbPosition(start.x + dx, start.y + dy));
+    }
+  };
+
+  const handleOrbPointerUp = (
+    event: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    const start = orbDragRef.current;
+    if (!start) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    orbDragRef.current = null;
+    if (orbHoldTimerRef.current !== null) {
+      window.clearTimeout(orbHoldTimerRef.current);
+    }
+
+    if (orbPeeking) {
+      orbHoldTimerRef.current = window.setTimeout(
+        () => setOrbPeeking(false),
+        1500
+      );
+      return;
+    }
+
+    if (!start.moved) {
+      if (minimizedEntries.length > 1) {
+        if (orbTrayOpen) {
+          setOrbTrayOpen(false);
+        } else {
+          const top = Math.min(
+            Math.max(orbPosition.y - 100, 70),
+            window.innerHeight - 320
+          );
+          setOrbTrayPosition({
+            top,
+            ...(orbEdge === "left"
+              ? { left: orbPosition.x + 60 }
+              : { right: window.innerWidth - orbPosition.x + 60 }),
+          });
+          setOrbTrayOpen(true);
+        }
+      } else if (orbEntry) {
+        setOrbTrayOpen(false);
+        restoreOpenNode(orbEntry.nodeId);
+      }
+      return;
+    }
+
+    setOrbTrayOpen(false);
+    setOrbSnapping(true);
+    const snapLeft = orbPosition.x + 26 < window.innerWidth / 2;
+    setOrbEdge(snapLeft ? "left" : "right");
+    setOrbPosition((previous) =>
+      clampOrbPosition(
+        snapLeft ? 10 : window.innerWidth - 62,
+        previous.y
+      )
+    );
+    window.setTimeout(() => setOrbSnapping(false), 220);
+  };
+
   const openNode = useCallback(
     (nodeId: string) => {
       const existing = openNodes.find((entry) => entry.nodeId === nodeId);
@@ -2336,6 +2706,17 @@ export default function App() {
       );
     }
     setDrawerNodeId(null);
+    setOrbTrayOpen(false);
+    if (currentNode) {
+      setOrbLabel(currentNode.title);
+      if (orbLabelTimerRef.current !== null) {
+        window.clearTimeout(orbLabelTimerRef.current);
+      }
+      orbLabelTimerRef.current = window.setTimeout(
+        () => setOrbLabel(null),
+        2500
+      );
+    }
   }, [
     activeTree.id,
     activeTree.title,
@@ -2383,7 +2764,36 @@ export default function App() {
   );
   const realmComplete =
     activeTree.nodes.length > 0 && completedCount === activeTree.nodes.length;
-  const handleOpenLorebook = useCallback(() => setLorebookOpen(true), []);
+  const handleNodeContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>, nodeId: string) => {
+      event.preventDefault();
+      const width = 232;
+      const height = 300;
+      setContextMenu({
+        nodeId,
+        x: Math.min(event.clientX, window.innerWidth - width - 8),
+        y: Math.min(event.clientY, window.innerHeight - height - 8),
+      });
+    },
+    []
+  );
+
+  const handleCanvasInteract = useCallback(() => setContextMenu(null), []);
+
+  const handleOpenLorebook = useCallback(() => {
+    if (isMobile) setActiveMobileTab("lorebook");
+    else setLorebookOpen(true);
+  }, [isMobile]);
+
+  const handleOpenShopView = useCallback(() => {
+    if (isMobile) setActiveMobileTab("armory");
+    else setShopOpen(true);
+  }, [isMobile]);
+
+  const handleOpenProfileView = useCallback(() => {
+    if (isMobile) setActiveMobileTab("profile");
+    else setProfileOpen(true);
+  }, [isMobile]);
   const handlePrestigeActiveTree = useCallback(
     () => handlePrestigeTree(activeTree.id),
     [activeTree.id, handlePrestigeTree]
@@ -2407,8 +2817,8 @@ export default function App() {
         worldMapOpen={mainView === "world"}
         onToggleWorldMap={handleToggleWorldMap}
         level={getLevel(profile.lifetimeXp)}
-        onOpenProfile={() => setProfileOpen(true)}
-        onOpenShop={() => setShopOpen(true)}
+        onOpenProfile={handleOpenProfileView}
+        onOpenShop={handleOpenShopView}
         spendableXp={profile.spendableXp ?? 0}
         equippedTitle={profile.equippedTitle ?? "novice"}
         equippedSigil={profile.equippedSigil ?? "sapling"}
@@ -2441,7 +2851,52 @@ export default function App() {
         onOpenChangelog={() => setChangelogOpen(true)}
       />
       <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
-        {mainView === "world" ? (
+        {isMobile && activeMobileTab === "lorebook" ? (
+          <Suspense fallback={null}>
+            <LorebookModal
+              embedded
+              tree={tree}
+              onClose={() => setActiveMobileTab("skills")}
+              onJumpToNode={handleJumpToNode}
+              onJumpToTimestamp={handleJumpToTimestamp}
+              onFinishCram={handleCramFinished}
+              canEarnReward={canEarnCramReward}
+              onSaveNotes={(nodeId, notes) => handleSaveNotes(nodeId, notes)}
+              onAddRecallCard={handleAddRecallCard}
+              onUpdateRecallCard={handleUpdateRecallCard}
+              onDeleteRecallCard={handleDeleteRecallCard}
+              onClearNodeCards={handleClearNodeCards}
+            />
+          </Suspense>
+        ) : isMobile && activeMobileTab === "armory" ? (
+          <Suspense fallback={null}>
+            <ShopModal
+              embedded
+              isOpen
+              onClose={() => setActiveMobileTab("skills")}
+              profile={profile}
+              onBuyItem={handleBuyShopItem}
+              onEquipItem={handleEquipShopItem}
+              onUseConsumable={handleUseConsumable}
+              rustyCount={rustyCount}
+            />
+          </Suspense>
+        ) : isMobile && activeMobileTab === "profile" ? (
+          <Suspense fallback={null}>
+            <ProfileModal
+              embedded
+              isOpen
+              onClose={() => setActiveMobileTab("skills")}
+              profile={profile}
+              onOpenShop={handleOpenShopView}
+              onRestoreBackup={handleRestoreBackup}
+              onHardReset={handleHardReset}
+              dailyQuest={todayQuests}
+              dailyChestReady={dailyChestReady}
+              onClaimDailyChest={handleClaimDailyChest}
+            />
+          </Suspense>
+        ) : mainView === "world" ? (
           <Suspense fallback={null}>
             <WorldMap
               trees={library.trees}
@@ -2482,6 +2937,8 @@ export default function App() {
                   activeTree.nodes.length
                 )
               }
+              activeNodeId={activeNodeId}
+              activeNodeMinimized={activeNodeMinimized}
             />
           ) : (
             <>
@@ -2504,29 +2961,407 @@ export default function App() {
                 equippedEdge={profile.equippedEdge ?? "dashed-pulse"}
                 atmospherePaused={atmospherePaused}
                 onNodeMove={handleMoveNode}
+                onShowFeed={() => setMobilePane("feed")}
+                onAddSkill={() => setSkillEditor({ mode: "create" })}
+                activeNodeId={activeNodeId}
+                activeNodeMinimized={activeNodeMinimized}
+                onNodeContextMenu={handleNodeContextMenu}
+                onCanvasInteract={handleCanvasInteract}
                 recentCompletedNodeId={
                   progress.completed[progress.completed.length - 1] ?? null
                 }
               />
               <button
                 onClick={() => setSkillEditor({ mode: "create" })}
-                className="absolute left-3 top-28 sm:top-24 z-10 flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 backdrop-blur text-[11px] font-semibold text-rpg-accent shadow-lg hover:bg-rpg-accent/15 hover:border-rpg-accent/60 transition"
+                className="absolute left-3 top-28 z-10 hidden items-center gap-1.5 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 px-3 py-2 text-[11px] font-semibold text-rpg-accent shadow-lg backdrop-blur transition hover:border-rpg-accent/60 hover:bg-rpg-accent/15 md:flex"
               >
                 <Plus className="h-4 w-4" />
                 Add Skill
               </button>
-              {isMobile && (
-                <button
-                  onClick={() => setMobilePane("feed")}
-                  className="absolute bottom-3 left-3 z-10 flex items-center gap-1.5 rounded-xl border border-rpg-border bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-text shadow-lg backdrop-blur"
-                >
-                  <ListChecks className="h-3.5 w-3.5 text-rpg-accent" />
-                  Feed
-                </button>
-              )}
+
             </>
           )}
         </div>
+          </>
+        )}
+      </div>
+
+      {minimizedEntries.length > 0 && (
+        <div className="fixed bottom-4 right-4 z-[55] hidden max-w-[calc(100vw-1.5rem)] flex-col items-end gap-1.5 md:flex">
+          {minimizedEntries.map((entry) => (
+            <div
+              key={entry.nodeId}
+              className="flex max-w-full items-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel/95 p-1 shadow-2xl backdrop-blur"
+            >
+              <button
+                onClick={() => restoreOpenNode(entry.nodeId)}
+                className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-rpg-panel-hover"
+                title="Restore minimized node"
+              >
+                <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+                  <PlayCircle className="h-3.5 w-3.5" />
+                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-rpg-success" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block max-w-[150px] truncate text-[10px] font-bold text-rpg-text">
+                    {entry.nodeSnapshot.title}
+                  </span>
+                  <span className="block max-w-[150px] truncate text-[8px] text-rpg-text-dimmed">
+                    {entry.treeTitle}
+                  </span>
+                </span>
+                {focusTimer?.isRunning &&
+                  focusTimer.nodeId === entry.nodeId && (
+                    <span className="shrink-0 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-1.5 py-0.5 font-mono text-[9px] font-bold text-rpg-warning">
+                      {formatTimerClock(focusTimer.secondsLeft)}
+                    </span>
+                  )}
+              </button>
+              <button
+                onClick={() => removeOpenNode(entry.nodeId)}
+                aria-label="Close minimized node"
+                title="Close node"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-red/10 hover:text-red-400"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {orbEntry && (
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label="Restore minimized video"
+          title={orbEntry.nodeSnapshot.title}
+          onPointerDown={handleOrbPointerDown}
+          onPointerMove={handleOrbPointerMove}
+          onPointerUp={handleOrbPointerUp}
+          onPointerCancel={handleOrbPointerUp}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              if (minimizedEntries.length > 1) {
+                setOrbTrayOpen((open) => !open);
+              } else {
+                restoreOpenNode(orbEntry.nodeId);
+              }
+            }
+          }}
+          style={{
+            left: orbPosition.x,
+            top: orbPosition.y,
+            touchAction: "none",
+          }}
+          className={`fixed z-[55] flex h-[52px] w-[52px] cursor-grab items-center justify-center rounded-full border border-rpg-accent/60 bg-rpg-panel shadow-2xl transition-opacity duration-200 active:cursor-grabbing md:hidden ${
+            orbPeeking ? "pointer-events-none opacity-20" : "opacity-100"
+          } ${orbSnapping ? "transition-all duration-200" : ""}`}
+        >
+          {orbTimer && (
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 52 52"
+              className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+              fill="none"
+            >
+              <circle
+                cx="26"
+                cy="26"
+                r="24"
+                stroke="var(--color-rpg-border)"
+                strokeWidth="2"
+              />
+              <circle
+                cx="26"
+                cy="26"
+                r="24"
+                stroke="var(--color-rpg-warning)"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeDasharray={orbRing}
+                strokeDashoffset={orbRing * (1 - orbProgress)}
+              />
+            </svg>
+          )}
+          <PlayCircle className="h-5 w-5 animate-pulse text-rpg-accent" />
+          {orbTimer && (
+            <span className="absolute bottom-1 rounded-full bg-rpg-panel px-1 font-mono text-[7px] font-bold text-rpg-warning">
+              {Math.ceil(orbTimer.secondsLeft / 60)}m
+            </span>
+          )}
+          {minimizedEntries.length > 1 && (
+            <span className="absolute -left-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-rpg-border bg-rpg-panel px-1 text-[8px] font-bold text-rpg-text">
+              {minimizedEntries.length}
+            </span>
+          )}
+          <button
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              removeOpenNode(orbEntry.nodeId);
+            }}
+            aria-label="Close minimized node"
+            className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full border border-rpg-border bg-rpg-panel text-rpg-text-dimmed shadow transition hover:bg-red/10 hover:text-red-400"
+          >
+            <X className="h-3 w-3" />
+          </button>
+
+          {orbLabel && (
+            <span
+              className={`pointer-events-none absolute top-1/2 max-w-[150px] -translate-y-1/2 truncate rounded-md border border-rpg-border bg-rpg-panel px-1.5 py-0.5 text-[8px] font-bold text-rpg-text shadow ${
+                orbEdge === "right" ? "right-full mr-2" : "left-full ml-2"
+              }`}
+            >
+              {orbLabel}
+            </span>
+          )}
+        </div>
+      )}
+
+      {orbTrayOpen && orbTrayPosition && minimizedEntries.length > 1 && (
+        <>
+          <div
+            className="fixed inset-0 z-[54] md:hidden"
+            onClick={() => setOrbTrayOpen(false)}
+          />
+          <div
+            style={orbTrayPosition}
+            className="fixed z-[56] max-h-[280px] w-[220px] overflow-y-auto rounded-xl border border-rpg-border bg-rpg-panel p-1.5 shadow-2xl md:hidden"
+          >
+            <div className="flex items-center justify-between px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+              Minimized ({minimizedEntries.length})
+              <button
+                onClick={() => setOrbTrayOpen(false)}
+                aria-label="Close minimized list"
+                className="flex h-5 w-5 items-center justify-center rounded text-rpg-text-dimmed hover:text-rpg-text"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            {minimizedEntries.map((entry) => (
+              <div
+                key={entry.nodeId}
+                className="flex items-center gap-1 rounded-lg px-1 py-1 hover:bg-rpg-panel-hover"
+              >
+                <button
+                  onClick={() => {
+                    setOrbTrayOpen(false);
+                    restoreOpenNode(entry.nodeId);
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                >
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rpg-accent" />
+                  <span className="min-w-0">
+                    <span className="block truncate text-[9px] font-bold text-rpg-text">
+                      {entry.nodeSnapshot.title}
+                    </span>
+                    <span className="block truncate text-[7px] text-rpg-text-dimmed">
+                      {entry.treeTitle}
+                    </span>
+                  </span>
+                  {focusTimer?.isRunning &&
+                    focusTimer.nodeId === entry.nodeId && (
+                      <span className="ml-auto shrink-0 font-mono text-[7px] font-bold text-rpg-warning">
+                        {formatTimerClock(focusTimer.secondsLeft)}
+                      </span>
+                    )}
+                </button>
+                <button
+                  onClick={() => removeOpenNode(entry.nodeId)}
+                  aria-label="Close minimized node"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-rpg-text-dimmed hover:bg-red/10 hover:text-red-400"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {contextMenu && contextNode && (
+        <>
+          <div
+            className="fixed inset-0 z-[69]"
+            onClick={() => setContextMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setContextMenu(null);
+            }}
+          />
+          <div
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className="fixed z-[70] w-[232px] rounded-xl border border-rpg-border bg-rpg-panel p-1.5 shadow-2xl"
+          >
+            <div className="truncate px-2 py-1 text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+              {contextNode.title}
+            </div>
+            <button
+              onClick={() => {
+                setContextMenu(null);
+                if (contextNode.status === "Completed") {
+                  handleUncompleteNode(contextNode.id);
+                } else {
+                  handleMarkComplete(contextNode.id);
+                }
+              }}
+              disabled={contextNode.status === "Locked"}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {contextNode.status === "Completed" ? (
+                <Circle className="h-3.5 w-3.5 text-rpg-text-dimmed" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5 text-rpg-success" />
+              )}
+              {contextNode.status === "Completed"
+                ? "Uncomplete Node"
+                : "Mark Complete"}
+            </button>
+            <button
+              onClick={() => {
+                setContextMenu(null);
+                handleFocusTimerStart(contextNode.id, 25);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover"
+            >
+              <Timer className="h-3.5 w-3.5 text-rpg-warning" />
+              Start 25m Focus Timer
+            </button>
+            <button
+              onClick={() => {
+                setContextMenu(null);
+                handleToggleBoss(contextNode.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover"
+            >
+              <Crown className="h-3.5 w-3.5 text-rpg-warning" />
+              {contextNode.isBoss ? "Remove Boss Node" : "Toggle Boss Node"}
+            </button>
+            <button
+              onClick={() => {
+                setContextMenu(null);
+                handleAddChildSkill(contextNode.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover"
+            >
+              <Plus className="h-3.5 w-3.5 text-rpg-accent" />
+              Add Child Skill
+            </button>
+            {contextResourceUrl && (
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  window.open(
+                    contextResourceUrl,
+                    "_blank",
+                    "noopener,noreferrer"
+                  );
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover"
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-rpg-accent" />
+                Open Video on YouTube
+              </button>
+            )}
+            <div className="my-1 h-px bg-rpg-border" />
+            <button
+              onClick={() => {
+                setContextMenu(null);
+                handleDeleteNode(contextNode.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-red-400 transition hover:bg-red/10"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Node
+            </button>
+          </div>
+        </>
+      )}
+
+      {deleteConfirmNode && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="absolute inset-0" onClick={() => setDeleteConfirmNode(null)} />
+          <div className="relative w-full max-w-sm rounded-2xl border border-red/30 bg-rpg-panel p-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red/40 bg-red/10 text-red-400">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-rpg-text">
+                  Delete skill?
+                </h3>
+                <p className="mt-1 text-[11px] font-bold text-rpg-text">
+                  “{deleteConfirmNode.title}”
+                </p>
+                <p className="mt-1 text-[10px] leading-relaxed text-rpg-text-dimmed">
+                  Its notes, sub-quests, recall cards, links, and progress will
+                  be removed from this realm. This cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setDeleteConfirmNode(null)}
+                className="rounded-lg border border-rpg-border bg-rpg-panel/60 px-3 py-2 text-[11px] font-bold text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  performDeleteNode(deleteConfirmNode.id);
+                  setDeleteConfirmNode(null);
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-red/40 bg-red/10 px-3 py-2 text-[11px] font-bold text-red-400 transition hover:bg-red/20"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Skill
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingOpenNode && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-rpg-warning/40 bg-rpg-panel p-4 shadow-2xl">
+            <h3 className="text-sm font-bold text-rpg-text">
+              5 nodes are already open
+            </h3>
+            <p className="mt-1 text-[10px] leading-relaxed text-rpg-text-dimmed">
+              Choose one to replace with “
+              {pendingOpenNode.nodeSnapshot.title}”, or cancel.
+            </p>
+            <div className="mt-3 space-y-1.5">
+              {openNodes.map((entry) => (
+                <button
+                  key={entry.nodeId}
+                  onClick={() => handleReplaceOpenNode(entry.nodeId)}
+                  className="flex w-full items-center gap-2 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-2.5 text-left transition hover:border-rpg-warning/50 hover:bg-rpg-warning/10"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[11px] font-bold text-rpg-text">
+                      {entry.nodeSnapshot.title}
+                    </span>
+                    <span className="block truncate text-[9px] text-rpg-text-dimmed">
+                      {entry.treeTitle}
+                    </span>
+                  </span>
+                  <X className="h-3.5 w-3.5 shrink-0 text-rpg-text-dimmed" />
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={() => setPendingOpenNode(null)}
+              className="mt-3 w-full rounded-lg border border-rpg-border bg-rpg-panel/60 px-3 py-2.5 text-[11px] font-bold text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
         <Suspense fallback={null}>
         {openNodes.map((entry) => {
           const isActive = entry.nodeId === drawerNodeId;
@@ -2614,97 +3449,11 @@ export default function App() {
               isCompleted={entryNode.status === "Completed"}
               isLocked={entryNode.status === "Locked"}
               nestedModalOpen={quizNodeId !== null || skillEditor !== null}
+              seekRequest={videoSeekRequest}
             />
           );
         })}
         </Suspense>
-          </>
-        )}
-      </div>
-
-      {minimizedEntries.length > 0 && (
-        <div className="fixed right-3 z-[55] flex max-w-[calc(100vw-1.5rem)] flex-col items-end gap-1.5 bottom-[calc(64px+env(safe-area-inset-bottom))] md:bottom-4 md:right-4">
-          {minimizedEntries.map((entry) => (
-            <div
-              key={entry.nodeId}
-              className="flex max-w-full items-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel/95 p-1 shadow-2xl backdrop-blur"
-            >
-              <button
-                onClick={() => restoreOpenNode(entry.nodeId)}
-                className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-rpg-panel-hover"
-                title="Restore minimized node"
-              >
-                <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
-                  <PlayCircle className="h-3.5 w-3.5" />
-                  <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-rpg-success" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block max-w-[150px] truncate text-[10px] font-bold text-rpg-text">
-                    {entry.nodeSnapshot.title}
-                  </span>
-                  <span className="block max-w-[150px] truncate text-[8px] text-rpg-text-dimmed">
-                    {entry.treeTitle}
-                  </span>
-                </span>
-                {focusTimer?.isRunning &&
-                  focusTimer.nodeId === entry.nodeId && (
-                    <span className="shrink-0 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-1.5 py-0.5 font-mono text-[9px] font-bold text-rpg-warning">
-                      {formatTimerClock(focusTimer.secondsLeft)}
-                    </span>
-                  )}
-              </button>
-              <button
-                onClick={() => removeOpenNode(entry.nodeId)}
-                aria-label="Close minimized node"
-                title="Close node"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-red/10 hover:text-red-400"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {pendingOpenNode && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-rpg-warning/40 bg-rpg-panel p-4 shadow-2xl">
-            <h3 className="text-sm font-bold text-rpg-text">
-              5 nodes are already open
-            </h3>
-            <p className="mt-1 text-[10px] leading-relaxed text-rpg-text-dimmed">
-              Choose one to replace with “
-              {pendingOpenNode.nodeSnapshot.title}”, or cancel.
-            </p>
-            <div className="mt-3 space-y-1.5">
-              {openNodes.map((entry) => (
-                <button
-                  key={entry.nodeId}
-                  onClick={() => handleReplaceOpenNode(entry.nodeId)}
-                  className="flex w-full items-center gap-2 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-2.5 text-left transition hover:border-rpg-warning/50 hover:bg-rpg-warning/10"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[11px] font-bold text-rpg-text">
-                      {entry.nodeSnapshot.title}
-                    </span>
-                    <span className="block truncate text-[9px] text-rpg-text-dimmed">
-                      {entry.treeTitle}
-                    </span>
-                  </span>
-                  <X className="h-3.5 w-3.5 shrink-0 text-rpg-text-dimmed" />
-                </button>
-              ))}
-            </div>
-            <button
-              onClick={() => setPendingOpenNode(null)}
-              className="mt-3 w-full rounded-lg border border-rpg-border bg-rpg-panel/60 px-3 py-2.5 text-[11px] font-bold text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
       <nav
         className="fixed inset-x-0 bottom-0 z-40 border-t border-rpg-border bg-rpg-panel/95 backdrop-blur md:hidden"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
@@ -2716,41 +3465,47 @@ export default function App() {
               key: "skills",
               label: "Skills",
               icon: <ListChecks className="h-5 w-5" />,
-              active: mainView === "tree",
+              active: activeMobileTab === "skills",
               badge: rustyCount > 0,
-              action: () => setMainView("tree"),
+              action: () => {
+                setActiveMobileTab("skills");
+                setMainView("tree");
+              },
             },
             {
               key: "atlas",
               label: "Atlas",
               icon: <MapIcon className="h-5 w-5" />,
-              active: mainView === "world",
+              active: activeMobileTab === "atlas",
               badge: false,
-              action: () => setMainView("world"),
+              action: () => {
+                setActiveMobileTab("atlas");
+                setMainView("world");
+              },
             },
             {
               key: "lorebook",
               label: "Lorebook",
               icon: <BookOpen className="h-5 w-5" />,
-              active: lorebookOpen,
+              active: activeMobileTab === "lorebook",
               badge: false,
-              action: () => setLorebookOpen(true),
+              action: () => setActiveMobileTab("lorebook"),
             },
             {
               key: "armory",
               label: "Armory",
               icon: <Store className="h-5 w-5" />,
-              active: shopOpen,
+              active: activeMobileTab === "armory",
               badge: false,
-              action: () => setShopOpen(true),
+              action: () => setActiveMobileTab("armory"),
             },
             {
               key: "profile",
               label: "Profile",
               icon: <UserRound className="h-5 w-5" />,
-              active: profileOpen,
+              active: activeMobileTab === "profile",
               badge: dailyChestReady,
-              action: () => setProfileOpen(true),
+              action: () => setActiveMobileTab("profile"),
             },
           ].map((tab) => (
             <button
@@ -2795,11 +3550,12 @@ export default function App() {
         />
       )}
 
-      {lorebookOpen && (
+      {!isMobile && lorebookOpen && (
         <LorebookModal
           tree={tree}
           onClose={() => setLorebookOpen(false)}
           onJumpToNode={handleJumpToNode}
+          onJumpToTimestamp={handleJumpToTimestamp}
           onFinishCram={handleCramFinished}
           canEarnReward={canEarnCramReward}
           onSaveNotes={(nodeId, notes) => handleSaveNotes(nodeId, notes)}
@@ -2824,7 +3580,7 @@ export default function App() {
         />
       )}
 
-        {profileOpen && (
+        {!isMobile && profileOpen && (
           <ProfileModal
             isOpen={profileOpen}
             onClose={() => setProfileOpen(false)}
@@ -2841,7 +3597,7 @@ export default function App() {
           />
         )}
 
-        {shopOpen && (
+        {!isMobile && shopOpen && (
           <ShopModal
             isOpen={shopOpen}
             onClose={() => setShopOpen(false)}

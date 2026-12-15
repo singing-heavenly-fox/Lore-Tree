@@ -34,24 +34,49 @@ import {
   ChevronUp,
   ChevronsDown,
   ChevronsUp,
+  Crosshair,
+  ExternalLink,
   History,
   LayoutGrid,
+  Map as MapIcon,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Palette,
+  Plus,
+  Scan,
   Search,
+  SlidersHorizontal,
   Star,
   X,
   Zap,
 } from "lucide-react";
 import CanvasAtmosphere from "./CanvasAtmosphere";
 import SkillNodeComponent from "./SkillNode";
+import PortalPopover from "./notes/PortalPopover";
 import type { SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
 import { getEdgeStyle } from "../utils/cosmetics";
 import { getTheme } from "../utils/themes";
+import type { TreeLayoutMode } from "../utils/layout";
+import {
+  loadMinimapPrefs,
+  saveMinimapPrefs,
+  type MinimapPrefs,
+  type MinimapStylePreset,
+} from "../utils/minimapPrefs";
+import { useIsMobile } from "../utils/useMediaQuery";
 
 type NodeData = {
   label: string;
   node: SkillTree["nodes"][number];
   frame: string;
+  activeNode: boolean;
+  activeNodeMinimized: boolean;
+  onContextMenu?: (
+    event: ReactMouseEvent<HTMLDivElement>,
+    nodeId: string
+  ) => void;
 };
 
 interface TreeCanvasProps {
@@ -63,7 +88,7 @@ interface TreeCanvasProps {
   onDisconnectNodes: (sourceId: string, targetId: string) => void;
   onOpenLorebook: () => void;
   focusRequest: { nodeId: string; nonce: number } | null;
-  onAutoLayout: () => void;
+  onAutoLayout: (mode?: TreeLayoutMode) => void;
   layoutNonce: number;
   canPrestige: boolean;
   onPrestige: () => void;
@@ -74,6 +99,15 @@ interface TreeCanvasProps {
   atmospherePaused?: boolean;
   recentCompletedNodeId?: string | null;
   onNodeMove?: (nodeId: string, position: { x: number; y: number }) => void;
+  onShowFeed?: () => void;
+  onAddSkill?: () => void;
+  activeNodeId?: string | null;
+  activeNodeMinimized?: boolean;
+  onNodeContextMenu?: (
+    event: ReactMouseEvent<HTMLDivElement>,
+    nodeId: string
+  ) => void;
+  onCanvasInteract?: () => void;
 }
 
 const FX_STORAGE_KEY = "loretree-fx-enabled";
@@ -97,11 +131,67 @@ const FILTERS: { id: NodeFilter; label: string }[] = [
 
 const NODE_TYPES = { skillNode: SkillNodeComponent };
 
+const MINIMAP_STYLE_CONFIG: Record<
+  MinimapStylePreset,
+  {
+    bgColor: string;
+    maskColor: string;
+    maskStrokeColor: string;
+    maskStrokeWidth: number;
+    nodeBorderRadius: number;
+    nodeStrokeWidth: number;
+    overlay: "rings" | "grid" | null;
+  }
+> = {
+  tactical: {
+    bgColor: "var(--color-rpg-bg)",
+    maskColor: "color-mix(in srgb, var(--color-rpg-bg) 70%, transparent)",
+    maskStrokeColor: "var(--color-rpg-accent)",
+    maskStrokeWidth: 2,
+    nodeBorderRadius: 4,
+    nodeStrokeWidth: 1,
+    overlay: "rings",
+  },
+  blueprint: {
+    bgColor: "var(--color-rpg-bg)",
+    maskColor: "color-mix(in srgb, var(--color-rpg-bg) 64%, transparent)",
+    maskStrokeColor: "var(--color-rpg-accent)",
+    maskStrokeWidth: 2,
+    nodeBorderRadius: 1,
+    nodeStrokeWidth: 2,
+    overlay: "grid",
+  },
+  constellation: {
+    bgColor: "var(--color-rpg-bg)",
+    maskColor: "color-mix(in srgb, var(--color-rpg-bg) 78%, transparent)",
+    maskStrokeColor: "var(--color-rpg-success)",
+    maskStrokeWidth: 2,
+    nodeBorderRadius: 999,
+    nodeStrokeWidth: 0,
+    overlay: null,
+  },
+  contrast: {
+    bgColor: "var(--color-rpg-panel)",
+    maskColor: "color-mix(in srgb, var(--color-rpg-bg) 88%, transparent)",
+    maskStrokeColor: "var(--color-rpg-text)",
+    maskStrokeWidth: 2.5,
+    nodeBorderRadius: 2,
+    nodeStrokeWidth: 2,
+    overlay: null,
+  },
+};
+
 // Reuse node data objects across drag frames so memoized SkillNode cards do
 // not re-render while only their position changes.
 const NODE_DATA_CACHE = new WeakMap<
   object,
-  { frame: string; data: NodeData }
+  {
+    frame: string;
+    activeNode: boolean;
+    activeNodeMinimized: boolean;
+    contextEnabled: boolean;
+    data: NodeData;
+  }
 >();
 
 type ConduitEdgeData = {
@@ -386,8 +476,15 @@ function TreeCanvasInner({
   atmospherePaused = false,
   recentCompletedNodeId = null,
   onNodeMove,
+  onShowFeed,
+  onAddSkill,
+  activeNodeId = null,
+  activeNodeMinimized = false,
+  onNodeContextMenu,
+  onCanvasInteract,
 }: TreeCanvasProps) {
   const { fitView, setCenter } = useReactFlow();
+  const isMobile = useIsMobile();
   const [fxEnabled, setFxEnabled] = useState(loadFxEnabled);
   const [controlsOpen, setControlsOpen] = useState(true);
   const isDraggingNodeRef = useRef(false);
@@ -396,6 +493,29 @@ function TreeCanvasInner({
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [minimapPrefs, setMinimapPrefs] =
+    useState<MinimapPrefs>(loadMinimapPrefs);
+  const [minimapStyleAnchor, setMinimapStyleAnchor] =
+    useState<DOMRect | null>(null);
+  const [outlineFilter, setOutlineFilter] = useState<
+    "all" | "available" | "rusty" | "done"
+  >("all");
+  const [outlineQuery, setOutlineQuery] = useState("");
+  const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(
+    null
+  );
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [autoLayoutMode, setAutoLayoutMode] =
+    useState<TreeLayoutMode>("vertical");
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [mapToolsOpen, setMapToolsOpen] = useState(false);
+  const [nodesLocked, setNodesLocked] = useState(false);
+  const mobileSearchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (mobileSearchOpen) mobileSearchRef.current?.focus();
+  }, [mobileSearchOpen]);
   const searchRef = useRef<HTMLInputElement>(null);
   const handledFocusNonce = useRef<number | null>(null);
   const theme = getTheme(activeTheme);
@@ -408,6 +528,46 @@ function TreeCanvasInner({
     0
   );
 
+  const treeBounds = useMemo(() => {
+    const positions = Object.values(nodePositions);
+    if (positions.length === 0) return { width: 0, height: 0 };
+    const xs = positions.map((position) => position.x);
+    const ys = positions.map((position) => position.y);
+    return {
+      width: Math.max(...xs) - Math.min(...xs) + NODE_WIDTH,
+      height: Math.max(...ys) - Math.min(...ys) + NODE_HEIGHT,
+    };
+  }, [nodePositions]);
+
+  const isTallTree = treeBounds.height > treeBounds.width * 1.4;
+  const minimapExpanded = minimapPrefs.visibility === "expanded";
+  const radarSize = minimapPrefs.autoAdaptShape
+    ? isTallTree
+      ? minimapExpanded
+        ? { width: 220, height: 480 }
+        : { width: 140, height: 300 }
+      : minimapExpanded
+        ? { width: 420, height: 320 }
+        : { width: 260, height: 190 }
+    : minimapExpanded
+      ? { width: 320, height: 240 }
+      : { width: 200, height: 150 };
+  const outlineSize = minimapExpanded
+    ? { width: 320, height: 460 }
+    : { width: 260, height: 300 };
+  const minimapStyle = MINIMAP_STYLE_CONFIG[minimapPrefs.stylePreset];
+
+  const outlineNodes = useMemo(() => {
+    const query = outlineQuery.trim().toLowerCase();
+    return tree.nodes.filter((node) => {
+      if (query && !node.title.toLowerCase().includes(query)) return false;
+      if (outlineFilter === "available") return node.status === "Available";
+      if (outlineFilter === "rusty") return isNodeRusty(node);
+      if (outlineFilter === "done") return node.status === "Completed";
+      return true;
+    });
+  }, [tree.nodes, outlineFilter, outlineQuery]);
+
   const toggleFx = () => {
     setFxEnabled((previous) => {
       const next = !previous;
@@ -418,6 +578,12 @@ function TreeCanvasInner({
       }
       return next;
     });
+  };
+
+  const updateMinimapPrefs = (patch: Partial<MinimapPrefs>) => {
+    const next = { ...minimapPrefs, ...patch };
+    setMinimapPrefs(next);
+    saveMinimapPrefs(next);
   };
 
   useEffect(() => {
@@ -534,16 +700,33 @@ function TreeCanvasInner({
 
   const desiredNodes: Node<NodeData>[] = useMemo(() => {
     const dataFor = (node: SkillTree["nodes"][number]): NodeData => {
+      const activeNode = activeNodeId === node.id;
+      const contextEnabled = !isMobile && Boolean(onNodeContextMenu);
       const cached = NODE_DATA_CACHE.get(node);
-      if (cached && cached.frame === equippedFrame) {
+      if (
+        cached &&
+        cached.frame === equippedFrame &&
+        cached.activeNode === activeNode &&
+        cached.activeNodeMinimized === activeNodeMinimized &&
+        cached.contextEnabled === contextEnabled
+      ) {
         return cached.data;
       }
       const data: NodeData = {
         label: node.title,
         node,
         frame: equippedFrame,
+        activeNode,
+        activeNodeMinimized,
+        onContextMenu: contextEnabled ? onNodeContextMenu : undefined,
       };
-      NODE_DATA_CACHE.set(node, { frame: equippedFrame, data });
+      NODE_DATA_CACHE.set(node, {
+        frame: equippedFrame,
+        activeNode,
+        activeNodeMinimized,
+        contextEnabled,
+        data,
+      });
       return data;
     };
 
@@ -552,12 +735,24 @@ function TreeCanvasInner({
       type: "skillNode",
       position: nodePositions[node.id] ?? { x: 0, y: 0 },
       data: dataFor(node),
+      className:
+        highlightedNodeId === node.id ? "node-focus-pulse" : undefined,
       style: {
         opacity: matchingNodeIds.has(node.id) ? 1 : 0.2,
         transition: "opacity 200ms ease",
       },
     }));
-  }, [tree.nodes, nodePositions, matchingNodeIds, equippedFrame]);
+  }, [
+    tree.nodes,
+    nodePositions,
+    matchingNodeIds,
+    equippedFrame,
+    highlightedNodeId,
+    activeNodeId,
+    activeNodeMinimized,
+    isMobile,
+    onNodeContextMenu,
+  ]);
 
   const [rfNodes, setRfNodes, onNodesChange] =
     useNodesState<Node<NodeData>>(desiredNodes);
@@ -683,7 +878,8 @@ function TreeCanvasInner({
 
   const handleNodeDragStart = useCallback(() => {
     isDraggingNodeRef.current = true;
-  }, []);
+    onCanvasInteract?.();
+  }, [onCanvasInteract]);
 
   const handleNodeDragStop = useCallback(
     (_event: MouseEvent | TouchEvent, node: Node<NodeData>) => {
@@ -719,17 +915,34 @@ function TreeCanvasInner({
   }, [tree.edges, tree.nodes]);
 
   const jumpToNode = useCallback(
-    (nodeId: string | null | undefined) => {
+    (nodeId: string | null | undefined, duration = 550) => {
       if (!nodeId) return;
       const position = nodePositions[nodeId];
       if (!position) return;
       void setCenter(
         position.x + NODE_WIDTH / 2,
         position.y + NODE_HEIGHT / 2,
-        { zoom: 1.15, duration: 550 }
+        { zoom: 1.15, duration }
       );
     },
     [nodePositions, setCenter]
+  );
+
+  const jumpToCurrentNode = useCallback(() => {
+    const next =
+      tree.nodes.find((node) => node.status === "Available") ??
+      tree.nodes.find((node) => node.id === firstNodeId) ??
+      tree.nodes[0];
+    if (next) jumpToNode(next.id, 400);
+  }, [firstNodeId, jumpToNode, tree.nodes]);
+
+  const focusOutlineNode = useCallback(
+    (nodeId: string) => {
+      jumpToNode(nodeId, 400);
+      setHighlightedNodeId(nodeId);
+      window.setTimeout(() => setHighlightedNodeId(null), 1200);
+    },
+    [jumpToNode]
   );
 
   // Changes to the tree identity or structure mean Dagre has produced new
@@ -787,6 +1000,7 @@ function TreeCanvasInner({
           onNodeDragStart={handleNodeDragStart}
           onNodeDragStop={handleNodeDragStop}
           onConnect={handleConnect}
+          onMoveStart={onCanvasInteract}
           onEdgeClick={handleEdgeClick}
           onPaneClick={handlePaneClick}
           connectionLineStyle={{ stroke: primary, strokeWidth: 2 }}
@@ -794,6 +1008,7 @@ function TreeCanvasInner({
           nodesConnectable={true}
           edgesFocusable={true}
           elementsSelectable={true}
+          nodesDraggable={!nodesLocked}
           fitView
           panOnScroll
           onlyRenderVisibleElements
@@ -803,7 +1018,7 @@ function TreeCanvasInner({
         >
           <Panel
             position="top-center"
-            className="!m-3 w-[min(760px,calc(100vw-2rem))]"
+            className="!m-3 hidden w-[min(760px,calc(100vw-2rem))] md:block"
           >
             <div
               className={`flex w-full flex-col items-center ${
@@ -961,6 +1176,112 @@ function TreeCanvasInner({
             </div>
           </Panel>
 
+          <Panel
+            position="top-center"
+            className="!m-2 w-[calc(100%-1rem)] md:hidden"
+          >
+            <div className="rounded-xl border border-rpg-border bg-rpg-panel/95 px-2 py-1.5 shadow-xl backdrop-blur">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5 text-[10px] font-bold">
+                  <span className="rounded-md bg-rpg-accent/15 px-2.5 py-1 text-rpg-accent">
+                    Map
+                  </span>
+                  <button
+                    onClick={onShowFeed}
+                    className="rounded-md px-2.5 py-1 text-rpg-text-dimmed transition hover:text-rpg-text"
+                  >
+                    Feed
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => {
+                      setMobileSearchOpen((open) => !open);
+                      setMobileFilterOpen(false);
+                    }}
+                    aria-label="Search skills"
+                    title="Search"
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+                      mobileSearchOpen
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
+                    }`}
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMobileFilterOpen((open) => !open);
+                      setMobileSearchOpen(false);
+                    }}
+                    aria-label="Filter skills"
+                    title="Filter"
+                    className={`relative flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+                      mobileFilterOpen
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    {activeFilter !== "all" && (
+                      <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rpg-accent shadow-[0_0_8px_var(--color-rpg-accent-glow)]" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className={`overflow-hidden transition-all duration-200 ${
+                  mobileSearchOpen ? "mt-1 max-h-16" : "max-h-0"
+                }`}
+              >
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-rpg-text-dimmed" />
+                  <input
+                    ref={mobileSearchRef}
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="Search nodes..."
+                    className="w-full rounded-lg border border-rpg-border bg-rpg-panel/60 py-2 pl-8 pr-8 text-xs text-rpg-text placeholder:text-rpg-text-dimmed focus:border-rpg-accent/60 focus:outline-none"
+                  />
+                  <button
+                    onClick={() => {
+                      setSearchQuery("");
+                      setMobileSearchOpen(false);
+                    }}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-rpg-text-dimmed"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className={`overflow-hidden transition-all duration-200 ${
+                  mobileFilterOpen ? "mt-1 max-h-12" : "max-h-0"
+                }`}
+              >
+                <div className="flex gap-1 overflow-x-auto pb-0.5">
+                  {FILTERS.map((filter) => (
+                    <button
+                      key={filter.id}
+                      onClick={() => setActiveFilter(filter.id)}
+                      className={`shrink-0 rounded-md border px-2 py-1 text-[9px] font-bold transition ${
+                        activeFilter === filter.id
+                          ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                          : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                      }`}
+                    >
+                      {filter.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </Panel>
+
           <Background
             variant={BackgroundVariant.Dots}
             gap={24}
@@ -968,10 +1289,10 @@ function TreeCanvasInner({
             color="#334155"
             bgColor="transparent"
           />
-          <Controls showZoom={true} />
+          {!isMobile && <Controls showZoom={true} />}
           <Panel position="bottom-center" className="!m-3">
             <div className="flex flex-wrap items-center justify-center gap-2">
-              <div className="flex items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/90 p-0.5 shadow-lg backdrop-blur">
+              <div className="hidden items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/90 p-0.5 shadow-lg backdrop-blur md:flex">
                 <button
                   onClick={() => jumpToNode(firstNodeId)}
                   disabled={!firstNodeId}
@@ -1000,13 +1321,56 @@ function TreeCanvasInner({
                   Last
                 </button>
               </div>
-              <button
-                onClick={onAutoLayout}
-                className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-border bg-rpg-panel/90 text-[10px] font-bold text-rpg-text-dimmed shadow-lg backdrop-blur hover:text-rpg-text hover:border-rpg-border-hover hover:bg-rpg-panel-hover transition"
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                Auto-Layout
-              </button>
+              <div className="relative hidden items-center md:flex">
+                <button
+                  onClick={() => onAutoLayout(autoLayoutMode)}
+                  className="flex items-center gap-1.5 rounded-l-lg border border-rpg-border bg-rpg-panel/90 px-2.5 py-2 text-[10px] font-bold text-rpg-text-dimmed shadow-lg backdrop-blur transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover hover:text-rpg-text"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  Auto-Layout
+                </button>
+                <button
+                  onClick={() => setLayoutMenuOpen((open) => !open)}
+                  title="Choose layout style"
+                  className="flex h-[34px] items-center rounded-r-lg border border-l-0 border-rpg-border bg-rpg-panel/90 px-1.5 text-rpg-text-dimmed shadow-lg backdrop-blur transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                >
+                  <ChevronDown className="h-3 w-3" />
+                </button>
+                {layoutMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setLayoutMenuOpen(false)}
+                    />
+                    <div className="absolute bottom-full right-0 z-50 mb-1 w-[176px] rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl">
+                      {(
+                        [
+                          ["vertical", "Vertical Tree"],
+                          ["snake", "Compact Snake"],
+                          ["horizontal", "Horizontal Flow"],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          onClick={() => {
+                            setAutoLayoutMode(id);
+                            setLayoutMenuOpen(false);
+                            onAutoLayout(id);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[9px] font-bold transition ${
+                            autoLayoutMode === id
+                              ? "bg-rpg-accent/15 text-rpg-accent"
+                              : "text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+                          }`}
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
               {canPrestige && (
                 <button
                   onClick={onPrestige}
@@ -1018,20 +1382,487 @@ function TreeCanvasInner({
               )}
             </div>
           </Panel>
-          <MiniMap
+          <Panel
             position="top-right"
-            pannable
-            zoomable
-            nodeColor={(node) => {
-              const status = (node.data as NodeData).node.status;
-              if (status === "Completed") return "var(--color-rpg-success)";
-              if (status === "Available") return "var(--color-rpg-accent)";
-              return "#334155";
-            }}
-            maskColor="rgba(2, 6, 23, 0.7)"
-          />
+            className="!m-3 hidden flex-col items-end gap-1 md:flex !z-20"
+          >
+            {minimapPrefs.visibility === "hidden" ? (
+              <button
+                onClick={() =>
+                  updateMinimapPrefs({ visibility: "normal" })
+                }
+                className="flex items-center gap-1.5 rounded-full border border-rpg-border bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-text-dimmed shadow-xl backdrop-blur transition hover:text-rpg-text"
+              >
+                <MapIcon className="h-3.5 w-3.5 text-rpg-accent" />
+                Map
+              </button>
+            ) : (
+              <div className="overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl backdrop-blur">
+                <div className="flex h-8 items-center gap-1 border-b border-rpg-border px-1.5">
+                  <div className="flex rounded-md border border-rpg-border bg-rpg-panel/60 p-0.5">
+                    <button
+                      onClick={() =>
+                        updateMinimapPrefs({ viewMode: "radar" })
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[8px] font-bold transition ${
+                        minimapPrefs.viewMode === "radar"
+                          ? "bg-rpg-accent/15 text-rpg-accent"
+                          : "text-rpg-text-dimmed hover:text-rpg-text"
+                      }`}
+                    >
+                      Radar
+                    </button>
+                    <button
+                      onClick={() =>
+                        updateMinimapPrefs({ viewMode: "outline" })
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[8px] font-bold transition ${
+                        minimapPrefs.viewMode === "outline"
+                          ? "bg-rpg-accent/15 text-rpg-accent"
+                          : "text-rpg-text-dimmed hover:text-rpg-text"
+                      }`}
+                    >
+                      Outline
+                    </button>
+                  </div>
+                  <button
+                    onClick={jumpToCurrentNode}
+                    title="Jump to current skill"
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  >
+                    <Crosshair className="h-3 w-3" />
+                  </button>
+                  <button
+                    onClick={() =>
+                      void fitView({ padding: 0.2, duration: 400 })
+                    }
+                    title="Fit tree"
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  >
+                    <Scan className="h-3 w-3" />
+                  </button>
+                  <button
+                    onClick={(event) =>
+                      setMinimapStyleAnchor(
+                        event.currentTarget.getBoundingClientRect()
+                      )
+                    }
+                    title="Style"
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  >
+                    <Palette className="h-3 w-3" />
+                  </button>
+                  <button
+                    onClick={() =>
+                      updateMinimapPrefs({
+                        visibility: minimapExpanded ? "normal" : "expanded",
+                      })
+                    }
+                    title={minimapExpanded ? "Shrink" : "Expand"}
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  >
+                    {minimapExpanded ? (
+                      <Minimize2 className="h-3 w-3" />
+                    ) : (
+                      <Maximize2 className="h-3 w-3" />
+                    )}
+                  </button>
+                  <button
+                    onClick={() =>
+                      updateMinimapPrefs({ visibility: "hidden" })
+                    }
+                    title="Hide map"
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {minimapPrefs.viewMode === "radar" ? (
+                  <div
+                    className="pointer-events-none relative"
+                    style={{
+                      width: radarSize.width,
+                      height: radarSize.height,
+                    }}
+                  >
+                    {minimapStyle.overlay === "rings" && (
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                        className="pointer-events-none absolute inset-0 h-full w-full text-rpg-accent opacity-25"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="0.35"
+                      >
+                        <circle cx="50" cy="50" r="16" />
+                        <circle cx="50" cy="50" r="29" opacity="0.7" />
+                        <circle cx="50" cy="50" r="42" opacity="0.4" />
+                        <path d="M50 4v92M4 50h92" opacity="0.5" />
+                      </svg>
+                    )}
+                    {minimapStyle.overlay === "grid" && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 opacity-25"
+                        style={{
+                          backgroundImage:
+                            "linear-gradient(var(--color-rpg-border) 1px, transparent 1px), linear-gradient(90deg, var(--color-rpg-border) 1px, transparent 1px)",
+                          backgroundSize: "14px 14px",
+                        }}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      width: outlineSize.width,
+                      height: outlineSize.height,
+                    }}
+                    className="flex max-w-full flex-col"
+                  >
+                    <div className="shrink-0 space-y-1 border-b border-rpg-border p-1.5">
+                      <div className="flex gap-1">
+                        {(
+                          [
+                            ["all", "All"],
+                            ["available", "Available"],
+                            ["rusty", "Rusty"],
+                            ["done", "Done"],
+                          ] as const
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            onClick={() => setOutlineFilter(id)}
+                            className={`rounded px-1.5 py-0.5 text-[8px] font-bold transition ${
+                              outlineFilter === id
+                                ? "bg-rpg-accent/15 text-rpg-accent"
+                                : "text-rpg-text-dimmed hover:text-rpg-text"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        value={outlineQuery}
+                        onChange={(event) =>
+                          setOutlineQuery(event.target.value)
+                        }
+                        placeholder="Filter skills..."
+                        className="w-full rounded-md border border-rpg-border bg-rpg-panel/60 px-2 py-1 text-[9px] text-rpg-text placeholder:text-rpg-text-dimmed focus:border-rpg-accent/60 focus:outline-none"
+                      />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto p-1">
+                      {outlineNodes.length === 0 ? (
+                        <p className="px-2 py-3 text-[9px] text-rpg-text-dimmed">
+                          No matching skills.
+                        </p>
+                      ) : (
+                        outlineNodes.map((node) => (
+                          <div
+                            key={node.id}
+                            className="group flex items-center gap-1 rounded-md hover:bg-rpg-panel-hover"
+                          >
+                            <button
+                              onClick={() => focusOutlineNode(node.id)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-1 text-left"
+                            >
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: isNodeRusty(node)
+                                    ? "var(--color-rpg-warning)"
+                                    : node.status === "Completed"
+                                      ? "var(--color-rpg-success)"
+                                      : node.status === "Available"
+                                        ? "var(--color-rpg-accent)"
+                                        : "var(--color-rpg-text-dim)",
+                                }}
+                              />
+                              <span className="min-w-0 flex-1 truncate text-[9px] text-rpg-text">
+                                {node.title}
+                              </span>
+                              <span className="shrink-0 rounded border border-rpg-border bg-rpg-panel/60 px-1 text-[8px] font-bold text-rpg-text-dimmed">
+                                {node.xp}
+                              </span>
+                            </button>
+                            <button
+                              onClick={() => onNodeOpen(node.id)}
+                              title="Open skill"
+                              className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded text-rpg-text-dimmed opacity-0 transition hover:text-rpg-accent group-hover:opacity-100"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {minimapPrefs.showLegend && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-rpg-border px-2 py-1 text-[7px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                    {[
+                      ["Done", "var(--color-rpg-success)"],
+                      ["Available", "var(--color-rpg-accent)"],
+                      ["Rusty", "var(--color-rpg-warning)"],
+                      ["Locked", "var(--color-rpg-text-dim)"],
+                    ].map(([label, color]) => (
+                      <span key={label} className="flex items-center gap-1">
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: color }}
+                        />
+                        {label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </Panel>
+
+          {minimapPrefs.visibility !== "hidden" &&
+            minimapPrefs.viewMode === "radar" && (
+              <MiniMap
+                position="top-right"
+                className="hidden md:block !z-30"
+                style={{ marginTop: 45, marginRight: 12 }}
+                pannable
+                zoomable
+                width={radarSize.width}
+                height={radarSize.height}
+                bgColor={minimapStyle.bgColor}
+                maskColor={minimapStyle.maskColor}
+                maskStrokeColor={minimapStyle.maskStrokeColor}
+                maskStrokeWidth={minimapStyle.maskStrokeWidth}
+                nodeBorderRadius={minimapStyle.nodeBorderRadius}
+                nodeStrokeWidth={minimapStyle.nodeStrokeWidth}
+                nodeStrokeColor="var(--color-rpg-border-hover)"
+                nodeColor={(node) => {
+                  const skill = (node.data as NodeData).node;
+                  if (isNodeRusty(skill)) {
+                    return "var(--color-rpg-warning)";
+                  }
+                  if (skill.status === "Completed") {
+                    return "var(--color-rpg-success)";
+                  }
+                  if (skill.status === "Available") {
+                    return "var(--color-rpg-accent)";
+                  }
+                  return "var(--color-rpg-text-dim)";
+                }}
+              />
+            )}
+
+          {minimapStyleAnchor && (
+            <PortalPopover
+              anchor={minimapStyleAnchor}
+              onClose={() => setMinimapStyleAnchor(null)}
+              width={248}
+              maxHeight={380}
+              align="right"
+            >
+              <div className="text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                MiniMap style
+              </div>
+              <div className="mt-1.5 grid grid-cols-2 gap-1">
+                {(
+                  [
+                    ["tactical", "Tactical"],
+                    ["blueprint", "Blueprint"],
+                    ["constellation", "Constellation"],
+                    ["contrast", "High Contrast"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    onClick={() =>
+                      updateMinimapPrefs({ stylePreset: id })
+                    }
+                    className={`rounded-md border px-1.5 py-1.5 text-[9px] font-bold transition ${
+                      minimapPrefs.stylePreset === id
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2 space-y-1">
+                <button
+                  onClick={() =>
+                    updateMinimapPrefs({
+                      autoAdaptShape: !minimapPrefs.autoAdaptShape,
+                    })
+                  }
+                  className="flex w-full items-center justify-between rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+                >
+                  Auto-Fit Shape
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[8px] ${
+                      minimapPrefs.autoAdaptShape
+                        ? "bg-rpg-accent/15 text-rpg-accent"
+                        : "bg-rpg-panel text-rpg-text-dimmed"
+                    }`}
+                  >
+                    {minimapPrefs.autoAdaptShape ? "ON" : "OFF"}
+                  </span>
+                </button>
+                <button
+                  onClick={() =>
+                    updateMinimapPrefs({
+                      showLegend: !minimapPrefs.showLegend,
+                    })
+                  }
+                  className="flex w-full items-center justify-between rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+                >
+                  Show Legend
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[8px] ${
+                      minimapPrefs.showLegend
+                        ? "bg-rpg-accent/15 text-rpg-accent"
+                        : "bg-rpg-panel text-rpg-text-dimmed"
+                    }`}
+                  >
+                    {minimapPrefs.showLegend ? "ON" : "OFF"}
+                  </span>
+                </button>
+              </div>
+            </PortalPopover>
+          )}
         </ReactFlow>
       </div>
+
+      <div className="pointer-events-none absolute bottom-[14px] left-3 z-20 flex items-center gap-1 md:hidden">
+        <div className="relative flex items-center gap-0.5 rounded-xl border border-rpg-border bg-rpg-panel/95 p-0.5 shadow-xl backdrop-blur">
+          <button
+            onClick={() => void fitView({ padding: 0.2, duration: 400 })}
+            aria-label="Fit view"
+            title="Fit view"
+            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-lg text-rpg-text-dimmed transition active:bg-rpg-panel-hover"
+          >
+            <Maximize2 className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() => setMapToolsOpen((open) => !open)}
+            aria-label="Map tools"
+            title="Map tools"
+            className={`pointer-events-auto flex h-9 w-9 items-center justify-center rounded-lg transition ${
+              mapToolsOpen
+                ? "bg-rpg-accent/15 text-rpg-accent"
+                : "text-rpg-text-dimmed active:bg-rpg-panel-hover"
+            }`}
+          >
+            <LayoutGrid className="h-4 w-4" />
+          </button>
+
+          {mapToolsOpen && (
+            <>
+              <div
+                className="pointer-events-auto fixed inset-0 z-40"
+                onClick={() => setMapToolsOpen(false)}
+              />
+              <div className="pointer-events-auto absolute bottom-full left-0 z-[65] mb-2 w-[264px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-rpg-border bg-rpg-panel p-2 shadow-2xl">
+                <div className="text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Quick Jump
+                </div>
+                <div className="mt-1 flex gap-1">
+                  <button
+                    onClick={() => jumpToNode(firstNodeId)}
+                    disabled={!firstNodeId}
+                    className="flex flex-1 items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1 py-1 text-[8px] font-bold text-rpg-text-dimmed disabled:opacity-40"
+                  >
+                    <ChevronsUp className="h-3 w-3" />
+                    First
+                  </button>
+                  <button
+                    onClick={() => jumpToNode(recentCompletedNodeId)}
+                    disabled={!recentCompletedNodeId}
+                    className="flex flex-1 items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1 py-1 text-[8px] font-bold text-rpg-text-dimmed disabled:opacity-40"
+                  >
+                    <History className="h-3 w-3" />
+                    Recent
+                  </button>
+                  <button
+                    onClick={() => jumpToNode(lastNodeId)}
+                    disabled={!lastNodeId}
+                    className="flex flex-1 items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1 py-1 text-[8px] font-bold text-rpg-text-dimmed disabled:opacity-40"
+                  >
+                    <ChevronsDown className="h-3 w-3" />
+                    Last
+                  </button>
+                </div>
+
+                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Auto-Layout
+                </div>
+                <div className="mt-1 flex gap-1">
+                  {(
+                    [
+                      ["vertical", "Vertical"],
+                      ["snake", "Snake"],
+                      ["horizontal", "Horizontal"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => {
+                        setAutoLayoutMode(id);
+                        onAutoLayout(id);
+                      }}
+                      className={`flex-1 rounded-md border px-1 py-1 text-[8px] font-bold ${
+                        autoLayoutMode === id
+                          ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                          : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Canvas
+                </div>
+                <div className="mt-1 flex gap-1">
+                  <button
+                    onClick={toggleFx}
+                    className={`flex-1 rounded-md border px-1 py-1.5 text-[8px] font-bold ${
+                      fxEnabled
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                    }`}
+                  >
+                    FX: {fxEnabled ? "ON" : "OFF"}
+                  </button>
+                  <button
+                    onClick={() => setNodesLocked((locked) => !locked)}
+                    className={`flex-1 rounded-md border px-1 py-1.5 text-[8px] font-bold ${
+                      nodesLocked
+                        ? "border-rpg-warning/50 bg-rpg-warning/15 text-rpg-warning"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                    }`}
+                  >
+                    {nodesLocked ? "Unlock Nodes" : "Lock Nodes"}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      <button
+        onClick={() => onAddSkill?.()}
+        aria-label="Add Skill"
+        className="pointer-events-auto absolute bottom-[14px] right-3 z-20 flex h-12 w-12 items-center justify-center rounded-full border border-rpg-accent/60 bg-rpg-accent text-rpg-bg shadow-2xl transition active:scale-95 md:hidden"
+      >
+        <Plus className="h-5 w-5" />
+      </button>
 
       {toast && (
         <div className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-lg border border-rpg-warning/40 bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-warning shadow-2xl backdrop-blur">
