@@ -2780,6 +2780,16 @@ export default function App() {
 
   const handleCanvasInteract = useCallback(() => setContextMenu(null), []);
 
+  const handleClaimRealmBounty = useCallback(
+    (treeId: string) => {
+      const target = library.trees.find((treeItem) => treeItem.id === treeId);
+      if (target) {
+        claimRealmBounty(target.id, target.title, target.nodes.length);
+      }
+    },
+    [claimRealmBounty, library.trees]
+  );
+
   const handleOpenLorebook = useCallback(() => {
     if (isMobile) setActiveMobileTab("lorebook");
     else setLorebookOpen(true);
@@ -2910,12 +2920,7 @@ export default function App() {
               onPrestigeTree={handlePrestigeTree}
               onCreateTree={() => setGenerateOpen(true)}
               claimedRealmBonuses={profile.claimedRealmBonuses ?? {}}
-              onClaimRealmBounty={(treeId) => {
-                const target = library.trees.find((t) => t.id === treeId);
-                if (target) {
-                  claimRealmBounty(target.id, target.title, target.nodes.length);
-                }
-              }}
+              onClaimRealmBounty={handleClaimRealmBounty}
             />
           </Suspense>
         ) : (

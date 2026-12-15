@@ -357,6 +357,10 @@ export default function NodeDrawer({
   >("notes");
   const [notesMode, setNotesMode] = useState<"write" | "preview">("preview");
   const [notesPrefs] = useState(loadNotesPrefs);
+  const [notesDraft, setNotesDraft] = useState<string | null>(null);
+  const notesDraftRef = useRef<string | null>(null);
+  const notesSaveTimerRef = useRef<number | null>(null);
+  const lastSavedNotesRef = useRef(node?.notes ?? "");
   const [notesHelpOpen, setNotesHelpOpen] = useState(false);
   const [notesHelpAnchor, setNotesHelpAnchor] = useState<DOMRect | null>(
     null
@@ -868,6 +872,38 @@ export default function NodeDrawer({
 
   if (!isOpen || !node) return null;
 
+  const notesValue = notesDraft ?? node.notes;
+
+  const flushNotes = () => {
+    if (notesSaveTimerRef.current !== null) {
+      window.clearTimeout(notesSaveTimerRef.current);
+      notesSaveTimerRef.current = null;
+    }
+    const draft = notesDraftRef.current;
+    if (draft !== null && draft !== lastSavedNotesRef.current) {
+      lastSavedNotesRef.current = draft;
+      onSaveNotes(draft);
+    }
+    notesDraftRef.current = null;
+    setNotesDraft(null);
+  };
+
+  const handleNotesChange = (next: string) => {
+    setNotesDraft(next);
+    notesDraftRef.current = next;
+    if (notesSaveTimerRef.current !== null) {
+      window.clearTimeout(notesSaveTimerRef.current);
+    }
+    notesSaveTimerRef.current = window.setTimeout(() => {
+      notesSaveTimerRef.current = null;
+      const draft = notesDraftRef.current;
+      if (draft !== null && draft !== lastSavedNotesRef.current) {
+        lastSavedNotesRef.current = draft;
+        onSaveNotes(draft);
+      }
+    }, 350);
+  };
+
   const youtube = parseYouTubeUrl(resourceUrl);
   const embedUrl = youtube
     ? `https://www.youtube-nocookie.com/embed/${youtube.videoId}?${new URLSearchParams(
@@ -882,7 +918,7 @@ export default function NodeDrawer({
     : null;
   const hasVideo = Boolean(youtube && embedUrl);
   const isRusty = isNodeRusty(node);
-  const notesReady = hasSubstantialNotes(node.notes);
+  const notesReady = hasSubstantialNotes(notesValue);
 
   const handleGeneratePracticeProblems = async () => {
     setPracticeLoading(true);
@@ -1035,7 +1071,10 @@ export default function NodeDrawer({
           </div>
 
           <button
-            onClick={onMinimize}
+            onClick={() => {
+              flushNotes();
+              onMinimize();
+            }}
             title="Minimize (keep video open)"
             aria-label="Minimize (keep video open)"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
@@ -1043,7 +1082,10 @@ export default function NodeDrawer({
             <Minus className="h-4 w-4" />
           </button>
           <button
-            onClick={onClose}
+            onClick={() => {
+              flushNotes();
+              onClose();
+            }}
             title="Close node"
             aria-label="Close node"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
@@ -1135,7 +1177,7 @@ export default function NodeDrawer({
                     className={`relative w-full overflow-hidden bg-black ${
                       stackedMode
                         ? "min-h-0 flex-1"
-                        : "aspect-video w-full shrink-0 max-h-[calc(100%-54px)]"
+                        : "aspect-video min-h-[200px] w-full shrink-0 max-h-[calc(100%-120px)]"
                     }`}
                   >
                     <iframe
@@ -2011,7 +2053,10 @@ export default function NodeDrawer({
               </div>
               <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/50 p-0.5">
                 <button
-                  onClick={() => setNotesMode("preview")}
+                  onClick={() => {
+                    flushNotes();
+                    setNotesMode("preview");
+                  }}
                   className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
                     notesMode === "preview"
                       ? "bg-rpg-accent/15 text-rpg-accent"
@@ -2033,7 +2078,7 @@ export default function NodeDrawer({
               </div>
             </div>
 
-            {hasUnclosedCodeFence(node.notes) && (
+            {hasUnclosedCodeFence(notesValue) && (
               <div className="mb-2 shrink-0 flex items-start gap-2 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[10px] text-rpg-warning">
                 <span className="font-bold shrink-0">Heads up:</span>
                 <span>
@@ -2048,8 +2093,8 @@ export default function NodeDrawer({
               <div className="flex flex-1 min-h-0 flex-col">
                 <div className="mb-2 shrink-0">
                   <NotesToolbar
-                    value={node.notes}
-                    onChange={onSaveNotes}
+                    value={notesValue}
+                    onChange={handleNotesChange}
                     textareaRef={notesRef}
                     getTimestamp={hasVideo ? getCurrentTime : undefined}
                   />
@@ -2057,13 +2102,14 @@ export default function NodeDrawer({
 
                 <textarea
                   ref={notesRef}
-                  value={node.notes}
-                  onChange={(e) => onSaveNotes(e.target.value)}
+                  value={notesValue}
+                  onChange={(e) => handleNotesChange(e.target.value)}
+                  onBlur={flushNotes}
                   onKeyDown={(event) =>
                     handleNotesKeyDown(
                       event,
-                      node.notes,
-                      onSaveNotes,
+                      notesValue,
+                      handleNotesChange,
                       notesRef,
                       notesPrefs.highlightColor
                     )
@@ -2074,10 +2120,10 @@ export default function NodeDrawer({
               </div>
             ) : (
               <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/40 max-md:min-h-[40vh]">
-                {node.notes.trim() ? (
+                {notesValue.trim() ? (
                   <NotesPreview
-                    value={node.notes}
-                    onChange={onSaveNotes}
+                    value={notesValue}
+                    onChange={handleNotesChange}
                     onTimestampClick={hasVideo ? seekTo : undefined}
                     className="flex-1 min-h-0 overflow-y-auto break-words p-4 [overflow-wrap:anywhere]"
                   />

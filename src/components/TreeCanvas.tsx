@@ -497,6 +497,8 @@ function TreeCanvasInner({
     useState<MinimapPrefs>(loadMinimapPrefs);
   const [minimapStyleAnchor, setMinimapStyleAnchor] =
     useState<DOMRect | null>(null);
+  const minimapWidgetRef = useRef<HTMLDivElement>(null);
+  const [minimapWidgetWidth, setMinimapWidgetWidth] = useState(0);
   const [outlineFilter, setOutlineFilter] = useState<
     "all" | "available" | "rusty" | "done"
   >("all");
@@ -585,6 +587,16 @@ function TreeCanvasInner({
     setMinimapPrefs(next);
     saveMinimapPrefs(next);
   };
+
+  useEffect(() => {
+    const element = minimapWidgetRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver((entries) => {
+      setMinimapWidgetWidth(entries[0]?.contentRect.width ?? 0);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [minimapPrefs.visibility, minimapPrefs.viewMode]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -1397,7 +1409,10 @@ function TreeCanvasInner({
                 Map
               </button>
             ) : (
-              <div className="overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl backdrop-blur">
+              <div
+                ref={minimapWidgetRef}
+                className="overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl backdrop-blur"
+              >
                 <div className="flex h-8 items-center gap-1 border-b border-rpg-border px-1.5">
                   <div className="flex rounded-md border border-rpg-border bg-rpg-panel/60 p-0.5">
                     <button
@@ -1629,7 +1644,13 @@ function TreeCanvasInner({
               <MiniMap
                 position="top-right"
                 className="hidden md:block !z-30"
-                style={{ marginTop: 45, marginRight: 12 }}
+                style={{
+                  marginTop: 45,
+                  marginRight: Math.max(
+                    12,
+                    (minimapWidgetWidth - radarSize.width) / 2
+                  ),
+                }}
                 pannable
                 zoomable
                 width={radarSize.width}

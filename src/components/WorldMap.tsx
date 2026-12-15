@@ -1,5 +1,5 @@
 // World Atlas / Realm Hub: interactive RPG map with a card-grid fallback
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Clock3,
@@ -246,7 +246,7 @@ function getMiniConstellation(
   );
 }
 
-function RealmGridCard({
+const RealmGridCard = memo(function RealmGridCard({
   tree,
   stats,
   active,
@@ -430,7 +430,7 @@ function RealmGridCard({
       )}
     </div>
   );
-}
+});
 
 function GridView({
   trees,
@@ -446,6 +446,17 @@ function GridView({
   claimedRealmBonuses,
   onClaimRealmBounty,
 }: WorldMapProps & { onShowAtlas: () => void }) {
+  const statsById = useMemo(
+    () =>
+      new Map(
+        trees.map((tree) => [
+          tree.id,
+          getTreeStats(tree, progressByTree[tree.id]),
+        ])
+      ),
+    [trees, progressByTree]
+  );
+
   return (
     <div className="h-full w-full overflow-y-auto bg-rpg-bg p-4 sm:p-6">
       <div className="mx-auto max-w-[1500px] space-y-5">
@@ -490,7 +501,10 @@ function GridView({
             <RealmGridCard
               key={tree.id}
               tree={tree}
-              stats={getTreeStats(tree, progressByTree[tree.id])}
+              stats={
+                statsById.get(tree.id) ??
+                getTreeStats(tree, progressByTree[tree.id])
+              }
               active={tree.id === activeTreeId}
               onEnterTree={onEnterTree}
               onRenameTree={onRenameTree}
