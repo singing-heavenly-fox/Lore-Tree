@@ -1,5 +1,5 @@
 // Reusable compact focus timer used by video, PDF, and text-only nodes.
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   ChevronDown,
   Pause,
@@ -25,7 +25,7 @@ interface FocusTimerControlProps {
 const clampMinutes = (value: number) =>
   Math.min(180, Math.max(1, Math.floor(value)));
 
-export default function FocusTimerControl({
+function FocusTimerControl({
   nodeId,
   focusTimer,
   onStart,
@@ -155,3 +155,5 @@ export default function FocusTimerControl({
     </div>
   );
 }
+
+export default memo(FocusTimerControl);

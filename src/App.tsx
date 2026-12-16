@@ -70,7 +70,6 @@ import type { GenerationStats } from "./utils/aiGenerator";
 import type { ShopItemKind } from "./data/shopCatalog";
 import TreeCanvas from "./components/TreeCanvas";
 import TopBar from "./components/TopBar";
-import MobileQuestFeed from "./components/MobileQuestFeed";
 import OpeningAnimation from "./components/OpeningAnimation";
 import { useIsMobile } from "./utils/useMediaQuery";
 import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
@@ -96,6 +95,9 @@ import {
 // Modals and the world map are only needed on demand, so keep them out of the
 // initial bundle.
 const NodeDrawer = lazy(() => import("./components/NodeDrawer"));
+const MobileQuestFeed = lazy(
+  () => import("./components/MobileQuestFeed")
+);
 const GenerateModal = lazy(() => import("./components/GenerateModal"));
 const LorebookModal = lazy(() => import("./components/LorebookModal"));
 const WorldMap = lazy(() => import("./components/WorldMap"));
@@ -2946,6 +2948,12 @@ export default function App() {
     [claimRealmBounty, library.trees]
   );
 
+  const handleShowFeed = useCallback(() => setMobilePane("feed"), []);
+  const handleAddSkill = useCallback(
+    () => setSkillEditor({ mode: "create" }),
+    []
+  );
+
   const handleOpenLorebook = useCallback(() => {
     if (isMobile) setActiveMobileTab("lorebook");
     else setLorebookOpen(true);
@@ -3086,6 +3094,7 @@ export default function App() {
           <>
         <div className="flex-1 relative">
           {isMobile && mobilePane === "feed" ? (
+            <Suspense fallback={null}>
             <MobileQuestFeed
               tree={tree}
               onOpenNode={openNode}
@@ -3104,6 +3113,7 @@ export default function App() {
               activeNodeId={activeNodeId}
               activeNodeMinimized={activeNodeMinimized}
             />
+            </Suspense>
           ) : (
             <>
               <TreeCanvas
@@ -3125,8 +3135,8 @@ export default function App() {
                 equippedEdge={profile.equippedEdge ?? "dashed-pulse"}
                 atmospherePaused={atmospherePaused}
                 onNodeMove={handleMoveNode}
-                onShowFeed={() => setMobilePane("feed")}
-                onAddSkill={() => setSkillEditor({ mode: "create" })}
+                onShowFeed={handleShowFeed}
+                onAddSkill={handleAddSkill}
                 activeNodeId={activeNodeId}
                 activeNodeMinimized={activeNodeMinimized}
                 onNodeContextMenu={handleNodeContextMenu}
@@ -3149,7 +3159,7 @@ export default function App() {
                 }
               />
               <button
-                onClick={() => setSkillEditor({ mode: "create" })}
+                onClick={handleAddSkill}
                 className="absolute left-3 top-28 z-10 hidden items-center gap-1.5 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 px-3 py-2 text-[11px] font-semibold text-rpg-accent shadow-lg backdrop-blur transition hover:border-rpg-accent/60 hover:bg-rpg-accent/15 md:flex"
               >
                 <Plus className="h-4 w-4" />

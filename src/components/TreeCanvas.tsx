@@ -41,7 +41,6 @@ import {
   Map as MapIcon,
   Maximize2,
   Minimize2,
-  Minus,
   Palette,
   Plus,
   Scan,
@@ -576,7 +575,7 @@ function TreeCanvasInner({
 
   const isTallTree = treeBounds.height > treeBounds.width * 1.4;
   const minimapExpanded = minimapPrefs.visibility === "expanded";
-  const radarSize = minimapPrefs.autoAdaptShape
+  const radarBaseSize = minimapPrefs.autoAdaptShape
     ? isTallTree
       ? minimapExpanded
         ? { width: 220, height: 480 }
@@ -587,6 +586,14 @@ function TreeCanvasInner({
     : minimapExpanded
       ? { width: 320, height: 240 }
       : { width: 200, height: 150 };
+  const radarSize = isMobile
+    ? {
+        width: Math.min(radarBaseSize.width, 200),
+        height: Math.min(radarBaseSize.height, 260),
+      }
+    : radarBaseSize;
+  const minimapOffsetTop =
+    (isMobile ? 64 : 12) + minimapHeaderHeight + 1;
   const outlineSize = minimapExpanded
     ? { width: 320, height: 460 }
     : { width: 260, height: 300 };
@@ -1050,6 +1057,7 @@ function TreeCanvasInner({
           onPaneClick={handlePaneClick}
           connectionLineStyle={{ stroke: primary, strokeWidth: 2 }}
           connectionRadius={40}
+          proOptions={{ hideAttribution: true }}
           nodesConnectable={true}
           edgesFocusable={true}
           elementsSelectable={true}
@@ -1468,7 +1476,7 @@ function TreeCanvasInner({
           </Panel>
           <Panel
             position="top-right"
-            className="!m-3 hidden flex-col items-end gap-1 md:flex !z-20"
+            className="!m-3 flex flex-col items-end gap-1 max-md:!mt-16 !z-20"
           >
             {minimapPrefs.visibility === "hidden" ? (
               <button
@@ -1566,10 +1574,10 @@ function TreeCanvasInner({
                     onClick={() =>
                       updateMinimapPrefs({ visibility: "hidden" })
                     }
-                    title="Hide map"
+                    title="Close map"
                     className="flex h-6 w-6 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
                   >
-                    <Minus className="h-3 w-3" />
+                    <X className="h-3 w-3" />
                   </button>
                 </div>
 
@@ -1722,9 +1730,9 @@ function TreeCanvasInner({
             minimapPrefs.viewMode === "radar" && (
               <MiniMap
                 position="top-right"
-                className="hidden md:block !z-30"
+                className="block !z-30 max-w-full"
                 style={{
-                  marginTop: 12 + minimapHeaderHeight + 1,
+                  marginTop: minimapOffsetTop,
                   marginRight: 12,
                 }}
                 pannable

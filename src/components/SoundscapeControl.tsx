@@ -1,5 +1,5 @@
 // Standalone Audio widget: study music + ambient soundscape mixer.
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   ArrowRight,
   AudioLines,
@@ -38,7 +38,7 @@ interface SoundscapeControlProps {
   onUnlockMusic?: () => void;
 }
 
-export default function SoundscapeControl({
+function SoundscapeControl({
   prefs,
   onChange,
   active,
@@ -402,3 +402,5 @@ export default function SoundscapeControl({
     </>
   );
 }
+
+export default memo(SoundscapeControl);

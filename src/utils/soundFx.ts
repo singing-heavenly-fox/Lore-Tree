@@ -518,11 +518,17 @@ let soundscapeMaster: GainNode | null = null;
 let soundscapeReverbSend: GainNode | null = null;
 const soundscapeLayers = new Map<SoundscapeId, SoundscapeLayer>();
 
+const noiseBufferCache = new Map<string, AudioBuffer>();
+
 function createStereoNoiseBuffer(
   context: AudioContext,
   seconds: number,
   variant: "pink" | "brown"
 ): AudioBuffer {
+  const cacheKey = `${context.sampleRate}:${seconds}:${variant}`;
+  const cached = noiseBufferCache.get(cacheKey);
+  if (cached) return cached;
+
   const sampleRate = context.sampleRate;
   const length = Math.max(1, Math.floor(sampleRate * seconds));
   const fade = Math.min(length, Math.floor(sampleRate * 0.5));
@@ -569,10 +575,15 @@ function createStereoNoiseBuffer(
     }
   }
 
+  noiseBufferCache.set(cacheKey, buffer);
   return buffer;
 }
 
+let reverbImpulseCache: AudioBuffer | null = null;
+
 function createReverbImpulse(context: AudioContext): AudioBuffer {
+  if (reverbImpulseCache) return reverbImpulseCache;
+
   const seconds = 2.8;
   const decay = 2.4;
   const length = Math.floor(context.sampleRate * seconds);
@@ -585,6 +596,7 @@ function createReverbImpulse(context: AudioContext): AudioBuffer {
         (Math.random() * 2 - 1) * Math.pow(1 - index / length, decay);
     }
   }
+  reverbImpulseCache = buffer;
   return buffer;
 }
 
