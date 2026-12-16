@@ -168,6 +168,18 @@ function splitTableRow(row: string): string[] {
     .map((cell) => cell.trim());
 }
 
+function hasOuterPipes(row: string): boolean {
+  return /^\s*\|.*\|\s*$/.test(row);
+}
+
+function isTableSeparator(row: string, columnCount: number): boolean {
+  const cells = splitTableRow(row);
+  return (
+    cells.length === columnCount &&
+    cells.every((cell) => /^:?-{2,}:?$/.test(cell))
+  );
+}
+
 function renderListItems(
   items: { level: number; ordered: boolean; content: string }[],
   start: number,
@@ -297,39 +309,54 @@ function renderBlocks(source: string, context: RenderContext): string {
     }
 
     // Pipe table: header row followed by a separator row.
-    if (
-      line.includes("|") &&
-      index + 1 < lines.length &&
-      /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(
-        lines[index + 1]
-      )
-    ) {
-      flushParagraph();
+    if (line.includes("|") && index + 1 < lines.length) {
       const header = splitTableRow(line);
-      index += 2;
-      const rows: string[][] = [];
-      while (
-        index < lines.length &&
-        lines[index].includes("|") &&
-        lines[index].trim()
-      ) {
-        rows.push(splitTableRow(lines[index]));
-        index += 1;
-      }
+      const separator = lines[index + 1];
+      const singleColumn = header.length === 1;
+      const validShape =
+        header.length >= 1 &&
+        header.some((cell) => cell.trim().length > 0) &&
+        isTableSeparator(separator, header.length) &&
+        (!singleColumn ||
+          (hasOuterPipes(line) && hasOuterPipes(separator)));
 
-      html.push(
-        `<div class="md-table-wrap"><table class="md-table"><thead><tr>${header
-          .map((cell) => `<th>${renderInline(cell)}</th>`)
-          .join("")}</tr></thead><tbody>${rows
-          .map(
-            (row) =>
-              `<tr>${row
-                .map((cell) => `<td>${renderInline(cell)}</td>`)
-                .join("")}</tr>`
-          )
-          .join("")}</tbody></table></div>`
-      );
-      continue;
+      if (validShape) {
+        flushParagraph();
+        index += 2;
+        const rows: string[][] = [];
+        while (
+          index < lines.length &&
+          lines[index].includes("|") &&
+          lines[index].trim()
+        ) {
+          const cells = splitTableRow(lines[index]);
+          rows.push(
+            Array.from(
+              { length: header.length },
+              (_, column) => cells[column] ?? ""
+            )
+          );
+          index += 1;
+        }
+
+        html.push(
+          `<div class="md-table-wrap${
+            singleColumn ? " md-table-wrap-single" : ""
+          }"><table class="md-table${
+            singleColumn ? " md-table-single" : ""
+          }"><thead><tr>${header
+            .map((cell) => `<th>${renderInline(cell)}</th>`)
+            .join("")}</tr></thead><tbody>${rows
+            .map(
+              (row) =>
+                `<tr>${row
+                  .map((cell) => `<td>${renderInline(cell)}</td>`)
+                  .join("")}</tr>`
+            )
+            .join("")}</tbody></table></div>`
+        );
+        continue;
+      }
     }
 
     if (!line.trim()) {

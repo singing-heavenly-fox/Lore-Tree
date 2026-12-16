@@ -54,6 +54,7 @@ import {
 import CanvasAtmosphere from "./CanvasAtmosphere";
 import SkillNodeComponent from "./SkillNode";
 import PortalPopover from "./notes/PortalPopover";
+import SoundscapeControl from "./SoundscapeControl";
 import type { SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
 import { getEdgeStyle } from "../utils/cosmetics";
@@ -66,6 +67,8 @@ import {
   type MinimapStylePreset,
 } from "../utils/minimapPrefs";
 import { useIsMobile } from "../utils/useMediaQuery";
+import type { SoundscapePrefs } from "../utils/soundFx";
+import { MUSIC_TRACKS } from "../data/musicTracks";
 
 type NodeData = {
   label: string;
@@ -108,6 +111,17 @@ interface TreeCanvasProps {
     nodeId: string
   ) => void;
   onCanvasInteract?: () => void;
+  soundscapePrefs?: SoundscapePrefs;
+  onChangeSoundscapePrefs?: (next: SoundscapePrefs) => void;
+  soundscapeActive?: boolean;
+  onToggleSoundscape?: () => void;
+  ownedMusicTracks?: string[];
+  equippedMusicTrack?: string;
+  musicPlaying?: boolean;
+  onToggleMusic?: () => void;
+  onSelectMusicTrack?: (id: string) => void;
+  onMusicVolumeChange?: (volume: number) => void;
+  onUnlockMusic?: () => void;
 }
 
 const FX_STORAGE_KEY = "loretree-fx-enabled";
@@ -130,6 +144,14 @@ const FILTERS: { id: NodeFilter; label: string }[] = [
 ];
 
 const NODE_TYPES = { skillNode: SkillNodeComponent };
+
+function getMinimapNodeColor(node: Node): string {
+  const skill = (node.data as NodeData).node;
+  if (isNodeRusty(skill)) return "var(--color-rpg-warning)";
+  if (skill.status === "Completed") return "var(--color-rpg-success)";
+  if (skill.status === "Available") return "var(--color-rpg-accent)";
+  return "var(--color-rpg-text-dim)";
+}
 
 const MINIMAP_STYLE_CONFIG: Record<
   MinimapStylePreset,
@@ -482,6 +504,17 @@ function TreeCanvasInner({
   activeNodeMinimized = false,
   onNodeContextMenu,
   onCanvasInteract,
+  soundscapePrefs,
+  onChangeSoundscapePrefs,
+  soundscapeActive = false,
+  onToggleSoundscape,
+  ownedMusicTracks = [],
+  equippedMusicTrack = "",
+  musicPlaying = false,
+  onToggleMusic,
+  onSelectMusicTrack,
+  onMusicVolumeChange,
+  onUnlockMusic,
 }: TreeCanvasProps) {
   const { fitView, setCenter } = useReactFlow();
   const isMobile = useIsMobile();
@@ -1033,10 +1066,30 @@ function TreeCanvasInner({
             className="!m-3 hidden w-[min(760px,calc(100vw-2rem))] md:block"
           >
             <div
-              className={`flex w-full flex-col items-center ${
+              className={`relative flex w-full flex-col items-center ${
                 controlsOpen ? "gap-2" : "gap-0"
               }`}
             >
+              {soundscapePrefs &&
+                onChangeSoundscapePrefs &&
+                onToggleSoundscape && (
+                  <div className="absolute right-full top-1/2 mr-2 -translate-y-1/2">
+                    <SoundscapeControl
+                      prefs={soundscapePrefs}
+                      onChange={onChangeSoundscapePrefs}
+                      active={soundscapeActive}
+                      onToggle={onToggleSoundscape}
+                      musicTracks={MUSIC_TRACKS}
+                      ownedMusicTracks={ownedMusicTracks}
+                      equippedMusicTrack={equippedMusicTrack}
+                      musicPlaying={musicPlaying}
+                      onToggleMusic={onToggleMusic}
+                      onSelectMusicTrack={onSelectMusicTrack}
+                      onMusicVolumeChange={onMusicVolumeChange}
+                      onUnlockMusic={onUnlockMusic}
+                    />
+                  </div>
+                )}
               <div
                 className={`grid w-full transition-all duration-300 ease-out ${
                   controlsOpen
@@ -1207,6 +1260,25 @@ function TreeCanvasInner({
                 </div>
 
                 <div className="flex items-center gap-1">
+                  {soundscapePrefs &&
+                    onChangeSoundscapePrefs &&
+                    onToggleSoundscape && (
+                      <SoundscapeControl
+                        compact
+                        prefs={soundscapePrefs}
+                        onChange={onChangeSoundscapePrefs}
+                        active={soundscapeActive}
+                        onToggle={onToggleSoundscape}
+                        musicTracks={MUSIC_TRACKS}
+                        ownedMusicTracks={ownedMusicTracks}
+                        equippedMusicTrack={equippedMusicTrack}
+                        musicPlaying={musicPlaying}
+                        onToggleMusic={onToggleMusic}
+                        onSelectMusicTrack={onSelectMusicTrack}
+                        onMusicVolumeChange={onMusicVolumeChange}
+                        onUnlockMusic={onUnlockMusic}
+                      />
+                    )}
                   <button
                     onClick={() => {
                       setMobileSearchOpen((open) => !open);
@@ -1666,19 +1738,7 @@ function TreeCanvasInner({
                 nodeBorderRadius={minimapStyle.nodeBorderRadius}
                 nodeStrokeWidth={minimapStyle.nodeStrokeWidth}
                 nodeStrokeColor="var(--color-rpg-border-hover)"
-                nodeColor={(node) => {
-                  const skill = (node.data as NodeData).node;
-                  if (isNodeRusty(skill)) {
-                    return "var(--color-rpg-warning)";
-                  }
-                  if (skill.status === "Completed") {
-                    return "var(--color-rpg-success)";
-                  }
-                  if (skill.status === "Available") {
-                    return "var(--color-rpg-accent)";
-                  }
-                  return "var(--color-rpg-text-dim)";
-                }}
+                nodeColor={getMinimapNodeColor}
               />
             )}
 

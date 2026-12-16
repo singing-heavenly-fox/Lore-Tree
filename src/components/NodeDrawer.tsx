@@ -24,12 +24,9 @@ import {
   Loader2,
   Lock,
   Minus,
-  Pause,
   Pencil,
-  Play,
   PlayCircle,
   RefreshCw,
-  RotateCcw,
   Plus,
   Save,
   Send,
@@ -54,15 +51,13 @@ import NotesToolbar from "./notes/NotesToolbar";
 import NotesPreview from "./notes/NotesPreview";
 import NotesGuide from "./notes/NotesGuide";
 import PortalPopover from "./notes/PortalPopover";
+import FocusTimerControl from "./FocusTimerControl";
 import {
   handleNotesKeyDown,
   loadNotesPrefs,
 } from "../utils/notes";
 import { isNodeRusty } from "../utils/review";
-import {
-  formatTimerClock,
-  type FocusTimerState,
-} from "../utils/focusTimer";
+import type { FocusTimerState } from "../utils/focusTimer";
 import {
   formatTimestamp,
   parseTimestampToSeconds,
@@ -424,12 +419,7 @@ export default function NodeDrawer({
     width: number;
     height: number;
   } | null>(null);
-  const [focusMinutes, setFocusMinutes] = useState(25);
-  const [focusMenuOpen, setFocusMenuOpen] = useState(false);
-  const [focusMenuAnchor, setFocusMenuAnchor] = useState<DOMRect | null>(
-    null
-  );
-  const [customFocusMinutes, setCustomFocusMinutes] = useState("30");
+
   const [shiftHeld, setShiftHeld] = useState(false);
   const [altHeld, setAltHeld] = useState(false);
   const panLayerRef = useRef<HTMLDivElement>(null);
@@ -993,26 +983,6 @@ export default function NodeDrawer({
   const floatMode = layoutMode === "float";
   const effectiveLeft = cinemaMode ? 100 : splitRatio;
   const displayPan = livePan ?? videoPan;
-  const activeFocusTimer =
-    focusTimer?.nodeId === node.id ? focusTimer : null;
-
-  const toggleFocus = () => {
-    if (activeFocusTimer) {
-      if (activeFocusTimer.isRunning) onPauseFocusTimer();
-      else onResumeFocusTimer();
-      return;
-    }
-    onStartFocusTimer(focusMinutes);
-  };
-
-  const applyFocusDuration = (minutes: number) => {
-    const safe = clamp(Math.floor(minutes), 1, 180);
-    setFocusMinutes(safe);
-    setCustomFocusMinutes(String(safe));
-    setFocusMenuOpen(false);
-    if (activeFocusTimer) onStartFocusTimer(safe);
-  };
-
   return createPortal(
     <div
       aria-hidden={isMinimized}
@@ -1296,105 +1266,16 @@ export default function NodeDrawer({
                     </>
                   ) : (
                     <>
-                      <div className="relative flex items-center gap-1">
-                        <button
-                          onClick={toggleFocus}
-                          title={
-                            activeFocusTimer
-                              ? activeFocusTimer.isRunning
-                                ? "Pause focus timer"
-                                : "Resume focus timer"
-                              : "Start focus timer"
-                          }
-                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-rpg-warning transition hover:bg-rpg-warning/20"
-                        >
-                          {activeFocusTimer?.isRunning ? (
-                            <Pause className="h-3.5 w-3.5" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        <button
-                          onClick={(event) => {
-                            setFocusMenuAnchor(
-                              event.currentTarget.getBoundingClientRect()
-                            );
-                            setFocusMenuOpen((open) => !open);
-                          }}
-                          className="flex min-h-[32px] items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 font-mono text-[10px] font-bold text-rpg-text transition hover:border-rpg-warning/40"
-                        >
-                          {activeFocusTimer
-                            ? formatTimerClock(activeFocusTimer.secondsLeft)
-                            : `${focusMinutes}:00`}
-                          <ChevronDown className="h-3 w-3 text-rpg-text-dimmed" />
-                        </button>
+                      <FocusTimerControl
+                        nodeId={node.id}
+                        focusTimer={focusTimer}
+                        onStart={onStartFocusTimer}
+                        onPause={onPauseFocusTimer}
+                        onResume={onResumeFocusTimer}
+                        onReset={onResetFocusTimer}
+                        minutesStudied={node.minutesStudied ?? 0}
+                      />
 
-                        {focusMenuOpen && focusMenuAnchor && (
-                          <PortalPopover
-                            anchor={focusMenuAnchor}
-                            onClose={() => setFocusMenuOpen(false)}
-                            width={232}
-                            maxHeight={320}
-                          >
-                            <div className="text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                              Focus duration
-                            </div>
-                            <div className="mt-1 flex flex-wrap gap-1">
-                              {[15, 25, 45, 60, 90].map((minutes) => (
-                                <button
-                                  key={minutes}
-                                  onMouseDown={(event) => event.preventDefault()}
-                                  onClick={() => applyFocusDuration(minutes)}
-                                  className={`rounded-md border px-2 py-1 text-[9px] font-bold transition ${
-                                    focusMinutes === minutes
-                                      ? "border-rpg-warning/50 bg-rpg-warning/15 text-rpg-warning"
-                                      : "border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed hover:text-rpg-text"
-                                  }`}
-                                >
-                                  {minutes}m
-                                </button>
-                              ))}
-                            </div>
-                            <div className="mt-2 flex items-center gap-1">
-                              <input
-                                type="number"
-                                min={1}
-                                max={180}
-                                value={customFocusMinutes}
-                                onChange={(event) =>
-                                  setCustomFocusMinutes(event.target.value)
-                                }
-                                onKeyDown={(event) => {
-                                  if (event.key !== "Enter") return;
-                                  applyFocusDuration(Number(customFocusMinutes));
-                                }}
-                                className="min-w-0 flex-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 py-1.5 text-[10px] text-rpg-text focus:border-rpg-accent/60 focus:outline-none"
-                                placeholder="Custom minutes"
-                              />
-                              <button
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={() =>
-                                  applyFocusDuration(Number(customFocusMinutes))
-                                }
-                                className="rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2 py-1.5 text-[9px] font-bold text-rpg-accent"
-                              >
-                                Set
-                              </button>
-                            </div>
-                            <button
-                              onMouseDown={(event) => event.preventDefault()}
-                              onClick={() => {
-                                onResetFocusTimer();
-                                setFocusMenuOpen(false);
-                              }}
-                              className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              Reset
-                            </button>
-                          </PortalPopover>
-                        )}
-                      </div>
 
                       <div className="ml-auto flex flex-wrap items-center gap-1">
                         <button
@@ -1574,31 +1455,16 @@ export default function NodeDrawer({
                     </a>
                   )}
                 </div>
-                <div className="flex items-center gap-1 pt-1">
-                  <button
-                    onClick={toggleFocus}
-                    className="flex min-h-[32px] items-center gap-1.5 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 px-2 text-[10px] font-bold text-rpg-warning transition hover:bg-rpg-warning/20"
-                  >
-                    {activeFocusTimer?.isRunning ? (
-                      <Pause className="h-3 w-3" />
-                    ) : (
-                      <Play className="h-3 w-3" />
-                    )}
-                    <span className="font-mono tabular-nums">
-                      {activeFocusTimer
-                        ? formatTimerClock(activeFocusTimer.secondsLeft)
-                        : "Focus 25m"}
-                    </span>
-                  </button>
-                  {activeFocusTimer && (
-                    <button
-                      onClick={onResetFocusTimer}
-                      title="Reset focus timer"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed transition hover:text-rpg-text"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                <div className="pt-1">
+                  <FocusTimerControl
+                    nodeId={node.id}
+                    focusTimer={focusTimer}
+                    onStart={onStartFocusTimer}
+                    onPause={onPauseFocusTimer}
+                    onResume={onResumeFocusTimer}
+                    onReset={onResetFocusTimer}
+                    minutesStudied={node.minutesStudied ?? 0}
+                  />
                 </div>
               </div>
             )}

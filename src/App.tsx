@@ -56,7 +56,16 @@ import {
   playRealmConquered,
   playTick,
   playVictory,
+  loadSoundscapePrefs,
+  saveSoundscapePrefs,
+  setEquippedSoundPack,
+  syncSoundscape,
 } from "./utils/soundFx";
+import {
+  setMusicVolume,
+  startMusic,
+  stopMusic,
+} from "./utils/musicEngine";
 import type { GenerationStats } from "./utils/aiGenerator";
 import type { ShopItemKind } from "./data/shopCatalog";
 import TreeCanvas from "./components/TreeCanvas";
@@ -236,6 +245,15 @@ export default function App() {
   }, [drawerNodeId]);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
+  const [armoryInitialTab, setArmoryInitialTab] = useState<
+    | "themes"
+    | "atmosphere"
+    | "tree-styles"
+    | "titles"
+    | "sound-packs"
+    | "music"
+    | "consumables"
+  >("themes");
   const [profileOpen, setProfileOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [realmCelebration, setRealmCelebration] = useState<{
@@ -253,6 +271,10 @@ export default function App() {
     x: number;
     y: number;
   } | null>(null);
+  const [soundscapePrefs, setSoundscapePrefs] =
+    useState(loadSoundscapePrefs);
+  const [soundscapeManual, setSoundscapeManual] = useState(false);
+  const [musicManual, setMusicManual] = useState(false);
   const [deleteConfirmNode, setDeleteConfirmNode] =
     useState<SkillNode | null>(null);
   const [showOpening, setShowOpening] = useState(() => {
@@ -393,6 +415,10 @@ export default function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [deleteConfirmNode]);
+
+  useEffect(() => {
+    setEquippedSoundPack(profile.equippedSoundPack ?? "classic-rpg");
+  }, [profile.equippedSoundPack]);
 
   useEffect(() => {
     const theme = getTheme(profile.activeTheme);
@@ -1531,6 +1557,106 @@ export default function App() {
     setQuizNodeId(null);
   }, [focusTimer, library.trees, openNodes, resourceUrls]);
 
+  const soundscapeAutoActive =
+    soundscapePrefs.autoPlayWithTimer && Boolean(focusTimer?.isRunning);
+  const soundscapeActive =
+    soundscapePrefs.activeLayers.length > 0 &&
+    (soundscapeManual || soundscapeAutoActive);
+
+  const handleToggleSoundscape = useCallback(() => {
+    if (soundscapeAutoActive) {
+      setSoundscapePrefs((previous) => ({
+        ...previous,
+        autoPlayWithTimer: false,
+      }));
+      setSoundscapeManual(false);
+      return;
+    }
+    if (!soundscapeActive) {
+      if (soundscapePrefs.activeLayers.length === 0) {
+        setSoundscapePrefs((previous) => ({
+          ...previous,
+          activeLayers: ["rain"],
+        }));
+      }
+      setSoundscapeManual(true);
+      return;
+    }
+    setSoundscapeManual(false);
+  }, [
+    soundscapeActive,
+    soundscapeAutoActive,
+    soundscapePrefs.activeLayers.length,
+  ]);
+
+  useEffect(() => {
+    syncSoundscape(soundscapePrefs, soundscapeActive);
+  }, [soundscapePrefs, soundscapeActive]);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(
+      () => saveSoundscapePrefs(soundscapePrefs),
+      250
+    );
+    return () => window.clearTimeout(timeout);
+  }, [soundscapePrefs]);
+
+  const musicAutoActive =
+    soundscapePrefs.autoPlayWithTimer && Boolean(focusTimer?.isRunning);
+  const musicOwned = (profile.ownedMusicTracks ?? []).includes(
+    profile.equippedMusicTrack ?? ""
+  );
+  const musicActive = musicOwned && (musicManual || musicAutoActive);
+
+  useEffect(() => {
+    if (musicActive) {
+      startMusic(
+        profile.equippedMusicTrack ?? "midnight-lofi",
+        soundscapePrefs.musicVolume
+      );
+    } else {
+      stopMusic();
+    }
+  }, [
+    musicActive,
+    profile.equippedMusicTrack,
+    soundscapePrefs.musicVolume,
+  ]);
+
+  const handleToggleMusic = useCallback(() => {
+    if (musicAutoActive) {
+      setSoundscapePrefs((previous) => ({
+        ...previous,
+        autoPlayWithTimer: false,
+      }));
+      setMusicManual(false);
+      return;
+    }
+    setMusicManual((previous) => !previous);
+  }, [musicAutoActive]);
+
+  const handleSelectMusicTrack = useCallback((id: string) => {
+    setProfile((previous) =>
+      (previous.ownedMusicTracks ?? ["midnight-lofi"]).includes(id)
+        ? { ...previous, equippedMusicTrack: id }
+        : previous
+    );
+  }, []);
+
+  const handleMusicVolumeChange = useCallback((volume: number) => {
+    setSoundscapePrefs((previous) => ({
+      ...previous,
+      musicVolume: volume,
+    }));
+    setMusicVolume(volume);
+  }, []);
+
+  const handleUnlockMusic = useCallback(() => {
+    setArmoryInitialTab("music");
+    if (isMobile) setActiveMobileTab("armory");
+    else setShopOpen(true);
+  }, [isMobile]);
+
   useEffect(() => {
     if (!focusTimer?.isRunning) return;
 
@@ -2195,6 +2321,26 @@ export default function App() {
           };
         }
 
+        if (kind === "sound-pack") {
+          const owned = previous.ownedSoundPacks ?? ["classic-rpg"];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            ownedSoundPacks: [...owned, id],
+            equippedSoundPack: id,
+          };
+        }
+
+        if (kind === "music-track") {
+          const owned = previous.ownedMusicTracks ?? ["midnight-lofi"];
+          if (owned.includes(id)) return previous;
+          return {
+            ...charged,
+            ownedMusicTracks: [...owned, id],
+            equippedMusicTrack: id,
+          };
+        }
+
         if (kind === "consumable") {
           if (id === "streak-shield") {
             return {
@@ -2265,6 +2411,16 @@ export default function App() {
         if (kind === "sigil") {
           return (previous.ownedSigils ?? []).includes(id)
             ? { ...previous, equippedSigil: id }
+            : previous;
+        }
+        if (kind === "sound-pack") {
+          return (previous.ownedSoundPacks ?? ["classic-rpg"]).includes(id)
+            ? { ...previous, equippedSoundPack: id }
+            : previous;
+        }
+        if (kind === "music-track") {
+          return (previous.ownedMusicTracks ?? ["midnight-lofi"]).includes(id)
+            ? { ...previous, equippedMusicTrack: id }
             : previous;
         }
         return previous;
@@ -2796,6 +2952,7 @@ export default function App() {
   }, [isMobile]);
 
   const handleOpenShopView = useCallback(() => {
+    setArmoryInitialTab("themes");
     if (isMobile) setActiveMobileTab("armory");
     else setShopOpen(true);
   }, [isMobile]);
@@ -2881,8 +3038,10 @@ export default function App() {
         ) : isMobile && activeMobileTab === "armory" ? (
           <Suspense fallback={null}>
             <ShopModal
+              key={`shop-${armoryInitialTab}`}
               embedded
               isOpen
+              initialTab={armoryInitialTab}
               onClose={() => setActiveMobileTab("skills")}
               profile={profile}
               onBuyItem={handleBuyShopItem}
@@ -2972,6 +3131,19 @@ export default function App() {
                 activeNodeMinimized={activeNodeMinimized}
                 onNodeContextMenu={handleNodeContextMenu}
                 onCanvasInteract={handleCanvasInteract}
+                soundscapePrefs={soundscapePrefs}
+                onChangeSoundscapePrefs={setSoundscapePrefs}
+                soundscapeActive={soundscapeActive}
+                onToggleSoundscape={handleToggleSoundscape}
+                ownedMusicTracks={profile.ownedMusicTracks ?? ["midnight-lofi"]}
+                equippedMusicTrack={
+                  profile.equippedMusicTrack ?? "midnight-lofi"
+                }
+                musicPlaying={musicActive}
+                onToggleMusic={handleToggleMusic}
+                onSelectMusicTrack={handleSelectMusicTrack}
+                onMusicVolumeChange={handleMusicVolumeChange}
+                onUnlockMusic={handleUnlockMusic}
                 recentCompletedNodeId={
                   progress.completed[progress.completed.length - 1] ?? null
                 }
@@ -3502,7 +3674,10 @@ export default function App() {
               icon: <Store className="h-5 w-5" />,
               active: activeMobileTab === "armory",
               badge: false,
-              action: () => setActiveMobileTab("armory"),
+              action: () => {
+                setArmoryInitialTab("themes");
+                setActiveMobileTab("armory");
+              },
             },
             {
               key: "profile",
@@ -3604,7 +3779,9 @@ export default function App() {
 
         {!isMobile && shopOpen && (
           <ShopModal
+            key={`shop-${armoryInitialTab}`}
             isOpen={shopOpen}
+            initialTab={armoryInitialTab}
             onClose={() => setShopOpen(false)}
             profile={profile}
             onBuyItem={handleBuyShopItem}

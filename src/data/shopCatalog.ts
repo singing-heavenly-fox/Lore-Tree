@@ -1,9 +1,12 @@
 // Central catalog for the LoreTree Armory
 import { THEMES } from "../utils/themes";
 import { PATTERNS } from "../utils/patterns";
+import { SOUND_PACKS } from "./soundPacks";
+import { MUSIC_TRACKS } from "./musicTracks";
 
 export type ShopRarity =
   | "common"
+  | "uncommon"
   | "rare"
   | "epic"
   | "legendary"
@@ -16,7 +19,9 @@ export type ShopItemKind =
   | "edge"
   | "title"
   | "sigil"
-  | "consumable";
+  | "consumable"
+  | "sound-pack"
+  | "music-track";
 
 export interface ShopItem {
   id: string;
@@ -28,10 +33,11 @@ export interface ShopItem {
 
 export const RARITY_RANK: Record<ShopRarity, number> = {
   common: 0,
-  rare: 1,
-  epic: 2,
-  legendary: 3,
-  mythic: 4,
+  uncommon: 1,
+  rare: 2,
+  epic: 3,
+  legendary: 4,
+  mythic: 5,
 };
 
 /** Strict rarity order first, then price ascending, then name. */
@@ -106,6 +112,22 @@ export const ATMOSPHERE_ITEMS: ShopItem[] = PATTERNS.map((pattern) => ({
   description: pattern.description,
   cost: pattern.cost,
   rarity: PATTERN_RARITIES[pattern.id] ?? rarityForCost(pattern.cost),
+}));
+
+export const SOUND_PACK_ITEMS: ShopItem[] = SOUND_PACKS.map((pack) => ({
+  id: pack.id,
+  name: pack.name,
+  description: `${pack.vibe} · ${pack.description}`,
+  cost: pack.cost,
+  rarity: pack.rarity,
+}));
+
+export const MUSIC_TRACK_ITEMS: ShopItem[] = MUSIC_TRACKS.map((track) => ({
+  id: track.id,
+  name: track.name,
+  description: `${track.vibe} · ${track.description}`,
+  cost: track.cost,
+  rarity: track.rarity,
 }));
 
 export const FRAME_ITEMS: ShopItem[] = [
@@ -332,6 +354,12 @@ export const RARITY_STYLES: Record<ShopRarity, ShopRarityStyle> = {
     badge: "border-slate-400/30 bg-slate-400/10 text-slate-300",
     card: "border-slate-500/25",
     glow: "hover:shadow-[0_0_18px_rgba(148,163,184,0.14)]",
+  },
+  uncommon: {
+    label: "Uncommon",
+    badge: "border-teal-400/40 bg-teal-400/10 text-teal-300",
+    card: "border-teal-400/30",
+    glow: "hover:shadow-[0_0_18px_rgba(45,212,191,0.16)]",
   },
   rare: {
     label: "Rare",

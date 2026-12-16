@@ -2,6 +2,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -10,18 +11,27 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  AudioLines,
+  Bell,
   Check,
   Coins,
   Crown,
   Frame,
   Gem,
   Layers,
+  Leaf,
   Link2,
   Lock,
+  Music2,
   Palette,
+  Pause,
+  Play,
   RotateCcw,
+  Sparkles,
   Store,
   Swords,
+  Terminal,
+  Volume2,
   X,
   Zap,
 } from "lucide-react";
@@ -38,18 +48,34 @@ import {
   FRAME_ITEMS,
   RARITY_STYLES,
   SIGIL_ITEMS,
+  SOUND_PACK_ITEMS,
+  MUSIC_TRACK_ITEMS,
   THEME_ITEMS,
   TITLE_ITEMS,
   sortShopItems,
   type ShopItem,
   type ShopItemKind,
 } from "../data/shopCatalog";
+import {
+  isSoundMuted,
+  playSoundPackEvent,
+  playSoundPackShowcase,
+  setSoundMuted,
+} from "../utils/soundFx";
+import {
+  getActiveMusicTrack,
+  isMusicPlaying,
+  startMusic,
+  stopMusic,
+} from "../utils/musicEngine";
 
 type ShopTab =
   | "themes"
   | "atmosphere"
   | "tree-styles"
   | "titles"
+  | "sound-packs"
+  | "music"
   | "consumables";
 
 interface ShopModalProps {
@@ -61,6 +87,7 @@ interface ShopModalProps {
   onUseConsumable: (id: string) => void;
   rustyCount: number;
   embedded?: boolean;
+  initialTab?: ShopTab;
 }
 
 const SORTED_THEMES = sortShopItems(THEME_ITEMS);
@@ -69,6 +96,8 @@ const SORTED_FRAMES = sortShopItems(FRAME_ITEMS);
 const SORTED_EDGES = sortShopItems(EDGE_ITEMS);
 const SORTED_TITLES = sortShopItems(TITLE_ITEMS);
 const SORTED_SIGILS = sortShopItems(SIGIL_ITEMS);
+const SORTED_SOUND_PACKS = sortShopItems(SOUND_PACK_ITEMS);
+const SORTED_MUSIC_TRACKS = sortShopItems(MUSIC_TRACK_ITEMS);
 const SORTED_CONSUMABLES = sortShopItems(CONSUMABLE_ITEMS);
 
 function ThemeSwatches({ themeId }: { themeId: string }) {
@@ -114,6 +143,16 @@ const TABS: { id: ShopTab; label: string; icon: ReactNode }[] = [
     icon: <Crown className="h-3.5 w-3.5" />,
   },
   {
+    id: "sound-packs",
+    label: "Sound Packs",
+    icon: <Music2 className="h-3.5 w-3.5" />,
+  },
+  {
+    id: "music",
+    label: "Music",
+    icon: <AudioLines className="h-3.5 w-3.5" />,
+  },
+  {
     id: "consumables",
     label: "Consumables",
     icon: <Zap className="h-3.5 w-3.5" />,
@@ -151,7 +190,7 @@ const ShopItemCard = memo(function ShopItemCard({
   onEquip,
   onUse,
 }: ShopItemCardProps) {
-  const rarity = RARITY_STYLES[item.rarity];
+  const rarity = RARITY_STYLES[item.rarity] ?? RARITY_STYLES.common;
   const isMythic = item.rarity === "mythic";
 
   return (
@@ -410,6 +449,323 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
   );
 }
 
+function SoundPackIcon({
+  id,
+  className,
+}: {
+  id: string;
+  className?: string;
+}) {
+  if (id === "classic-rpg") return <Swords className={className} />;
+  if (id === "lofi-rhodes") return <Music2 className={className} />;
+  if (id === "cyber-terminal") return <Terminal className={className} />;
+  if (id === "bamboo-zen") return <Leaf className={className} />;
+  if (id === "crystal-harp") return <Gem className={className} />;
+  if (id === "cathedral-bell") return <Bell className={className} />;
+  return <Sparkles className={className} />;
+}
+
+const SoundPackCard = memo(function SoundPackCard({
+  item,
+  owned,
+  equipped,
+  canAfford,
+  onBuy,
+  onEquip,
+}: {
+  item: ShopItem;
+  owned: boolean;
+  equipped: boolean;
+  canAfford: boolean;
+  onBuy: (kind: ShopItemKind, id: string, cost: number) => void;
+  onEquip: (kind: ShopItemKind, id: string) => void;
+}) {
+  const [previewing, setPreviewing] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const rarity = RARITY_STYLES[item.rarity] ?? RARITY_STYLES.common;
+  const isMythic = item.rarity === "mythic";
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    []
+  );
+
+  const showcase = () => {
+    if (previewing) return;
+    setPreviewing(true);
+    playSoundPackShowcase(item.id);
+    timerRef.current = window.setTimeout(() => setPreviewing(false), 1500);
+  };
+
+  return (
+    <div
+      className={`relative overflow-hidden rounded-2xl border p-3 transition ${
+        rarity.card
+      } ${rarity.glow} ${
+        isMythic ? "mythic-card" : "bg-rpg-panel/40"
+      }`}
+    >
+      <div className="flex items-start gap-2">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+          <SoundPackIcon id={item.id} className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <h4 className="truncate text-sm font-bold text-rpg-text">
+              {item.name}
+            </h4>
+            {equipped && (
+              <span className="shrink-0 rounded border border-rpg-accent/40 bg-rpg-accent/10 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-accent">
+                Equipped
+              </span>
+            )}
+            {owned && !equipped && (
+              <span className="shrink-0 rounded border border-rpg-success/40 bg-rpg-success/10 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-success">
+                Owned
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-[10px] leading-relaxed text-rpg-text-dimmed line-clamp-2">
+            {item.description}
+          </p>
+        </div>
+        <span
+          className={`shrink-0 rounded border px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider ${rarity.badge}`}
+        >
+          {rarity.label}
+        </span>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+        <button
+          onClick={showcase}
+          className="flex min-h-[30px] items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2 text-[9px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20"
+        >
+          {previewing ? (
+            <span className="sound-eq flex h-3 items-end gap-0.5">
+              <span />
+              <span />
+              <span />
+            </span>
+          ) : (
+            <Play className="h-3 w-3" />
+          )}
+          Preview
+        </button>
+        {(
+          [
+            ["tap", "Tap"],
+            ["complete", "Done"],
+            ["levelUp", "Level Up"],
+          ] as const
+        ).map(([event, label]) => (
+          <button
+            key={event}
+            onClick={() => playSoundPackEvent(item.id, event)}
+            className="rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 py-1 text-[8px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1 text-[10px] font-bold text-rpg-accent">
+          <Coins className="h-3 w-3" />
+          {item.cost === 0 ? "Free" : item.cost.toLocaleString()}
+        </span>
+        {owned ? (
+          <button
+            onClick={() => onEquip("sound-pack", item.id)}
+            disabled={equipped}
+            className="flex items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/60 px-2.5 py-1.5 text-[9px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {equipped ? <Check className="h-3 w-3" /> : <Music2 className="h-3 w-3" />}
+            {equipped ? "In Use" : "Equip"}
+          </button>
+        ) : (
+          <button
+            onClick={() => {
+              onBuy("sound-pack", item.id, item.cost);
+              playSoundPackEvent(item.id, "levelUp");
+            }}
+            disabled={!canAfford}
+            className="flex items-center gap-1 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2.5 py-1.5 text-[9px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Lock className="h-3 w-3" />
+            Buy
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+const MusicTrackCard = memo(function MusicTrackCard({
+  item,
+  owned,
+  equipped,
+  canAfford,
+  onBuy,
+  onEquip,
+}: {
+  item: ShopItem;
+  owned: boolean;
+  equipped: boolean;
+  canAfford: boolean;
+  onBuy: (kind: ShopItemKind, id: string, cost: number) => void;
+  onEquip: (kind: ShopItemKind, id: string) => void;
+}) {
+  const [previewing, setPreviewing] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const previewingRef = useRef(false);
+  const previousRef = useRef<{ track: string | null; wasPlaying: boolean }>({
+    track: null,
+    wasPlaying: false,
+  });
+  const rarity = RARITY_STYLES[item.rarity] ?? RARITY_STYLES.common;
+
+  const stopPreview = useCallback(() => {
+    if (!previewingRef.current) return;
+    previewingRef.current = false;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    stopMusic();
+    const previous = previousRef.current;
+    if (previous.wasPlaying && previous.track) {
+      startMusic(previous.track, 0.45);
+    }
+    setPreviewing(false);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      if (previewingRef.current) {
+        stopMusic();
+        const previous = previousRef.current;
+        if (previous.wasPlaying && previous.track) {
+          startMusic(previous.track, 0.45);
+        }
+      }
+    },
+    []
+  );
+
+  const preview = () => {
+    if (previewingRef.current) {
+      stopPreview();
+      return;
+    }
+    previousRef.current = {
+      track: getActiveMusicTrack(),
+      wasPlaying: isMusicPlaying(),
+    };
+    previewingRef.current = true;
+    setPreviewing(true);
+    startMusic(item.id, 0.55);
+    timerRef.current = window.setTimeout(stopPreview, 12000);
+  };
+
+  return (
+    <div
+      className={`relative overflow-hidden rounded-2xl border p-3 transition ${rarity.card} ${rarity.glow} bg-rpg-panel/40`}
+    >
+      <div className="flex items-start gap-2">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+          <Music2 className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <h4 className="truncate text-sm font-bold text-rpg-text">
+              {item.name}
+            </h4>
+            {equipped && (
+              <span className="shrink-0 rounded border border-rpg-accent/40 bg-rpg-accent/10 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-accent">
+                Equipped
+              </span>
+            )}
+            {owned && !equipped && (
+              <span className="shrink-0 rounded border border-rpg-success/40 bg-rpg-success/10 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-success">
+                Owned
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-[10px] leading-relaxed text-rpg-text-dimmed line-clamp-2">
+            {item.description}
+          </p>
+        </div>
+        <span
+          className={`shrink-0 rounded border px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider ${rarity.badge}`}
+        >
+          {rarity.label}
+        </span>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+        <button
+          onClick={preview}
+          className="flex min-h-[30px] items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2 text-[9px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20"
+        >
+          {previewing ? (
+            <Pause className="h-3 w-3" />
+          ) : (
+            <Play className="h-3 w-3" />
+          )}
+          {previewing ? "Stop Preview" : "Preview"}
+        </button>
+        {previewing && (
+          <span className="sound-eq flex h-3 items-end gap-0.5 text-rpg-accent">
+            <span />
+            <span />
+            <span />
+          </span>
+        )}
+      </div>
+
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1 text-[10px] font-bold text-rpg-accent">
+          <Coins className="h-3 w-3" />
+          {item.cost === 0 ? "Free" : item.cost.toLocaleString()}
+        </span>
+        {owned ? (
+          <button
+            onClick={() => {
+              stopPreview();
+              onEquip("music-track", item.id);
+            }}
+            disabled={equipped}
+            className="flex items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/60 px-2.5 py-1.5 text-[9px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {equipped ? (
+              <Check className="h-3 w-3" />
+            ) : (
+              <Music2 className="h-3 w-3" />
+            )}
+            {equipped ? "In Use" : "Equip & Play"}
+          </button>
+        ) : (
+          <button
+            onClick={() => {
+              stopPreview();
+              onBuy("music-track", item.id, item.cost);
+            }}
+            disabled={!canAfford}
+            className="flex items-center gap-1 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2.5 py-1.5 text-[9px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Lock className="h-3 w-3" />
+            Buy
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
 export default function ShopModal({
   isOpen,
   onClose,
@@ -419,8 +775,10 @@ export default function ShopModal({
   onUseConsumable,
   rustyCount,
   embedded = false,
+  initialTab = "themes",
 }: ShopModalProps) {
-  const [activeTab, setActiveTab] = useState<ShopTab>("themes");
+  const [activeTab, setActiveTab] = useState<ShopTab>(initialTab);
+  const [sfxMuted, setSfxMuted] = useState(isSoundMuted);
   const [previewThemeId, setPreviewThemeId] = useState<string | null>(null);
   const [previewPatternId, setPreviewPatternId] = useState<string | null>(null);
   const [previewFrameId, setPreviewFrameId] = useState<string | null>(null);
@@ -515,6 +873,18 @@ export default function ShopModal({
       return {
         owned: (profile.ownedSigils ?? ["sapling"]).includes(id),
         equipped: profile.equippedSigil === id,
+      };
+    }
+    if (kind === "sound-pack") {
+      return {
+        owned: (profile.ownedSoundPacks ?? ["classic-rpg"]).includes(id),
+        equipped: (profile.equippedSoundPack ?? "classic-rpg") === id,
+      };
+    }
+    if (kind === "music-track") {
+      return {
+        owned: (profile.ownedMusicTracks ?? ["midnight-lofi"]).includes(id),
+        equipped: (profile.equippedMusicTrack ?? "midnight-lofi") === id,
       };
     }
     return { owned: false, equipped: false };
@@ -906,6 +1276,75 @@ export default function ShopModal({
                   {renderCards(SORTED_SIGILS, "sigil")}
                 </div>
               </div>
+            </div>
+          )}
+
+          {activeTab === "sound-packs" && (
+            <>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rpg-border bg-rpg-panel/50 px-3 py-2">
+                <div className="flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
+                  <AudioLines className="h-3.5 w-3.5 text-rpg-accent" />
+                  Audition each pack before unlocking it.
+                  {sfxMuted && (
+                    <span className="text-rpg-warning">
+                      SFX are muted right now.
+                    </span>
+                  )}
+                </div>
+                {sfxMuted && (
+                  <button
+                    onClick={() => {
+                      setSoundMuted(false);
+                      setSfxMuted(false);
+                    }}
+                    className="flex items-center gap-1 rounded-md border border-rpg-success/40 bg-rpg-success/10 px-2 py-1 text-[9px] font-bold text-rpg-success"
+                  >
+                    <Volume2 className="h-3 w-3" />
+                    Unmute
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {SORTED_SOUND_PACKS.map((item) => {
+                  const { owned, equipped } = ownedAndEquipped(
+                    "sound-pack",
+                    item.id
+                  );
+                  return (
+                    <SoundPackCard
+                      key={item.id}
+                      item={item}
+                      owned={owned}
+                      equipped={equipped}
+                      canAfford={spendableXp >= item.cost}
+                      onBuy={onBuyItem}
+                      onEquip={onEquipItem}
+                    />
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {activeTab === "music" && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {SORTED_MUSIC_TRACKS.map((item) => {
+                const { owned, equipped } = ownedAndEquipped(
+                  "music-track",
+                  item.id
+                );
+                return (
+                  <MusicTrackCard
+                    key={item.id}
+                    item={item}
+                    owned={owned}
+                    equipped={equipped}
+                    canAfford={spendableXp >= item.cost}
+                    onBuy={onBuyItem}
+                    onEquip={onEquipItem}
+                  />
+                );
+              })}
             </div>
           )}
 

@@ -8,6 +8,14 @@ import { normalizeSkillTree } from "./tree";
 import { DEFAULT_THEME_ID } from "./themes";
 import { DEFAULT_PATTERN_ID } from "./patterns";
 import {
+  DEFAULT_SOUND_PACK_ID,
+  SOUND_PACK_IDS,
+} from "../data/soundPacks";
+import {
+  DEFAULT_MUSIC_TRACK_ID,
+  MUSIC_TRACK_IDS,
+} from "../data/musicTracks";
+import {
   AI_PROVIDER_ORDER,
   AI_PROVIDER_PRESETS,
   createDefaultAIConfig,
@@ -64,6 +72,10 @@ export interface Profile {
   equippedTitle: string;
   ownedSigils: string[];
   equippedSigil: string;
+  ownedSoundPacks?: string[];
+  equippedSoundPack?: string;
+  ownedMusicTracks?: string[];
+  equippedMusicTrack?: string;
   claimedRealmBonuses?: RealmBonusClaims;
   consumables: {
     doubleXpElixirs: number;
@@ -97,6 +109,10 @@ function createDefaultProfile(): Profile {
     equippedTitle: "novice",
     ownedSigils: ["sapling"],
     equippedSigil: "sapling",
+    ownedSoundPacks: [DEFAULT_SOUND_PACK_ID],
+    equippedSoundPack: DEFAULT_SOUND_PACK_ID,
+    ownedMusicTracks: [DEFAULT_MUSIC_TRACK_ID],
+    equippedMusicTrack: DEFAULT_MUSIC_TRACK_ID,
     claimedRealmBonuses: {},
     consumables: {
       doubleXpElixirs: 0,
@@ -419,6 +435,26 @@ function normalizeProfile(value: unknown): Profile {
   const ownedEdges = normalizeOwned(parsed.ownedEdges, "dashed-pulse");
   const ownedTitles = normalizeOwned(parsed.ownedTitles, "novice");
   const ownedSigils = normalizeOwned(parsed.ownedSigils, "sapling");
+  const ownedSoundPacks = normalizeOwned(
+    parsed.ownedSoundPacks,
+    DEFAULT_SOUND_PACK_ID
+  ).filter((id) => SOUND_PACK_IDS.includes(id));
+  const equippedSoundPack =
+    typeof parsed.equippedSoundPack === "string" &&
+    SOUND_PACK_IDS.includes(parsed.equippedSoundPack) &&
+    ownedSoundPacks.includes(parsed.equippedSoundPack)
+      ? parsed.equippedSoundPack
+      : DEFAULT_SOUND_PACK_ID;
+  const ownedMusicTracks = normalizeOwned(
+    parsed.ownedMusicTracks,
+    DEFAULT_MUSIC_TRACK_ID
+  ).filter((id) => MUSIC_TRACK_IDS.includes(id));
+  const equippedMusicTrack =
+    typeof parsed.equippedMusicTrack === "string" &&
+    MUSIC_TRACK_IDS.includes(parsed.equippedMusicTrack) &&
+    ownedMusicTracks.includes(parsed.equippedMusicTrack)
+      ? parsed.equippedMusicTrack
+      : DEFAULT_MUSIC_TRACK_ID;
 
   return {
     // Preserve unknown/future fields so backups never lose data on save.
@@ -525,6 +561,10 @@ function normalizeProfile(value: unknown): Profile {
     ),
     ownedSigils,
     equippedSigil: pickEquipped(ownedSigils, parsed.equippedSigil, "sapling"),
+    ownedSoundPacks,
+    equippedSoundPack,
+    ownedMusicTracks,
+    equippedMusicTrack,
     claimedRealmBonuses: normalizeRealmBonusClaims(
       parsed.claimedRealmBonuses
     ),
