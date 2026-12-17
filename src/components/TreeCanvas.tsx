@@ -1830,7 +1830,7 @@ function TreeCanvasInner({
         </ReactFlow>
       </div>
 
-      <div className="pointer-events-none absolute bottom-[14px] left-3 z-20 flex items-center gap-1 md:hidden">
+      <div className="pointer-events-none fixed bottom-[calc(56px+env(safe-area-inset-bottom)+14px)] left-3 z-20 flex items-center gap-1 md:hidden">
         <div className="relative flex items-center gap-0.5 rounded-xl border border-rpg-border bg-rpg-panel/95 p-0.5 shadow-xl backdrop-blur">
           <button
             onClick={() => void fitView({ padding: 0.2, duration: 400 })}
@@ -1952,7 +1952,7 @@ function TreeCanvasInner({
       <button
         onClick={() => onAddSkill?.()}
         aria-label="Add Skill"
-        className="pointer-events-auto absolute bottom-[14px] right-3 z-20 flex h-12 w-12 items-center justify-center rounded-full border border-rpg-accent/60 bg-rpg-accent text-rpg-bg shadow-2xl transition active:scale-95 md:hidden"
+        className="pointer-events-auto fixed bottom-[calc(56px+env(safe-area-inset-bottom)+14px)] right-3 z-20 flex h-12 w-12 items-center justify-center rounded-full border border-rpg-accent/60 bg-rpg-accent text-rpg-bg shadow-2xl transition active:scale-95 md:hidden"
       >
         <Plus className="h-5 w-5" />
       </button>
