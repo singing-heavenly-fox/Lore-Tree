@@ -740,10 +740,12 @@ export default function NodeDrawer({
     isPanningRef.current = false;
 
     if (livePanRef.current) {
-      // One state write per completed drag instead of per pointermove.
+      // Capture before clearing: the state updater runs later, and reading the
+      // ref inside it would see null and snap the video back.
+      const finalPan = livePanRef.current;
       setVideoView((previous) => ({
         ...previous,
-        pan: { ...previous.pan, ...livePanRef.current },
+        pan: { ...previous.pan, ...finalPan },
       }));
       livePanRef.current = null;
       setLivePan(null);
