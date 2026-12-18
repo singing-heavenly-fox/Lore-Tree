@@ -160,7 +160,7 @@ export default function MobileQuestFeed({
           <div className="flex items-center gap-2 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5">
             <Trophy className="h-3.5 w-3.5 shrink-0 text-rpg-warning" />
             <span className="min-w-0 flex-1 truncate text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-              Realm Bounty
+              Tree Bounty
             </span>
             {realmBountyClaimed ? (
               <span className="shrink-0 text-[9px] font-bold text-rpg-success">

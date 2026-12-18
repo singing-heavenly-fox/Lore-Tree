@@ -246,6 +246,8 @@ function getMiniConstellation(
   );
 }
 
+const EMPTY_CONSTELLATION = new Map<string, { x: number; y: number }>();
+
 const RealmGridCard = memo(function RealmGridCard({
   tree,
   stats,
@@ -310,7 +312,7 @@ const RealmGridCard = memo(function RealmGridCard({
           <button
             onClick={(event) => {
               event.stopPropagation();
-              const title = window.prompt("Rename realm", tree.title);
+              const title = window.prompt("Rename tree", tree.title);
               if (title?.trim() && title.trim() !== tree.title) {
                 onRenameTree(tree.id, title.trim());
               }
@@ -466,10 +468,10 @@ function GridView({
               <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent shadow-[0_0_20px_var(--color-rpg-accent-glow)]">
                 <MapIcon className="h-5 w-5" />
               </span>
-              Realm Hub
+              Tree Hub
             </h2>
             <p className="mt-1 text-[11px] text-rpg-text-dimmed">
-              {trees.length} realm{trees.length === 1 ? "" : "s"} in your
+              {trees.length} tree{trees.length === 1 ? "" : "s"} in your
               library
             </p>
           </div>
@@ -480,7 +482,7 @@ function GridView({
                 onClick={onShowAtlas}
                 className="px-2.5 py-1.5 rounded-md text-[10px] font-bold text-rpg-text-dimmed hover:text-rpg-text transition"
               >
-                Atlas
+                World Tree
               </button>
               <button className="px-2.5 py-1.5 rounded-md text-[10px] font-bold bg-rpg-accent/15 text-rpg-accent">
                 Grid
@@ -491,7 +493,7 @@ function GridView({
               className="flex items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-3 py-2 text-[11px] font-medium text-rpg-accent transition hover:bg-rpg-accent/20"
             >
               <Plus className="h-4 w-4" />
-              Forge New Realm
+              New Tree
             </button>
           </div>
         </div>
@@ -524,7 +526,7 @@ function GridView({
               <Plus className="h-5 w-5" />
             </span>
             <span className="text-xs font-bold text-rpg-text">
-              Forge New Realm
+              New Tree
             </span>
             <span className="max-w-[220px] text-[10px] leading-relaxed text-rpg-text-dimmed">
               Generate a new skill tree from a syllabus, PDF, or YouTube source.
@@ -606,17 +608,38 @@ function AtlasView({
     y: number;
   } | null>(null);
 
-  const landmarks = useMemo(
+  const treeCards = useMemo(
     () =>
       trees.map((tree, index) => ({
         tree,
         stats: getTreeStats(tree, progressByTree[tree.id]),
-        position:
-          dragPreview?.treeId === tree.id
-            ? { x: dragPreview.x, y: dragPreview.y }
-            : (tree.mapPosition ?? getAutoPosition(tree, index)),
+        basePosition: tree.mapPosition ?? getAutoPosition(tree, index),
       })),
-    [trees, progressByTree, dragPreview]
+    [trees, progressByTree]
+  );
+
+  const landmarks = useMemo(
+    () =>
+      treeCards.map((card) => ({
+        ...card,
+        position:
+          dragPreview?.treeId === card.tree.id
+            ? { x: dragPreview.x, y: dragPreview.y }
+            : card.basePosition,
+      })),
+    [treeCards, dragPreview]
+  );
+
+  // Mini-constellations only depend on tree structure, not on dragging.
+  const miniatures = useMemo(
+    () =>
+      new Map(
+        trees.map((tree) => [
+          tree.id,
+          getMiniConstellation(tree.nodes, tree.edges),
+        ])
+      ),
+    [trees]
   );
 
   const selected = landmarks.find(
@@ -628,26 +651,41 @@ function AtlasView({
       id: string;
       path: string;
       active: boolean;
-      highlighted: boolean;
+      fromId: string;
+      toId: string;
     }[] = [];
     const seen = new Set<string>();
 
     for (let index = 0; index < landmarks.length; index += 1) {
       const from = landmarks[index];
-      const neighbors = landmarks
-        .map((to, toIndex) => ({
-          to,
-          toIndex,
-          distance: Math.hypot(
-            to.position.x - from.position.x,
-            to.position.y - from.position.y
-          ),
-        }))
-        .filter((entry) => entry.toIndex !== index)
-        .sort((a, b) => a.distance - b.distance)
-        .slice(0, 2);
+      if (!from) continue;
 
-      for (const { to } of neighbors) {
+      // Two nearest neighbours without allocating and sorting an array per row.
+      let firstIndex = -1;
+      let secondIndex = -1;
+      let firstDistance = Infinity;
+      let secondDistance = Infinity;
+
+      for (let toIndex = 0; toIndex < landmarks.length; toIndex += 1) {
+        if (toIndex === index) continue;
+        const to = landmarks[toIndex];
+        const dx = to.position.x - from.position.x;
+        const dy = to.position.y - from.position.y;
+        const distance = dx * dx + dy * dy;
+        if (distance < firstDistance) {
+          secondDistance = firstDistance;
+          secondIndex = firstIndex;
+          firstDistance = distance;
+          firstIndex = toIndex;
+        } else if (distance < secondDistance) {
+          secondDistance = distance;
+          secondIndex = toIndex;
+        }
+      }
+
+      for (const neighborIndex of [firstIndex, secondIndex]) {
+        if (neighborIndex < 0) continue;
+        const to = landmarks[neighborIndex];
         const key = [from.tree.id, to.tree.id].sort().join("|");
         if (seen.has(key)) continue;
         seen.add(key);
@@ -664,15 +702,14 @@ function AtlasView({
           path: `M ${from.position.x} ${from.position.y} Q ${controlX} ${controlY} ${to.position.x} ${to.position.y}`,
           active:
             from.tree.id === activeTreeId || to.tree.id === activeTreeId,
-          highlighted:
-            Boolean(hoveredTreeId) &&
-            (from.tree.id === hoveredTreeId || to.tree.id === hoveredTreeId),
+          fromId: from.tree.id,
+          toId: to.tree.id,
         });
       }
     }
 
     return lines;
-  }, [landmarks, activeTreeId, hoveredTreeId]);
+  }, [landmarks, activeTreeId]);
 
   const unchartedPosition = useMemo(() => {
     const maxRadius = Math.max(
@@ -1147,17 +1184,20 @@ function AtlasView({
           ))}
 
           {leyLines.map((line) => {
-            const emphasized = line.active || line.highlighted;
+            const highlighted =
+              Boolean(hoveredTreeId) &&
+              (line.fromId === hoveredTreeId || line.toId === hoveredTreeId);
+            const emphasized = line.active || highlighted;
             return (
               <g key={line.id}>
                 <path
                   d={line.path}
                   fill="none"
                   stroke="var(--color-rpg-accent)"
-                  strokeWidth={line.active ? 1.8 : line.highlighted ? 1.5 : 1}
+                  strokeWidth={line.active ? 1.8 : highlighted ? 1.5 : 1}
                   strokeDasharray="7 10"
                   strokeLinecap="round"
-                  opacity={line.active ? 0.55 : line.highlighted ? 0.45 : 0.22}
+                  opacity={line.active ? 0.55 : highlighted ? 0.45 : 0.22}
                   className="atlas-ley"
                   style={{
                     animationDuration: line.active ? "10s" : "24s",
@@ -1199,7 +1239,8 @@ function AtlasView({
 
         {landmarks.map(({ tree, stats, position }) => {
           const rusty = stats.rustyCount > 0;
-          const miniature = getMiniConstellation(stats.nodes, tree.edges);
+          const miniature =
+            miniatures.get(tree.id) ?? EMPTY_CONSTELLATION;
           const circumference = 2 * Math.PI * 52;
           const dashOffset =
             circumference * (1 - Math.min(1, stats.percent / 100));
@@ -1447,7 +1488,7 @@ function AtlasView({
               <Plus className="h-6 w-6" />
             </span>
             <span className="rounded-md border border-dashed border-rpg-border bg-rpg-panel/80 px-2 py-0.5 text-[10px] font-bold text-rpg-text-dimmed">
-              + Uncharted Realm
+              + Uncharted Tree
             </span>
           </button>
         </div>
@@ -1457,7 +1498,7 @@ function AtlasView({
         data-map-ui
         className="absolute left-4 top-4 z-20 max-w-[calc(100vw-11rem)] truncate whitespace-nowrap rounded-full border border-rpg-border bg-rpg-panel/90 px-2.5 py-1.5 text-[9px] font-bold text-rpg-text-dimmed shadow-lg backdrop-blur md:px-3 md:text-[10px]"
       >
-        World Atlas · {trees.length} Realm{trees.length === 1 ? "" : "s"} ·{" "}
+        World Tree · {trees.length} Tree{trees.length === 1 ? "" : "s"} ·{" "}
         {landmarks.reduce(
           (total, landmark) => total + landmark.stats.masteredCount,
           0
@@ -1470,7 +1511,7 @@ function AtlasView({
         className="absolute right-4 top-4 z-20 flex items-center rounded-lg border border-rpg-border bg-rpg-panel/90 p-0.5 shadow-lg backdrop-blur"
       >
         <button className="px-2.5 py-1.5 rounded-md text-[10px] font-bold bg-rpg-accent/15 text-rpg-accent">
-          Atlas
+          World Tree
         </button>
         <button
           onClick={onShowGrid}
@@ -1559,7 +1600,7 @@ function AtlasView({
           className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-[10px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover transition"
         >
           <Maximize2 className="h-3.5 w-3.5" />
-          Fit Atlas
+          Fit World Tree
         </button>
         <button
           onClick={() => {
@@ -1616,7 +1657,7 @@ function AtlasView({
               Rusty <b className="text-amber-300">{selected.stats.rustyCount}</b>
             </span>
             <span className="rounded-md border border-rpg-border bg-rpg-panel/50 px-1.5 py-1 text-rpg-text-dimmed">
-              In Realm{" "}
+              In Tree{" "}
               <b className="font-mono text-rpg-text">
                 <RealmTimeTimer
                   key={selected.stats.timeSpentMs}
@@ -1667,7 +1708,7 @@ function AtlasView({
             onClick={() => onEnterTree(selected.tree.id)}
             className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-3 py-2 text-[11px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
           >
-            Enter Realm
+            Enter Tree
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
 
@@ -1686,7 +1727,7 @@ function AtlasView({
             <button
               onClick={() => {
                 const title = window.prompt(
-                  "Rename realm",
+                  "Rename tree",
                   selected.tree.title
                 );
                 if (title?.trim() && title.trim() !== selected.tree.title) {

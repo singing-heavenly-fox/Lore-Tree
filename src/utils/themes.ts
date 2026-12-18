@@ -68,19 +68,21 @@ export const THEMES: ThemeDefinition[] = [
   {
     id: "obsidian-gold",
     name: "Obsidian Gold",
-    description: "Warm gold accents over deep obsidian shadows.",
+    description: "Vivid gold and electric cyan over a neutral obsidian void.",
     cost: 300,
-    swatches: ["#fbbf24", "#f59e0b"],
+    swatches: ["#ffd60a", "#22d3ee"],
     variables: variables({
-      "--color-rpg-bg": "#100e09",
-      "--color-rpg-panel": "#17130b",
-      "--color-rpg-panel-hover": "#221c10",
-      "--color-rpg-border": "#3a2f1a",
-      "--color-rpg-border-hover": "#5a4722",
-      "--color-rpg-accent": "#fbbf24",
-      "--color-rpg-accent-glow": "rgba(251, 191, 36, 0.16)",
-      "--color-rpg-success": "#f59e0b",
-      "--color-rpg-success-glow": "rgba(245, 158, 11, 0.16)",
+      "--color-rpg-bg": "#050507",
+      "--color-rpg-panel": "#0d0d12",
+      "--color-rpg-panel-hover": "#16161d",
+      "--color-rpg-border": "#2b2b36",
+      "--color-rpg-border-hover": "#4a4a5a",
+      "--color-rpg-accent": "#ffd60a",
+      "--color-rpg-accent-glow": "rgba(255, 214, 10, 0.2)",
+      "--color-rpg-success": "#22d3ee",
+      "--color-rpg-success-glow": "rgba(34, 211, 238, 0.16)",
+      "--color-rpg-warning": "#fb7185",
+      "--color-rpg-warning-glow": "rgba(251, 113, 133, 0.16)",
     }),
   },
   {
@@ -373,8 +375,8 @@ export const THEMES: ThemeDefinition[] = [
   },
   {
     id: "sunken-relic",
-    name: "Sunken Relic",
-    description: "Amber treasure glowing in deep tidal teal.",
+    name: "Sunken Root",
+    description: "Amber roots glowing in deep tidal teal.",
     cost: 3600,
     swatches: ["#f59e0b", "#14b8a6"],
     variables: variables({
@@ -482,6 +484,35 @@ export const THEMES: ThemeDefinition[] = [
 ];
 
 export const DEFAULT_THEME_ID: ThemeId = "default";
+
+export type ThemeMode = "dark" | "light";
+
+function hexLuminance(hex: string): number {
+  const clean = hex.trim().replace("#", "");
+  const expanded =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map((char) => char + char)
+          .join("")
+      : clean;
+  if (expanded.length !== 6) return 0;
+
+  const channels = [0, 2, 4].map((offset) => {
+    const value = parseInt(expanded.slice(offset, offset + 2), 16) / 255;
+    return value <= 0.03928
+      ? value / 12.92
+      : ((value + 0.055) / 1.055) ** 2.4;
+  });
+
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+/** Dark vs light is derived from the theme background, never hardcoded. */
+export function getThemeMode(theme: ThemeDefinition): ThemeMode {
+  const background = theme.variables["--color-rpg-bg"] ?? "#0b0f19";
+  return hexLuminance(background) > 0.42 ? "light" : "dark";
+}
 
 const THEME_BY_ID = new Map<string, ThemeDefinition>(
   THEMES.map((theme) => [theme.id, theme])

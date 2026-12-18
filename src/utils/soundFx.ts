@@ -7,6 +7,8 @@ import {
 const MUTE_STORAGE_KEY = "loretree-sound-muted";
 
 let audioContext: AudioContext | null = null;
+let sharedMasterBus: { input: GainNode; analyser: AnalyserNode } | null =
+  null;
 
 export function isSoundMuted(): boolean {
   try {
@@ -27,6 +29,37 @@ export function setSoundMuted(muted: boolean): void {
 
 export function getSharedAudioContext(): AudioContext | null {
   return getAudioContext();
+}
+
+/**
+ * Shared read-only analyser for music + ambience. The signal still reaches
+ * the destination unchanged; an AnalyserNode only taps a copy.
+ */
+export function getSharedAnalyser(): AnalyserNode | null {
+  if (sharedMasterBus) return sharedMasterBus.analyser;
+  const context = getAudioContext();
+  if (!context) return null;
+  return ensureSharedMasterBus(context).analyser;
+}
+
+function ensureSharedMasterBus(context: AudioContext): {
+  input: GainNode;
+  analyser: AnalyserNode;
+} {
+  if (!sharedMasterBus) {
+    const input = context.createGain();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 64;
+    analyser.smoothingTimeConstant = 0.82;
+    input.connect(analyser);
+    analyser.connect(context.destination);
+    sharedMasterBus = { input, analyser };
+  }
+  return sharedMasterBus;
+}
+
+export function getSharedMasterInput(context: AudioContext): GainNode {
+  return ensureSharedMasterBus(context).input;
 }
 
 function getAudioContext(): AudioContext | null {
@@ -605,7 +638,7 @@ function ensureSoundscapeGraph(context: AudioContext): void {
 
   soundscapeMaster = context.createGain();
   soundscapeMaster.gain.value = 0.0001;
-  soundscapeMaster.connect(context.destination);
+  soundscapeMaster.connect(getSharedMasterInput(context));
 
   const convolver = context.createConvolver();
   convolver.buffer = createReverbImpulse(context);

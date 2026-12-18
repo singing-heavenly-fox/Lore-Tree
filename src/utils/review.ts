@@ -20,3 +20,26 @@ export function isNodeRusty(node: SkillNode): boolean {
     getReviewIntervalDays(node) * DAY_MS
   );
 }
+
+/** Mastered/completed skills closest to their next rusty threshold. */
+export function getDecayForecast(
+  nodes: SkillNode[],
+  limit = 4
+): { node: SkillNode; daysLeft: number }[] {
+  const now = Date.now();
+  return nodes
+    .filter(
+      (node) =>
+        (node.status === "Completed" || node.mastered === true) &&
+        typeof node.lastReviewedAt === "number"
+    )
+    .map((node) => ({
+      node,
+      daysLeft:
+        getReviewIntervalDays(node) -
+        (now - (node.lastReviewedAt ?? now)) / DAY_MS,
+    }))
+    .filter((entry) => entry.daysLeft > 0)
+    .sort((a, b) => a.daysLeft - b.daysLeft)
+    .slice(0, limit);
+}

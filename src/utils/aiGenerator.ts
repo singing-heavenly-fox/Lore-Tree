@@ -1696,7 +1696,7 @@ function normalizeRecallCards(value: unknown): RecallCard[] {
       : [];
 
   if (rawCards.length !== 3) {
-    throw new Error("Gemini did not return exactly 3 recall cards.");
+    throw new Error("Gemini did not return exactly 3 Memory Leaves.");
   }
 
   return rawCards.map((raw, index) => {

@@ -750,18 +750,21 @@ function CanvasAtmosphere({
         context.strokeStyle = primary;
         context.lineWidth = 0.6;
         context.shadowBlur = 0;
+        const maxDistanceSq = 95 * 95;
+        context.beginPath();
         for (let first = 0; first < particles.length; first += 1) {
           for (let second = first + 1; second < particles.length; second += 1) {
             const a = particles[first];
             const b = particles[second];
-            const distance = Math.hypot(a.x - b.x, a.y - b.y);
-            if (distance > 95) continue;
-            context.beginPath();
+            const dx = a.x - b.x;
+            const dy = a.y - b.y;
+            if (dx * dx + dy * dy > maxDistanceSq) continue;
             context.moveTo(a.x, a.y);
             context.lineTo(b.x, b.y);
-            context.stroke();
           }
         }
+        // One stroke for every segment is much cheaper than one per pair.
+        context.stroke();
       }
 
       frame = requestAnimationFrame(draw);

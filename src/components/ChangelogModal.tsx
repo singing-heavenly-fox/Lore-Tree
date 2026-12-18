@@ -16,7 +16,7 @@ export default function ChangelogModal({
   if (!isOpen) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-rpg-bg/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
 
       <div className="relative flex h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0">

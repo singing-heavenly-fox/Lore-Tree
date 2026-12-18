@@ -41,7 +41,6 @@ import {
   isOnlyYouTubePlaylistUrl,
   parseYouTubePlaylistUrl,
 } from "../utils/youtube";
-import { extractPdfText } from "../utils/pdf";
 
 interface GenerateModalProps {
   isOpen: boolean;
@@ -104,6 +103,7 @@ export default function GenerateModal({
     setPdfBusy(true);
     setError("");
     try {
+      const { extractPdfText } = await import("../utils/pdf");
       const text = await extractPdfText(file);
       if (!text.trim()) {
         throw new Error("No selectable text was found in that PDF.");
@@ -233,7 +233,7 @@ export default function GenerateModal({
   return createPortal(
     <div className="fixed inset-0 z-[60]">
       <div
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+        className="absolute inset-0 bg-rpg-bg/70 backdrop-blur-sm"
         onClick={onClose}
       />
       <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[620px] max-w-[calc(100vw-2rem)] max-h-[85vh] rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl flex flex-col max-md:left-0 max-md:top-0 max-md:h-[100dvh] max-md:max-h-none max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:rounded-none max-md:border-0">

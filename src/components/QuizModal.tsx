@@ -10,6 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { SkillNode, SkillTree } from "../types/tree";
+import GeometricPatternLayer from "./GeometricPatternLayer";
 import {
   generateBossQuiz,
   generateNodeQuiz,
@@ -130,11 +131,17 @@ export default function QuizModal({
   return createPortal(
     <div className="fixed inset-0 z-[80]">
       <div
-        className="absolute inset-0 bg-black/80 backdrop-blur-sm cursor-pointer"
+        className="absolute inset-0 bg-rpg-bg/80 backdrop-blur-sm cursor-pointer"
         onClick={onClose}
       />
       <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] max-w-[calc(100vw-2rem)] max-h-[88vh] rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl flex flex-col">
-        <div className="p-4 border-b border-rpg-border flex items-center justify-between gap-3">
+        <div className="relative isolate flex items-center justify-between gap-3 overflow-hidden border-b border-rpg-border p-4">
+          <GeometricPatternLayer
+            variant="low-poly-facets"
+            intensity="subtle"
+            scale={1.2}
+            className="geo-strong -z-10"
+          />
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-warning/40 bg-rpg-warning/10 text-rpg-warning">
               <Swords className="h-5 w-5" />
@@ -271,7 +278,7 @@ export default function QuizModal({
                 <p className="text-[10px] text-rpg-text-dimmed mt-1">
                   {passed
                     ? isBoss
-                      ? "Final Boss defeated! A Mastery Relic and +300 bonus XP are awarded once per prestige level."
+                      ? "Final Boss defeated! A Mastery Seed and +300 bonus XP are awarded once per prestige level."
                       : "This node is marked complete and mastered, with +50% bonus XP."
                     : `Score at least ${requiredScore} out of ${quiz.length} to pass.`}
                 </p>

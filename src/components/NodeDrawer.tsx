@@ -52,6 +52,7 @@ import NotesPreview from "./notes/NotesPreview";
 import NotesGuide from "./notes/NotesGuide";
 import PortalPopover from "./notes/PortalPopover";
 import FocusTimerControl from "./FocusTimerControl";
+import GeometricPatternLayer from "./GeometricPatternLayer";
 import {
   handleNotesKeyDown,
   loadNotesPrefs,
@@ -165,6 +166,7 @@ interface StudyLayout {
   stackedRatio: number;
   videoZoom: number;
   videoPan: VideoPan;
+  timerDisplay: "digital" | "dial";
 }
 
 const STUDY_LAYOUT_KEY = "loretree-study-layout";
@@ -206,6 +208,7 @@ function loadStudyLayout(): StudyLayout {
     stackedRatio: 55,
     videoZoom: 1,
     videoPan: { x: 0, y: 0, enabled: false },
+    timerDisplay: "digital",
   };
 
   try {
@@ -298,6 +301,7 @@ function loadStudyLayout(): StudyLayout {
         ),
         enabled: rawPan.enabled === true,
       },
+      timerDisplay: parsed.timerDisplay === "dial" ? "dial" : "digital",
     };
   } catch {
     return fallback;
@@ -391,14 +395,21 @@ export default function NodeDrawer({
     useState<FeynmanFeedback | null>(null);
 
   const [studyLayout, setStudyLayout] = useState<StudyLayout>(loadStudyLayout);
-  const {
-    layoutMode,
-    splitRatio,
-    stackedRatio,
-    videoZoom,
-    videoPan,
-  } = studyLayout;
+  const { layoutMode, splitRatio, stackedRatio } = studyLayout;
+  // Video zoom is per NodeDrawer instance, never shared through the saved
+  // study-layout preference. Minimizing keeps the instance mounted, closing
+  // unmounts it and therefore resets the zoom.
+  const [videoView, setVideoView] = useState<{
+    zoom: number;
+    pan: VideoPan;
+  }>({
+    zoom: 1,
+    pan: { x: 0, y: 0, enabled: false },
+  });
+  const videoZoom = videoView.zoom;
+  const videoPan = videoView.pan;
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const videoFrameRef = useRef<HTMLDivElement>(null);
   const [floatRect, setFloatRect] = useState({
@@ -616,27 +627,23 @@ export default function NodeDrawer({
 
   const applyZoom = (nextZoom: number) => {
     const rect = videoFrameRef.current?.getBoundingClientRect();
-    setStudyLayout((previous) => {
+    setVideoView((previous) => {
       const safe = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
-      if (safe === previous.videoZoom) return previous;
+      if (safe === previous.zoom) return previous;
 
       const width = rect?.width ?? 0;
       const height = rect?.height ?? 0;
-      const anchorX = width / 2;
-      const anchorY = height / 2;
-      const ratio = safe / previous.videoZoom;
-      let x = anchorX - (anchorX - previous.videoPan.x) * ratio;
-      let y = anchorY - (anchorY - previous.videoPan.y) * ratio;
+      const maxX = (width / 2) * (safe - 1);
+      const maxY = (height / 2) * (safe - 1);
 
-      if (width > 0) x = clamp(x, width * (1 - safe), 0);
-      else x = 0;
-      if (height > 0) y = clamp(y, height * (1 - safe), 0);
-      else y = 0;
+      // With a centered transform origin the visual center stays put; only
+      // stale pan offsets need clamping.
+      const x = width > 0 ? clamp(previous.pan.x, -maxX, maxX) : 0;
+      const y = height > 0 ? clamp(previous.pan.y, -maxY, maxY) : 0;
 
       return {
-        ...previous,
-        videoZoom: safe,
-        videoPan: { ...previous.videoPan, x, y },
+        zoom: safe,
+        pan: { ...previous.pan, x, y },
       };
     });
   };
@@ -646,30 +653,32 @@ export default function NodeDrawer({
     if (!rect) return;
     const pointX = clientX - rect.left;
     const pointY = clientY - rect.top;
+    const centerX = rect.width / 2;
+    const centerY = rect.height / 2;
 
-    setStudyLayout((previous) => {
-      const nextZoom =
-        previous.videoZoom <= 1 ? 2.5 : previous.videoZoom;
+    setVideoView((previous) => {
+      const nextZoom = previous.zoom <= 1 ? 2.5 : previous.zoom;
       let x: number;
       let y: number;
 
-      if (previous.videoZoom <= 1) {
+      if (previous.zoom <= 1) {
         // Keep the clicked point under the cursor while zooming in.
-        x = pointX - pointX * nextZoom;
-        y = pointY - pointY * nextZoom;
+        x = previous.pan.x + (previous.zoom - nextZoom) * (pointX - centerX);
+        y = previous.pan.y + (previous.zoom - nextZoom) * (pointY - centerY);
       } else {
         // Center the clicked point at the current zoom.
-        x = rect.width / 2 - pointX * nextZoom;
-        y = rect.height / 2 - pointY * nextZoom;
+        x = -nextZoom * (pointX - centerX);
+        y = -nextZoom * (pointY - centerY);
       }
 
-      x = clamp(x, rect.width * (1 - nextZoom), 0);
-      y = clamp(y, rect.height * (1 - nextZoom), 0);
+      const maxX = centerX * (nextZoom - 1);
+      const maxY = centerY * (nextZoom - 1);
+      x = clamp(x, -maxX, maxX);
+      y = clamp(y, -maxY, maxY);
 
       return {
-        ...previous,
-        videoZoom: nextZoom,
-        videoPan: { ...previous.videoPan, x, y },
+        zoom: nextZoom,
+        pan: { ...previous.pan, x, y },
       };
     });
   };
@@ -709,11 +718,11 @@ export default function NodeDrawer({
       panMovedRef.current = true;
     }
 
-    const minX = rect.width * (1 - panStart.zoom);
-    const minY = rect.height * (1 - panStart.zoom);
+    const maxX = (rect.width / 2) * (panStart.zoom - 1);
+    const maxY = (rect.height / 2) * (panStart.zoom - 1);
     const next = {
-      x: clamp(panStart.panX + dx, minX, 0),
-      y: clamp(panStart.panY + dy, minY, 0),
+      x: clamp(panStart.panX + dx, -maxX, maxX),
+      y: clamp(panStart.panY + dy, -maxY, maxY),
     };
     livePanRef.current = next;
     setLivePan(next);
@@ -731,8 +740,11 @@ export default function NodeDrawer({
     isPanningRef.current = false;
 
     if (livePanRef.current) {
-      // One storage write per completed drag instead of per pointermove.
-      updateLayout({ videoPan: { ...videoPan, ...livePanRef.current } });
+      // One state write per completed drag instead of per pointermove.
+      setVideoView((previous) => ({
+        ...previous,
+        pan: { ...previous.pan, ...livePanRef.current },
+      }));
       livePanRef.current = null;
       setLivePan(null);
     } else if (
@@ -757,28 +769,30 @@ export default function NodeDrawer({
       const cursorY = event.clientY - rect.top;
       const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
 
-      setStudyLayout((previous) => {
+      setVideoView((previous) => {
         const nextZoom = clamp(
-          previous.videoZoom * factor,
+          previous.zoom * factor,
           MIN_ZOOM,
           MAX_ZOOM
         );
-        if (nextZoom === previous.videoZoom) return previous;
-        const ratio = nextZoom / previous.videoZoom;
+        if (nextZoom === previous.zoom) return previous;
+        const centerX = rect.width / 2;
+        const centerY = rect.height / 2;
+        const maxX = centerX * (nextZoom - 1);
+        const maxY = centerY * (nextZoom - 1);
         const x = clamp(
-          cursorX - (cursorX - previous.videoPan.x) * ratio,
-          rect.width * (1 - nextZoom),
-          0
+          previous.pan.x + (previous.zoom - nextZoom) * (cursorX - centerX),
+          -maxX,
+          maxX
         );
         const y = clamp(
-          cursorY - (cursorY - previous.videoPan.y) * ratio,
-          rect.height * (1 - nextZoom),
-          0
+          previous.pan.y + (previous.zoom - nextZoom) * (cursorY - centerY),
+          -maxY,
+          maxY
         );
         return {
-          ...previous,
-          videoZoom: nextZoom,
-          videoPan: { ...previous.videoPan, x, y },
+          zoom: nextZoom,
+          pan: { ...previous.pan, x, y },
         };
       });
     };
@@ -947,7 +961,7 @@ export default function NodeDrawer({
       setOpenAnswers({});
     } catch (err) {
       setRecallError(
-        err instanceof Error ? err.message : "Could not generate recall cards."
+        err instanceof Error ? err.message : "Could not generate Memory Leaves."
       );
     } finally {
       setRecallLoading(false);
@@ -986,7 +1000,7 @@ export default function NodeDrawer({
   return createPortal(
     <div
       aria-hidden={isMinimized}
-      className={`fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 transition-opacity duration-200 max-md:p-0 ${
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-rpg-bg/70 backdrop-blur-sm p-4 transition-opacity duration-200 max-md:p-0 ${
         isMinimized
           ? "pointer-events-none invisible opacity-0"
           : "visible opacity-100"
@@ -997,7 +1011,13 @@ export default function NodeDrawer({
         onClick={isMinimized ? undefined : onClose}
       />
 
-      <div className="relative box-border flex h-[88vh] max-h-[880px] w-full min-w-0 max-w-6xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 md:h-[88vh] md:max-h-[860px] md:w-[90vw] md:max-w-[1360px]">
+      <div className="relative isolate box-border flex h-[88vh] max-h-[880px] w-full min-w-0 max-w-6xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 md:h-[88vh] md:max-h-[860px] md:w-[90vw] md:max-w-[1360px]">
+        <GeometricPatternLayer
+          variant="low-poly-facets"
+          intensity="subtle"
+          scale={0.8}
+          className="geo-strong pointer-events-none absolute inset-0 -z-10"
+        />
         {/* Compact header */}
         <div className="flex shrink-0 items-center gap-3 border-b border-rpg-border px-4 py-2.5 sm:px-6 md:py-2">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -1144,7 +1164,7 @@ export default function NodeDrawer({
                 {watchOpen && (
                   <div
                     ref={videoFrameRef}
-                    className={`relative w-full overflow-hidden bg-black ${
+                    className={`relative w-full overflow-hidden bg-rpg-bg ${
                       stackedMode
                         ? "min-h-0 flex-1"
                         : "aspect-video min-h-[200px] w-full shrink-0 max-h-[calc(100%-120px)]"
@@ -1166,7 +1186,7 @@ export default function NodeDrawer({
                             ? "none"
                             : "auto",
                         transform: `translate(${displayPan.x}px, ${displayPan.y}px) scale(${videoZoom})`,
-                        transformOrigin: "0 0",
+                        transformOrigin: "center center",
                       }}
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                       allowFullScreen
@@ -1274,19 +1294,23 @@ export default function NodeDrawer({
                         onResume={onResumeFocusTimer}
                         onReset={onResetFocusTimer}
                         minutesStudied={node.minutesStudied ?? 0}
+                        timerDisplay={studyLayout.timerDisplay}
+                        onTimerDisplayChange={(mode) =>
+                          updateLayout({ timerDisplay: mode })
+                        }
                       />
 
 
-                      <div className="ml-auto flex flex-wrap items-center gap-1">
+                      <div className="flex w-full flex-wrap items-center gap-1 md:ml-auto md:w-auto">
                         <button
                           onClick={() => setVideoSourceOpen(true)}
-                          className="flex min-h-[32px] items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+                          className="flex h-8 items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
                         >
                           <Link className="h-3 w-3" />
                           Source
                         </button>
 
-                        <div className="flex items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-1.5 py-1">
+                        <div className="flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-1.5 py-1 md:flex-none">
                           <ZoomIn className="h-3 w-3 shrink-0 text-rpg-text-dimmed" />
                           <input
                             type="range"
@@ -1298,7 +1322,7 @@ export default function NodeDrawer({
                               applyZoom(Number(event.target.value))
                             }
                             aria-label="Video zoom"
-                            className="h-1 w-20 cursor-pointer"
+                            className="h-1 min-w-0 flex-1 cursor-pointer md:w-20 md:flex-none"
                             style={{ accentColor: "var(--color-rpg-accent)" }}
                           />
                           <span className="w-9 shrink-0 text-right font-mono text-[9px] font-bold text-rpg-accent">
@@ -1312,26 +1336,27 @@ export default function NodeDrawer({
                             setPlayerReloadKey((key) => key + 1);
                           }}
                           title="Reload player at current time"
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed transition hover:text-rpg-text"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed transition hover:text-rpg-text md:h-7 md:w-7"
                         >
                           <RefreshCw className="h-3 w-3" />
                         </button>
 
                         <button
                           onClick={() =>
-                            updateLayout({
-                              videoPan: {
-                                ...videoPan,
-                                enabled: !videoPan.enabled,
+                            setVideoView((previous) => ({
+                              ...previous,
+                              pan: {
+                                ...previous.pan,
+                                enabled: !previous.pan.enabled,
                               },
-                            })
+                            }))
                           }
                           title={
                             videoPan.enabled
                               ? "Hand/Pan mode on: drag to pan, wheel to zoom"
                               : "Enable Hand/Pan mode"
                           }
-                          className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                          className={`flex h-8 w-8 items-center justify-center rounded-lg border transition md:h-7 md:w-7 ${
                             videoPan.enabled
                               ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
                               : "border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed hover:text-rpg-text"
@@ -1350,9 +1375,10 @@ export default function NodeDrawer({
                           <div className="flex items-center gap-0.5 rounded-lg border border-rpg-border bg-rpg-panel/40 p-0.5">
                             <button
                               onClick={() =>
-                                updateLayout({
-                                  videoPan: { ...videoPan, x: 0, y: 0 },
-                                })
+                                setVideoView((previous) => ({
+                                  ...previous,
+                                  pan: { ...previous.pan, x: 0, y: 0 },
+                                }))
                               }
                               className="rounded-md px-1.5 py-1 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
                             >
@@ -1360,10 +1386,10 @@ export default function NodeDrawer({
                             </button>
                             <button
                               onClick={() =>
-                                updateLayout({
-                                  videoZoom: 1,
-                                  videoPan: { ...videoPan, x: 0, y: 0 },
-                                })
+                                setVideoView((previous) => ({
+                                  zoom: 1,
+                                  pan: { ...previous.pan, x: 0, y: 0 },
+                                }))
                               }
                               className="rounded-md px-1.5 py-1 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
                             >
@@ -1372,40 +1398,82 @@ export default function NodeDrawer({
                           </div>
                         )}
 
-                        <div className="hidden items-center gap-0.5 rounded-lg border border-rpg-border bg-rpg-panel/40 p-0.5 md:flex">
-                          {(
-                            [
-                              { id: "balanced", label: "Balanced" },
-                              { id: "theater", label: "Theater" },
-                              { id: "cinema", label: "Cinema" },
-                              { id: "float", label: "Float" },
-                            ] as const
-                          ).map((mode) => (
-                            <button
-                              key={mode.id}
-                              onClick={() => {
-                                if (mode.id === "float") {
-                                  enterFloatMode();
-                                  return;
-                                }
-                                updateLayout({
-                                  layoutMode: mode.id,
-                                  ...(mode.id === "balanced"
-                                    ? { splitRatio: 55 }
-                                    : mode.id === "theater"
-                                      ? { splitRatio: 72 }
-                                      : {}),
-                                });
-                              }}
-                              className={`rounded-md px-1.5 py-1 text-[9px] font-bold transition ${
-                                layoutMode === mode.id
-                                  ? "bg-rpg-accent/15 text-rpg-accent"
-                                  : "text-rpg-text-dimmed hover:text-rpg-text"
+                        <div className="relative hidden md:block">
+                          <button
+                            onClick={() =>
+                              setLayoutMenuOpen((open) => !open)
+                            }
+                            aria-haspopup="listbox"
+                            aria-expanded={layoutMenuOpen}
+                            className="flex items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed transition hover:border-rpg-accent/40 hover:text-rpg-text"
+                          >
+                            {layoutMode === "balanced"
+                              ? "Balanced"
+                              : layoutMode === "theater"
+                                ? "Theater"
+                                : layoutMode === "cinema"
+                                  ? "Cinema"
+                                  : "Float"}
+                            <ChevronDown
+                              className={`h-3 w-3 transition-transform duration-150 ${
+                                layoutMenuOpen ? "rotate-180" : ""
                               }`}
-                            >
-                              {mode.label}
-                            </button>
-                          ))}
+                            />
+                          </button>
+
+                          {layoutMenuOpen && (
+                            <>
+                              <div
+                                className="fixed inset-0 z-40"
+                                onClick={() => setLayoutMenuOpen(false)}
+                              />
+                              <div
+                                role="listbox"
+                                aria-label="Study layout"
+                                className="dropdown-pop absolute bottom-full right-0 z-50 mb-1 w-[148px] rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl"
+                              >
+                                {(
+                                  [
+                                    { id: "balanced", label: "Balanced" },
+                                    { id: "theater", label: "Theater" },
+                                    { id: "cinema", label: "Cinema" },
+                                    { id: "float", label: "Float" },
+                                  ] as const
+                                ).map((mode) => (
+                                  <button
+                                    key={mode.id}
+                                    role="option"
+                                    aria-selected={layoutMode === mode.id}
+                                    onClick={() => {
+                                      setLayoutMenuOpen(false);
+                                      if (mode.id === "float") {
+                                        enterFloatMode();
+                                        return;
+                                      }
+                                      updateLayout({
+                                        layoutMode: mode.id,
+                                        ...(mode.id === "balanced"
+                                          ? { splitRatio: 55 }
+                                          : mode.id === "theater"
+                                            ? { splitRatio: 72 }
+                                            : {}),
+                                      });
+                                    }}
+                                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[9px] font-bold transition-colors ${
+                                      layoutMode === mode.id
+                                        ? "bg-rpg-accent/15 text-rpg-accent"
+                                        : "text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+                                    }`}
+                                  >
+                                    {mode.label}
+                                    {layoutMode === mode.id && (
+                                      <Check className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                ))}
+                              </div>
+                            </>
+                          )}
                         </div>
 
                         {cinemaMode && (
@@ -1464,6 +1532,10 @@ export default function NodeDrawer({
                     onResume={onResumeFocusTimer}
                     onReset={onResetFocusTimer}
                     minutesStudied={node.minutesStudied ?? 0}
+                    timerDisplay={studyLayout.timerDisplay}
+                    onTimerDisplayChange={(mode) =>
+                      updateLayout({ timerDisplay: mode })
+                    }
                   />
                 </div>
               </div>
@@ -1629,7 +1701,7 @@ export default function NodeDrawer({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-rpg-text">
                   <Brain className="h-4 w-4 text-rpg-accent" />
-                  AI Active Recall
+                  AI Active Memory
                 </div>
                 <span className="text-[9px] uppercase tracking-wider text-rpg-text-dimmed">
                   Gemini
@@ -1659,7 +1731,7 @@ export default function NodeDrawer({
                   ) : (
                     <PlayCircle className="h-3.5 w-3.5" />
                   )}
-                  Video Cards
+                  Video Leaves
                 </button>
                 <button
                   onClick={() => void handleGenerateRecallCards("notes")}
@@ -1676,7 +1748,7 @@ export default function NodeDrawer({
                   ) : (
                     <Brain className="h-3.5 w-3.5" />
                   )}
-                  Note Cards
+                  Note Leaves
                 </button>
                 <button
                   onClick={() => {
@@ -1836,7 +1908,7 @@ export default function NodeDrawer({
                     id: "subquests",
                     label: `Sub-Quests (${(node.subQuests ?? []).length})`,
                   },
-                  { id: "recall", label: "AI Recall" },
+                  { id: "recall", label: "AI Memory" },
                   { id: "links", label: `Links (${node.links.length})` },
                 ] as const
               ).map((tab) => (
@@ -2169,20 +2241,12 @@ export default function NodeDrawer({
         </div>
 
         {/* Horizontal action footer */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-rpg-border bg-rpg-panel/80 px-4 py-2.5 backdrop-blur sm:px-6 md:py-2">
-          <button
-            onClick={onDeleteSkill}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red/30 bg-red/5 text-[11px] font-medium text-red-400 hover:bg-red/10 hover:border-red/50 transition"
-          >
-            <Trash2 className="h-4 w-4" />
-            Delete Node
-          </button>
-
-          <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex shrink-0 flex-col gap-2 border-t border-rpg-border bg-rpg-panel/80 px-4 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] backdrop-blur sm:px-6 md:flex-row md:items-center md:justify-between md:py-2 md:pb-2">
+          <div className="flex flex-col gap-2 md:order-2 md:flex-row md:flex-wrap md:items-center md:justify-end">
             {isRusty && (
               <button
                 onClick={onReforge}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-400/40 bg-amber-400/10 text-[11px] font-bold text-amber-300 hover:bg-amber-400/20 hover:border-amber-400/60 transition"
+                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[11px] font-bold text-amber-300 transition hover:border-amber-400/60 hover:bg-amber-400/20 md:min-h-0 md:w-auto"
               >
                 <Zap className="h-4 w-4" />
                 Reforge
@@ -2197,12 +2261,14 @@ export default function NodeDrawer({
                 node.status === "Completed") && (
                 <button
                   onClick={onChallenge}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[11px] font-bold text-rpg-warning hover:bg-rpg-warning/20 hover:border-rpg-warning/60 transition"
+                  className="flex min-h-[44px] w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 px-3 py-2 text-[11px] font-bold text-rpg-warning transition hover:border-rpg-warning/60 hover:bg-rpg-warning/20 md:min-h-0 md:w-auto md:flex-nowrap"
                 >
-                  <Zap className="h-4 w-4" />
-                  {node.isBoss ? "Challenge Final Boss" : "Challenge Node"}
+                  <Zap className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0">
+                    {node.isBoss ? "Challenge Final Boss" : "Challenge Node"}
+                  </span>
                   <span className="text-[9px] font-medium opacity-80">
-                    {node.isBoss ? "+300 XP Relic" : "+50% Bonus XP"}
+                    {node.isBoss ? "+300 XP Seed" : "+50% Bonus XP"}
                   </span>
                 </button>
               )}
@@ -2210,7 +2276,7 @@ export default function NodeDrawer({
             <button
               onClick={onMarkComplete}
               disabled={isCompleted || isLocked}
-              className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold transition-all disabled:cursor-not-allowed disabled:opacity-40 md:min-h-0 md:w-auto ${
                 isCompleted || isLocked
                   ? "bg-rpg-panel border border-rpg-border text-rpg-text-dimmed"
                   : "bg-rpg-success/10 border border-rpg-success/50 text-rpg-success shadow-[0_0_20px_rgba(52,211,153,0.2)] hover:bg-rpg-success/20 hover:shadow-[0_0_28px_rgba(52,211,153,0.3)]"
@@ -2234,6 +2300,14 @@ export default function NodeDrawer({
               )}
             </button>
           </div>
+
+          <button
+            onClick={onDeleteSkill}
+            className="order-last flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-red/30 bg-red/5 px-3 py-2 text-[11px] font-medium text-red-400 transition hover:border-red/50 hover:bg-red/10 md:order-1 md:min-h-0 md:w-auto"
+          >
+            <Trash2 className="h-4 w-4" />
+            Delete Node
+          </button>
         </div>
       </div>
     </div>,

@@ -1,10 +1,13 @@
 // Custom RPG-styled node card (Locked / Available / Completed)
 import { memo, type MouseEvent as ReactMouseEvent } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { Crown, ListChecks, Skull } from "lucide-react";
+import { Crown, ListChecks, Lock, Skull } from "lucide-react";
 import type { SkillNode } from "../types/tree";
 import { getFrameStyle } from "../utils/cosmetics";
 import { isNodeRusty } from "../utils/review";
+
+export type FogZone = "explored" | "frontier" | "deep";
+export type TraceRole = "ancestor" | "target" | "next" | null;
 
 interface SkillNodeProps {
   data: {
@@ -13,6 +16,9 @@ interface SkillNodeProps {
     frame?: string;
     activeNode?: boolean;
     activeNodeMinimized?: boolean;
+    fogZone?: FogZone;
+    traceRole?: TraceRole;
+    dissolve?: boolean;
     onContextMenu?: (
       event: ReactMouseEvent<HTMLDivElement>,
       nodeId: string
@@ -52,6 +58,8 @@ const STATUS_CONFIG: Record<
 
 function SkillNode({ data }: SkillNodeProps) {
   const { node } = data;
+  const fogZone = data.fogZone ?? "explored";
+  const traceRole = data.traceRole ?? null;
   const frame = getFrameStyle(data.frame ?? "classic");
   const s = STATUS_CONFIG[node.status];
   const activeNode = data.activeNode === true;
@@ -81,9 +89,9 @@ function SkillNode({ data }: SkillNodeProps) {
   const surfaceTint = isBoss
     ? "var(--color-rpg-warning)"
     : isMastered
-      ? "#fbbf24"
+      ? "var(--accent-warm)"
       : isRusty
-        ? "#fbbf24"
+        ? "var(--accent-warm)"
         : node.status === "Available"
           ? "var(--color-rpg-accent)"
           : node.status === "Completed"
@@ -98,22 +106,50 @@ function SkillNode({ data }: SkillNodeProps) {
     : node.status === "Available"
       ? "shadow-[0_0_12px_var(--color-rpg-accent-glow)]"
       : "";
+  const tier = isBoss
+    ? "boss"
+    : isMastered
+      ? "mastered"
+      : isRusty
+        ? "rusty"
+        : activeNode
+          ? "available"
+          : node.status === "Available"
+            ? "available"
+            : node.status === "Completed"
+              ? "mastered"
+              : "locked";
 
   return (
     <div
       style={nodeStyle}
+      data-status={tier}
+      data-fog={fogZone}
+      data-trace={traceRole ?? "none"}
       onContextMenu={(event) => {
         if (!data.onContextMenu) return;
         event.preventDefault();
         event.stopPropagation();
         data.onContextMenu(event, node.id);
       }}
-      className={`group w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-colors duration-200 ${
+      className={`group isolate w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-colors duration-200 ${
         activeNode
           ? "outline outline-2 outline-offset-2 outline-[color:var(--color-rpg-accent)]"
           : ""
       }`}
     >
+      <span aria-hidden="true" className="trace-ring" />
+      {fogZone !== "explored" && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 -z-10 ${
+            fogZone === "frontier" ? "fog-veil fog-veil--frontier" : "fog-veil"
+          }`}
+        />
+      )}
+      {data.dissolve && <span className="fog-dissolve" aria-hidden="true" />}
+
+
       {frame.runes &&
         ["top-1 left-1", "top-1 right-1 rotate-90", "bottom-1 right-1 rotate-180", "bottom-1 left-1 -rotate-90"].map(
           (position, index) => (
@@ -167,6 +203,17 @@ function SkillNode({ data }: SkillNodeProps) {
         >
           {node.title}
         </h3>
+        {fogZone === "frontier" && (
+          <Lock
+            className="h-3.5 w-3.5 shrink-0 text-rpg-text-dimmed"
+            aria-label="Frontier skill"
+          />
+        )}
+        {traceRole === "next" && node.status === "Locked" && (
+          <span className="shrink-0 rounded-full border border-rpg-warning/50 bg-rpg-warning/10 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-warning">
+            Next Unlock
+          </span>
+        )}
         {activeNode && (
           <span className="flex shrink-0 items-center rounded-full border border-rpg-accent/50 bg-rpg-accent/15 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-accent">
             {activeNodeMinimized ? "Minimized" : "Open"}
@@ -196,9 +243,16 @@ function SkillNode({ data }: SkillNodeProps) {
         )}
       </div>
 
-      <p className="text-[11.5px] text-rpg-text-dimmed mb-3 line-clamp-3 leading-snug">
-        {node.description}
-      </p>
+      {fogZone === "deep" ? (
+        <p className="mb-3 flex items-center gap-1 text-[11.5px] italic leading-snug text-rpg-text-dimmed/80">
+          <Lock className="h-3 w-3 shrink-0" />
+          Shrouded in the mists
+        </p>
+      ) : (
+        <p className="text-[11.5px] text-rpg-text-dimmed mb-3 line-clamp-3 leading-snug">
+          {node.description}
+        </p>
+      )}
 
       <div className="flex items-center justify-between mb-3">
         <span className="text-[10px] font-bold tracking-wider text-rpg-text-dimmed uppercase">

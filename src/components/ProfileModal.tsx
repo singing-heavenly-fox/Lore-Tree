@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import ActivityHeatmap from "./ActivityHeatmap";
 import SigilIcon from "./SigilIcon";
+import GeometricPatternLayer from "./GeometricPatternLayer";
 import type { DailyQuestProgress, Profile } from "../utils/storage";
 import {
   getLevel,
@@ -36,6 +37,7 @@ interface ProfileModalProps {
   dailyQuest: DailyQuestProgress;
   dailyChestReady: boolean;
   onClaimDailyChest: () => void;
+  treeTitles?: Record<string, string>;
 }
 
 function QuestRow({
@@ -89,6 +91,7 @@ export default function ProfileModal({
   dailyQuest,
   dailyChestReady,
   onClaimDailyChest,
+  treeTitles,
 }: ProfileModalProps) {
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const [restoreStatus, setRestoreStatus] = useState<{
@@ -137,7 +140,13 @@ export default function ProfileModal({
 
   const card = (
       <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative w-full max-w-3xl h-[86vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0"}>
-        <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center justify-between gap-3">
+        <div className="relative isolate flex shrink-0 items-center justify-between gap-3 overflow-hidden border-b border-rpg-border px-4 py-3 sm:px-6">
+          <GeometricPatternLayer
+            variant="low-poly-facets"
+            intensity="subtle"
+            scale={1.2}
+            className="geo-strong -z-10"
+          />
           <div className="flex items-center gap-2 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
               <Crown className="h-4 w-4" />
@@ -284,7 +293,7 @@ export default function ProfileModal({
               target={2}
             />
             <QuestRow
-              label="AI Recall check"
+              label="Memory check"
               value={dailyQuest.recall}
               target={1}
             />
@@ -307,16 +316,16 @@ export default function ProfileModal({
             </button>
           </div>
 
-          <ActivityHeatmap profile={profile} />
+          <ActivityHeatmap profile={profile} treeTitles={treeTitles} />
 
           <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-bold text-rpg-text uppercase tracking-wider flex items-center gap-1.5">
                 <Trophy className="h-4 w-4 text-rpg-warning" />
-                Trophy Case
+                Seed Vault
               </h3>
               <span className="text-[10px] text-rpg-text-dimmed">
-                {relics.length} relic{relics.length === 1 ? "" : "s"}
+                {relics.length} seed{relics.length === 1 ? "" : "s"}
               </span>
             </div>
 
@@ -346,7 +355,7 @@ export default function ProfileModal({
               </div>
             ) : (
               <p className="text-[10px] text-rpg-text-dimmed leading-relaxed">
-                Defeat a Capstone Final Boss to earn your first Mastery Relic.
+                Defeat a Capstone Final Boss to earn your first Mastery Seed.
               </p>
             )}
           </div>
@@ -455,7 +464,7 @@ export default function ProfileModal({
   if (embedded) return card;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-rpg-bg/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
       {card}
     </div>,

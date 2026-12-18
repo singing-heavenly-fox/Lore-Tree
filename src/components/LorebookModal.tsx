@@ -14,17 +14,19 @@ import {
   Printer,
   Search,
   Sparkles,
+  Timer,
   Trash2,
   X,
 } from "lucide-react";
 import type { SkillTree } from "../types/tree";
-import { isNodeRusty } from "../utils/review";
+import { isNodeRusty, getDecayForecast } from "../utils/review";
 import { hasSubstantialNotes } from "../utils/tree";
 import { downloadTextFile } from "../utils/download";
 import { renderMarkdown, stripNoteFormatting } from "../utils/markdown";
 import NotesToolbar from "./notes/NotesToolbar";
 import NotesPreview from "./notes/NotesPreview";
 import NotesGuide from "./notes/NotesGuide";
+import GeometricPatternLayer from "./GeometricPatternLayer";
 import PortalPopover from "./notes/PortalPopover";
 import { handleNotesKeyDown, loadNotesPrefs } from "../utils/notes";
 import { formatTimestamp, parseYouTubeUrl } from "../utils/youtube";
@@ -50,7 +52,7 @@ interface LorebookModalProps {
   onClose: () => void;
   onJumpToNode: (nodeId: string) => void;
   onJumpToTimestamp: (nodeId: string, seconds: number) => void;
-  onFinishCram: () => void;
+  onFinishCram: (reviewedCount?: number) => void;
   canEarnReward: boolean;
   onSaveNotes: (nodeId: string, notes: string) => void;
   onAddRecallCard: (
@@ -269,23 +271,29 @@ export default function LorebookModal({
   };
 
   const handleGrade = useCallback(
-    (grade: "again" | "good" | "easy") => {
+    (grade: "again" | "hard" | "good" | "easy") => {
       if (!flipped || !currentCard) return;
 
       setQueue((previous) => {
         if (previous.length === 0) return previous;
         const [card, ...rest] = previous;
-        return grade === "again" ? [...rest, card] : rest;
+        if (grade === "again") return [...rest, card];
+        if (grade === "hard") {
+          // Re-queue a few cards later instead of at the very end.
+          const insertAt = Math.min(3, rest.length);
+          return [...rest.slice(0, insertAt), card, ...rest.slice(insertAt)];
+        }
+        return rest;
       });
       setReviewed((previous) => previous + 1);
       setFlipped(false);
 
-      if (grade !== "again" && queue.length === 1) {
+      if ((grade === "good" || grade === "easy") && queue.length === 1) {
         setComplete(true);
-        onFinishCram();
+        onFinishCram(reviewed + 1);
       }
     },
-    [flipped, currentCard, queue.length, onFinishCram]
+    [flipped, currentCard, queue.length, onFinishCram, reviewed]
   );
 
   useEffect(() => {
@@ -316,8 +324,9 @@ export default function LorebookModal({
 
       if (complete || !flipped) return;
       if (event.key === "1") handleGrade("again");
-      else if (event.key === "2") handleGrade("good");
-      else if (event.key === "3") handleGrade("easy");
+      else if (event.key === "2") handleGrade("hard");
+      else if (event.key === "3") handleGrade("good");
+      else if (event.key === "4") handleGrade("easy");
     };
 
     window.addEventListener("keydown", handleKeyDown);
@@ -419,7 +428,7 @@ export default function LorebookModal({
       }
       setToolMessage({
         tone: "info",
-        text: `Generated ${generated.length} card(s) from this note.`,
+        text: `Generated ${generated.length} Memory Leaf/Leaves from this note.`,
       });
     } catch (error) {
       setToolMessage({
@@ -427,7 +436,7 @@ export default function LorebookModal({
         text:
           error instanceof Error
             ? error.message
-            : "Could not generate cards from this note.",
+            : "Could not generate Memory Leaves from this note.",
       });
     } finally {
       setGeneratingFromNote(false);
@@ -441,7 +450,7 @@ export default function LorebookModal({
     if (nodesWithNotes.length === 0) {
       setToolMessage({
         tone: "error",
-        text: "No nodes have notes to generate cards from.",
+        text: "No nodes have notes to generate Memory Leaves from.",
       });
       return;
     }
@@ -479,7 +488,7 @@ export default function LorebookModal({
       }
       setToolMessage({
         tone: "info",
-        text: `Generated ${generatedCount} card(s) from ${nodesWithNotes.length} note(s).`,
+        text: `Generated ${generatedCount} Memory Leaf/Leaves from ${nodesWithNotes.length} note(s).`,
       });
     } catch (error) {
       setToolMessage({
@@ -562,6 +571,8 @@ export default function LorebookModal({
           )
         );
 
+  const decayForecast = getDecayForecast(tree.nodes);
+
   const currentSourceNode = currentCard
     ? tree.nodes.find((node) => node.id === currentCard.nodeId)
     : null;
@@ -596,14 +607,20 @@ export default function LorebookModal({
 
   const card = (
       <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
-        <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-rpg-border flex items-center justify-between gap-3">
+        <div className="relative isolate flex shrink-0 items-center justify-between gap-3 overflow-hidden border-b border-rpg-border px-4 py-3 sm:px-6">
+          <GeometricPatternLayer
+            variant="low-poly-facets"
+            intensity="subtle"
+            scale={1.2}
+            className="geo-strong -z-10"
+          />
           <div className="flex items-center gap-2 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
               <BookOpen className="h-4 w-4" />
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-rpg-text truncate">
-                Lorebook
+                Grimoire
               </h2>
               <p className="text-[10px] text-rpg-text-dimmed truncate">
                 {tree.title} · notes &amp; cram deck
@@ -637,7 +654,7 @@ export default function LorebookModal({
             {!embedded && (
               <button
                 onClick={onClose}
-                aria-label="Close Lorebook"
+                aria-label="Close Grimoire"
                 className="w-8 h-8 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
               >
                 <X className="h-4 w-4" />
@@ -735,7 +752,7 @@ export default function LorebookModal({
                           </span>
                           <span className="block text-[9px] text-rpg-text-dimmed">
                             {hasNotes ? "Has notes" : "No notes"}
-                            {cardCount > 0 ? ` · ${cardCount} cards` : ""}
+                            {cardCount > 0 ? ` · ${cardCount} Memory Leaves` : ""}
                           </span>
                         </span>
                         {hasNotes && (
@@ -809,7 +826,7 @@ export default function LorebookModal({
                           {selectedNode.title}
                         </h3>
                         <p className="text-[10px] text-rpg-text-dimmed">
-                          {selectedNode.recallCards?.length ?? 0} saved cards
+                          {selectedNode.recallCards?.length ?? 0} saved Memory Leaves
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -828,7 +845,7 @@ export default function LorebookModal({
                           className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[9px] font-bold text-rpg-text hover:bg-rpg-panel-hover transition"
                         >
                           <Plus className="h-3 w-3" />
-                          Manual Card
+                          Manual Leaf
                         </button>
                         <button
                           onClick={() => void generateFromNote()}
@@ -848,7 +865,7 @@ export default function LorebookModal({
                           ) : (
                             <Sparkles className="h-3 w-3" />
                           )}
-                          Generate Cards
+                          Generate Memory Leaves
                         </button>
                       </div>
                     </div>
@@ -963,7 +980,7 @@ export default function LorebookModal({
                       >
                         <span className="flex items-center gap-1.5 text-[10px] font-bold text-rpg-text">
                           <Layers className="h-3.5 w-3.5 text-rpg-accent" />
-                          Saved Cards
+                          Saved Memory Leaves
                         </span>
                         <span className="flex items-center gap-2 text-[9px] text-rpg-text-dimmed">
                           Video: {selectedVideoCards} · Notes: {selectedNoteCards}
@@ -1210,6 +1227,33 @@ export default function LorebookModal({
               </div>
             </div>
 
+            {decayForecast.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Decay Forecast
+                </span>
+                {decayForecast.map(({ node, daysLeft }) => (
+                  <button
+                    key={node.id}
+                    onClick={() => onJumpToNode(node.id)}
+                    title={`${node.title} becomes rusty in about ${Math.max(
+                      1,
+                      Math.ceil(daysLeft)
+                    )} day(s)`}
+                    className="flex items-center gap-1 rounded-full border border-rpg-warning/30 bg-rpg-warning/5 px-2 py-0.5 text-[8px] font-bold text-rpg-warning transition hover:bg-rpg-warning/15"
+                  >
+                    <Timer className="h-2.5 w-2.5 shrink-0" />
+                    <span className="max-w-[110px] truncate">
+                      {node.title}
+                    </span>
+                    <span className="text-rpg-text-dimmed">
+                      {Math.max(1, Math.ceil(daysLeft))}d
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="flex-1 min-h-[240px] flex items-center justify-center">
               {complete ? (
                 <div className="flex flex-col items-center justify-center gap-3 text-center">
@@ -1246,8 +1290,8 @@ export default function LorebookModal({
                       event.stopPropagation();
                       deleteCard(currentCard);
                     }}
-                    title="Delete card"
-                    aria-label="Delete card"
+                    title="Delete Memory Leaf"
+                    aria-label="Delete Memory Leaf"
                     className="absolute right-2 top-2 z-20 flex h-7 w-7 items-center justify-center rounded-lg border border-red/30 bg-rpg-panel/80 text-red-400 hover:bg-red/10 hover:border-red/50 transition"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1370,10 +1414,10 @@ export default function LorebookModal({
                 <div className="flex flex-col items-center justify-center gap-2 text-center">
                   <Layers className="h-8 w-8 text-rpg-text-dimmed" />
                   <p className="text-xs font-bold text-rpg-text">
-                    No saved recall cards in this filter
+                    No saved Memory Leaves in this filter
                   </p>
                   <p className="max-w-[320px] text-[10px] leading-relaxed text-rpg-text-dimmed">
-                    Generate Recall Cards from a node or add a manual card to
+                    Generate Memory Leaves from a node or add a manual leaf to
                     start cramming.
                   </p>
                 </div>
@@ -1390,7 +1434,7 @@ export default function LorebookModal({
                   Reveal Answer (Space)
                 </button>
               ) : (
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <button
                     onClick={() => handleGrade("again")}
                     className="px-3 py-2 rounded-lg border border-red/30 bg-red/5 text-[10px] font-bold text-red-400 hover:bg-red/10 transition max-md:min-h-[48px] max-md:text-[11px]"
@@ -1398,16 +1442,22 @@ export default function LorebookModal({
                     1 · Again
                   </button>
                   <button
+                    onClick={() => handleGrade("hard")}
+                    className="px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[10px] font-bold text-rpg-warning hover:bg-rpg-warning/20 transition max-md:min-h-[48px] max-md:text-[11px]"
+                  >
+                    2 · Hard
+                  </button>
+                  <button
                     onClick={() => handleGrade("good")}
                     className="px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
-                    2 · Good
+                    3 · Good
                   </button>
                   <button
                     onClick={() => handleGrade("easy")}
                     className="px-3 py-2 rounded-lg border border-rpg-success/40 bg-rpg-success/10 text-[10px] font-bold text-rpg-success hover:bg-rpg-success/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
-                    3 · Easy
+                    4 · Easy
                   </button>
                 </div>
               )}
@@ -1420,7 +1470,7 @@ export default function LorebookModal({
                   <input
                     value={manageSearch}
                     onChange={(event) => setManageSearch(event.target.value)}
-                    placeholder="Search cards in this deck..."
+                    placeholder="Search Memory Leaves in this deck..."
                     className="w-full pl-8 pr-3 py-2 rounded-lg border border-rpg-border bg-rpg-panel/50 text-xs text-rpg-text placeholder:text-rpg-text-dimmed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
                   />
                 </div>
@@ -1578,7 +1628,7 @@ export default function LorebookModal({
 
             {undoCard && (
               <div className="absolute bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-rpg-border bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-text shadow-2xl backdrop-blur">
-                Card deleted
+                Memory Leaf deleted
                 <button
                   onClick={undoDelete}
                   className="text-rpg-accent underline underline-offset-2 hover:text-rpg-accent/80 transition"
@@ -1591,16 +1641,16 @@ export default function LorebookModal({
         )}
 
         {manualCardOpen && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 p-4">
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-rpg-bg/70 p-4">
             <div className="w-full max-w-md rounded-2xl border border-rpg-border bg-rpg-panel p-4 space-y-3 shadow-2xl">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-rpg-text flex items-center gap-1.5">
                   <Plus className="h-4 w-4 text-rpg-accent" />
-                  New Recall Card
+                  New Memory Leaf
                 </h3>
                 <button
                   onClick={() => setManualCardOpen(false)}
-                  aria-label="Close card creator"
+                  aria-label="Close Memory Leaf creator"
                   className="w-7 h-7 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1671,7 +1721,7 @@ export default function LorebookModal({
   if (embedded) return card;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-rpg-bg/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
       {card}
     </div>,

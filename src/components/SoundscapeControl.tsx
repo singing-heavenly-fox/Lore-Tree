@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import PortalPopover from "./notes/PortalPopover";
+import AudioSpectrumBars from "./AudioSpectrumBars";
 import {
   SOUNDSCAPES,
   type SoundscapeId,
@@ -36,6 +37,7 @@ interface SoundscapeControlProps {
   onSelectMusicTrack?: (id: string) => void;
   onMusicVolumeChange?: (volume: number) => void;
   onUnlockMusic?: () => void;
+  fxEnabled?: boolean;
 }
 
 function SoundscapeControl({
@@ -52,6 +54,7 @@ function SoundscapeControl({
   onSelectMusicTrack,
   onMusicVolumeChange,
   onUnlockMusic,
+  fxEnabled = true,
 }: SoundscapeControlProps) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [tab, setTab] = useState<"music" | "ambience">("music");
@@ -75,6 +78,7 @@ function SoundscapeControl({
 
   const owned = ownedMusicTracks;
   const equippedIndex = Math.max(0, owned.indexOf(equippedMusicTrack));
+  const audioActive = active || musicPlaying;
   const cycleTrack = (direction: number) => {
     if (owned.length === 0) return;
     const next = owned[(equippedIndex + direction + owned.length) % owned.length];
@@ -92,15 +96,26 @@ function SoundscapeControl({
         aria-label="Audio"
         className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rpg-border bg-rpg-panel/90 text-rpg-text-dimmed shadow-lg backdrop-blur transition hover:border-rpg-accent/40 hover:text-rpg-text ${
           compact ? "h-8 w-8" : "h-10 px-2.5"
-        } ${active || musicPlaying ? "border-rpg-accent/50 text-rpg-accent" : ""}`}
+        } ${audioActive ? "border-rpg-accent/50 text-rpg-accent" : ""}`}
       >
-        <Headphones className="h-4 w-4" />
-        {(active || musicPlaying) && (
-          <span className="sound-eq flex h-3 items-end gap-0.5">
-            <span />
-            <span />
-            <span />
-          </span>
+        {compact && audioActive ? (
+          <AudioSpectrumBars
+            active
+            fxEnabled={fxEnabled}
+            bars={4}
+            className="text-rpg-accent"
+          />
+        ) : (
+          <>
+            <Headphones className="h-4 w-4" />
+            {audioActive && (
+              <AudioSpectrumBars
+                active
+                fxEnabled={fxEnabled}
+                className="text-rpg-accent"
+              />
+            )}
+          </>
         )}
       </button>
 
@@ -117,8 +132,15 @@ function SoundscapeControl({
               <AudioLines className="h-3.5 w-3.5 text-rpg-accent" />
               Audio
             </span>
-            <span className="rounded-full border border-rpg-border bg-rpg-panel/50 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-              {musicPlaying ? "Music" : active ? "Ambience" : "Idle"}
+            <span className="flex items-center gap-1.5">
+              <AudioSpectrumBars
+                active={audioActive}
+                fxEnabled={fxEnabled}
+                className="h-3 text-rpg-accent"
+              />
+              <span className="rounded-full border border-rpg-border bg-rpg-panel/50 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                {musicPlaying ? "Music" : active ? "Ambience" : "Idle"}
+              </span>
             </span>
           </div>
 

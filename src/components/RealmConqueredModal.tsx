@@ -20,7 +20,7 @@ export default function RealmConqueredModal({
   onClose,
 }: RealmConqueredModalProps) {
   return createPortal(
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm max-md:p-0">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-rpg-bg/80 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={onClose} />
 
       <div className="realm-conquered relative w-full max-w-lg overflow-hidden rounded-2xl border border-rpg-warning/40 bg-rpg-panel p-6 text-center shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col max-md:justify-center">
@@ -38,7 +38,7 @@ export default function RealmConqueredModal({
 
         <div className="mt-5 flex items-center justify-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.22em] text-rpg-warning">
           <Sparkles className="h-3.5 w-3.5" />
-          Realm Conquered
+          Tree Conquered
           <Sparkles className="h-3.5 w-3.5" />
         </div>
 

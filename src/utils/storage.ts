@@ -48,6 +48,14 @@ export interface DailyQuestProgress {
   chestClaimed: boolean;
 }
 
+export interface StudyDayLog {
+  minutes: number;
+  skills: number;
+  reviews: number;
+  /** Optional per-tree minutes for the day, keyed by tree id. */
+  treeMinutes?: Record<string, number>;
+}
+
 export interface Profile {
   lifetimeXp: number;
   spendableXp: number;
@@ -62,6 +70,7 @@ export interface Profile {
   relics: MasteryRelic[];
   dailyQuests: Record<string, DailyQuestProgress>;
   dailyActivity: Record<string, number>;
+  studyLog?: Record<string, StudyDayLog>;
   streakShields: number;
   shieldedDates: string[];
   ownedFrames: string[];
@@ -99,6 +108,7 @@ function createDefaultProfile(): Profile {
     relics: [],
     dailyQuests: {},
     dailyActivity: {},
+    studyLog: {},
     streakShields: 0,
     shieldedDates: [],
     ownedFrames: ["classic"],
@@ -171,7 +181,6 @@ export function loadTreeLibrary(): TreeLibrary {
           activeTreeId: legacyTree.id,
         };
         saveTreeLibrary(library);
-        localStorage.removeItem(LEGACY_TREE_STORAGE_KEY);
         return library;
       }
     }
@@ -330,6 +339,51 @@ function normalizeDailyActivity(value: unknown): Record<string, number> {
     }
   }
   return activity;
+}
+
+function normalizeStudyLog(
+  value: unknown
+): Record<string, StudyDayLog> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+
+  const log: Record<string, StudyDayLog> = {};
+  for (const [date, entry] of Object.entries(
+    value as Record<string, unknown>
+  )) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const read = (field: unknown): number =>
+      typeof field === "number" && Number.isFinite(field) && field >= 0
+        ? Math.floor(field)
+        : 0;
+    const readMinutes = (field: unknown): number =>
+      typeof field === "number" && Number.isFinite(field) && field >= 0
+        ? Math.round(field * 100) / 100
+        : 0;
+
+    const treeMinutes: Record<string, number> = {};
+    if (
+      record.treeMinutes &&
+      typeof record.treeMinutes === "object" &&
+      !Array.isArray(record.treeMinutes)
+    ) {
+      for (const [treeId, minutes] of Object.entries(
+        record.treeMinutes as Record<string, unknown>
+      )) {
+        const value = readMinutes(minutes);
+        if (treeId && value > 0) treeMinutes[treeId] = value;
+      }
+    }
+
+    log[date] = {
+      minutes: readMinutes(record.minutes),
+      skills: read(record.skills),
+      reviews: read(record.reviews),
+      ...(Object.keys(treeMinutes).length > 0 ? { treeMinutes } : {}),
+    };
+  }
+  return log;
 }
 
 function normalizeRealmBonusClaims(value: unknown): RealmBonusClaims {
@@ -525,7 +579,7 @@ function normalizeProfile(value: unknown): Profile {
               treeTitle:
                 typeof record.treeTitle === "string"
                   ? record.treeTitle
-                  : "Unknown Realm",
+                  : "Unknown Tree",
               earnedAt:
                 typeof record.earnedAt === "number" &&
                 Number.isFinite(record.earnedAt)
@@ -590,6 +644,7 @@ function normalizeProfile(value: unknown): Profile {
         : 0,
     dailyQuests: normalizeDailyQuests(parsed.dailyQuests),
     dailyActivity: normalizeDailyActivity(parsed.dailyActivity),
+    studyLog: normalizeStudyLog(parsed.studyLog),
     streakShields:
       typeof parsed.streakShields === "number" &&
       Number.isFinite(parsed.streakShields) &&
@@ -628,6 +683,7 @@ export function hardResetAll(): void {
   localStorage.removeItem(PROGRESS_STORAGE_KEY);
   localStorage.removeItem(RESOURCE_URLS_STORAGE_KEY);
   localStorage.removeItem(PROFILE_STORAGE_KEY);
+  localStorage.removeItem(MIRROR_TIMESTAMP_KEY);
 }
 
 function normalizeProviderSettings(
@@ -837,4 +893,448 @@ export function parseBackup(raw: string): LoreTreeBackup | null {
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// IndexedDB workspace persistence
+//
+// IndexedDB is the primary store for large payloads. Every legacy localStorage
+// key is still read verbatim and mirrored (never removed or renamed), so old
+// data, old backups, and old browsers keep working.
+// ---------------------------------------------------------------------------
+
+const DB_NAME = "loretree-db";
+const DB_VERSION = 1;
+const DB_STORE = "workspace";
+const DB_WORKSPACE_KEY = "workspace";
+const MIRROR_TIMESTAMP_KEY = "loretree-workspace-mirrored-at";
+
+let cachedDb: IDBDatabase | null = null;
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+let lastKnownWorkspace: PersistedWorkspace | null = null;
+
+const LEGACY_WORKSPACE_KEYS = [
+  LIBRARY_STORAGE_KEY,
+  LEGACY_TREE_STORAGE_KEY,
+  PROGRESS_STORAGE_KEY,
+  RESOURCE_URLS_STORAGE_KEY,
+  PROFILE_STORAGE_KEY,
+];
+
+const MIGRATION_SNAPSHOT_KEY = "loretree-pre-migration-snapshot";
+
+export interface PersistedWorkspace {
+  library: TreeLibrary;
+  progressByTree: ProgressMap;
+  resourceUrls: Record<string, string>;
+  profile: Profile;
+}
+
+export interface WorkspaceDbRecord {
+  workspace: PersistedWorkspace;
+  savedAt: number;
+}
+
+export interface WorkspaceLoadResult {
+  workspace: PersistedWorkspace;
+  source: "indexeddb" | "localstorage" | "empty";
+  corruptedLegacy: boolean;
+  idbAvailable: boolean;
+}
+
+function canUseIndexedDb(): boolean {
+  try {
+    return typeof indexedDB !== "undefined" && indexedDB !== null;
+  } catch {
+    return false;
+  }
+}
+
+function openLoreTreeDb(): Promise<IDBDatabase | null> {
+  if (cachedDb) return Promise.resolve(cachedDb);
+  if (dbPromise) return dbPromise;
+  if (!canUseIndexedDb()) return Promise.resolve(null);
+
+  dbPromise = new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(DB_STORE)) {
+          db.createObjectStore(DB_STORE);
+        }
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedDb = null;
+          dbPromise = null;
+        };
+        cachedDb = db;
+        resolve(db);
+      };
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return dbPromise;
+}
+
+function normalizeWorkspace(value: unknown): WorkspaceDbRecord | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const record = value as Record<string, unknown>;
+  const libraryValue = record.library;
+  if (
+    !libraryValue ||
+    typeof libraryValue !== "object" ||
+    Array.isArray(libraryValue)
+  ) {
+    return null;
+  }
+
+  const libraryRecord = libraryValue as Record<string, unknown>;
+  if (!Array.isArray(libraryRecord.trees)) return null;
+
+  const trees: SkillTree[] = [];
+  const seen = new Set<string>();
+  for (const rawTree of libraryRecord.trees) {
+    const tree = normalizeSkillTree(rawTree);
+    if (!tree || seen.has(tree.id)) continue;
+    seen.add(tree.id);
+    trees.push(tree);
+  }
+
+  const activeTreeId =
+    typeof libraryRecord.activeTreeId === "string" &&
+    trees.some((tree) => tree.id === libraryRecord.activeTreeId)
+      ? libraryRecord.activeTreeId
+      : (trees[0]?.id ?? null);
+
+  const progressByTree: ProgressMap = {};
+  if (
+    record.progressByTree &&
+    typeof record.progressByTree === "object" &&
+    !Array.isArray(record.progressByTree)
+  ) {
+    for (const [treeId, progressValue] of Object.entries(
+      record.progressByTree as Record<string, unknown>
+    )) {
+      const progress = normalizeProgress(progressValue);
+      if (progress) progressByTree[treeId] = progress;
+    }
+  }
+
+  const resourceUrls: Record<string, string> = {};
+  if (
+    record.resourceUrls &&
+    typeof record.resourceUrls === "object" &&
+    !Array.isArray(record.resourceUrls)
+  ) {
+    for (const [key, url] of Object.entries(
+      record.resourceUrls as Record<string, unknown>
+    )) {
+      if (typeof url === "string" && url.trim()) resourceUrls[key] = url;
+    }
+  }
+
+  return {
+    workspace: {
+      library: { trees, activeTreeId },
+      progressByTree,
+      resourceUrls,
+      profile: normalizeProfile(record.profile),
+    },
+    savedAt:
+      typeof record.savedAt === "number" && Number.isFinite(record.savedAt)
+        ? record.savedAt
+        : 0,
+  };
+}
+
+export async function readWorkspaceFromDb(): Promise<WorkspaceDbRecord | null> {
+  const db = await openLoreTreeDb();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const transaction = db.transaction(DB_STORE, "readonly");
+      const request = transaction.objectStore(DB_STORE).get(DB_WORKSPACE_KEY);
+      request.onsuccess = () => {
+        const record = normalizeWorkspace(request.result);
+        if (record) lastKnownWorkspace = record.workspace;
+        resolve(record);
+      };
+      request.onerror = () => {
+        resolve(null);
+
+      };
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function writeWorkspaceToDb(
+  workspace: PersistedWorkspace
+): Promise<boolean> {
+  const db = await openLoreTreeDb();
+  if (!db) return false;
+
+  // A default/empty workspace must never replace a known non-empty one.
+  if (
+    workspace.library.trees.length === 0 &&
+    (lastKnownWorkspace?.library.trees.length ?? 0) > 0
+  ) {
+    return false;
+  }
+
+  return new Promise((resolve) => {
+    try {
+      const transaction = db.transaction(DB_STORE, "readwrite");
+      transaction.objectStore(DB_STORE).put(
+        {
+          library: workspace.library,
+          progressByTree: workspace.progressByTree,
+          resourceUrls: workspace.resourceUrls,
+          profile: workspace.profile,
+          savedAt: Date.now(),
+        },
+        DB_WORKSPACE_KEY
+      );
+      transaction.oncomplete = () => {
+        lastKnownWorkspace = workspace;
+        resolve(true);
+
+      };
+      transaction.onerror = () => {
+        resolve(false);
+
+      };
+      transaction.onabort = () => {
+        resolve(false);
+
+      };
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export async function clearWorkspaceDb(): Promise<void> {
+  const db = await openLoreTreeDb();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const transaction = db.transaction(DB_STORE, "readwrite");
+      transaction.objectStore(DB_STORE).delete(DB_WORKSPACE_KEY);
+      transaction.oncomplete = () => {
+        lastKnownWorkspace = null;
+        resolve();
+
+      };
+      transaction.onerror = () => {
+        resolve();
+
+      };
+      transaction.onabort = () => {
+        resolve();
+
+      };
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function detectCorruptLegacyKeys(): string[] {
+  const corrupted: string[] = [];
+  try {
+    for (const key of LEGACY_WORKSPACE_KEYS) {
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue;
+      try {
+        JSON.parse(raw);
+      } catch {
+        corrupted.push(key);
+      }
+    }
+  } catch {
+    // Storage itself is unavailable; nothing can be read safely.
+  }
+  return corrupted;
+}
+
+function hasLegacyWorkspaceData(): boolean {
+  try {
+    return LEGACY_WORKSPACE_KEYS.some(
+      (key) => localStorage.getItem(key) !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** One raw copy before the first IndexedDB migration. Never overwritten. */
+function snapshotLegacyWorkspaceBeforeMigration(): void {
+  try {
+    if (localStorage.getItem(MIGRATION_SNAPSHOT_KEY) !== null) return;
+    const values: Record<string, string> = {};
+    for (const key of LEGACY_WORKSPACE_KEYS) {
+      const raw = localStorage.getItem(key);
+      if (raw !== null) values[key] = raw;
+    }
+    if (Object.keys(values).length === 0) return;
+    localStorage.setItem(
+      MIGRATION_SNAPSHOT_KEY,
+      JSON.stringify({ savedAt: Date.now(), values })
+    );
+  } catch {
+    // A snapshot is a safety net; quota failures must not block migration.
+  }
+}
+
+export function loadWorkspaceFromLocalStorage(): PersistedWorkspace {
+  const library = loadTreeLibrary();
+  const activeTreeId = library.activeTreeId ?? library.trees[0]?.id ?? "";
+  return {
+    library,
+    progressByTree: loadProgressMap(activeTreeId),
+    resourceUrls: loadResourceUrls(),
+    profile: loadProfile(),
+  };
+}
+
+/**
+ * Hydrate the workspace: IndexedDB first, then a non-destructive copy of the
+ * legacy localStorage keys. Nothing is ever deleted from localStorage here.
+ */
+export async function loadPersistedWorkspace(): Promise<WorkspaceLoadResult> {
+  const corruptedLegacy = detectCorruptLegacyKeys().length > 0;
+  const idbAvailable = canUseIndexedDb();
+
+  const fromDb = await readWorkspaceFromDb();
+  if (fromDb) {
+    // If the tab closed before IndexedDB finished, the synchronous mirror is
+    // newer. Never prefer a stale database over the last flushed copy.
+    let mirroredAt = 0;
+    try {
+      mirroredAt = Number(localStorage.getItem(MIRROR_TIMESTAMP_KEY) ?? 0) || 0;
+    } catch {
+      // Storage unavailable: treat the mirror as absent.
+    }
+
+    if (!corruptedLegacy && mirroredAt > fromDb.savedAt) {
+      const mirrored = loadWorkspaceFromLocalStorage();
+      await writeWorkspaceToDb(mirrored);
+      return {
+        workspace: mirrored,
+        source: "localstorage",
+        corruptedLegacy,
+        idbAvailable,
+      };
+    }
+
+    return {
+      workspace: fromDb.workspace,
+      source: "indexeddb",
+      corruptedLegacy,
+      idbAvailable,
+    };
+  }
+
+  if (hasLegacyWorkspaceData()) {
+    const workspace = loadWorkspaceFromLocalStorage();
+    // Never bake a partially unreadable legacy state into IndexedDB.
+    if (!corruptedLegacy) {
+      snapshotLegacyWorkspaceBeforeMigration();
+      await writeWorkspaceToDb(workspace);
+    }
+    return {
+      workspace,
+      source: "localstorage",
+      corruptedLegacy,
+      idbAvailable,
+    };
+  }
+
+  return {
+    workspace: {
+      library: { trees: [], activeTreeId: null },
+      progressByTree: {},
+      resourceUrls: {},
+      profile: loadProfile(),
+    },
+    source: "empty",
+    corruptedLegacy,
+    idbAvailable,
+  };
+}
+
+/**
+ * Mirror to the legacy localStorage keys. Keeps every existing key name and
+ * rolls back partial writes when quota is exceeded.
+ */
+export function mirrorWorkspaceToLocalStorage(
+  workspace: PersistedWorkspace
+): boolean {
+  try {
+    if (workspace.library.trees.length === 0) {
+      const existing = localStorage.getItem(LIBRARY_STORAGE_KEY);
+      if (existing !== null) {
+        const parsed = JSON.parse(existing) as { trees?: unknown };
+        if (Array.isArray(parsed.trees) && parsed.trees.length > 0) {
+          return false;
+        }
+      }
+    }
+
+    const writes: [string, string][] = [
+      [LIBRARY_STORAGE_KEY, JSON.stringify(workspace.library)],
+      [PROGRESS_STORAGE_KEY, JSON.stringify(workspace.progressByTree)],
+      [RESOURCE_URLS_STORAGE_KEY, JSON.stringify(workspace.resourceUrls)],
+      [PROFILE_STORAGE_KEY, JSON.stringify(workspace.profile)],
+      [MIRROR_TIMESTAMP_KEY, String(Date.now())],
+    ];
+    const previous = writes.map(
+      ([key]) => [key, localStorage.getItem(key)] as const
+    );
+
+    try {
+      for (const [key, value] of writes) {
+        localStorage.setItem(key, value);
+      }
+      return true;
+    } catch {
+      // Best-effort rollback so related keys are never left half-written.
+      for (const [key, value] of previous) {
+        try {
+          if (value === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, value);
+        } catch {
+          // Give up quietly; the original value is still the best we can do.
+        }
+      }
+      return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
+// Latest in-memory workspace, used by the error boundary for safe exports.
+let recoverySnapshot: PersistedWorkspace | null = null;
+
+export function setRecoverySnapshot(workspace: PersistedWorkspace): void {
+  recoverySnapshot = workspace;
+}
+
+export function getRecoverySnapshot(): PersistedWorkspace | null {
+  return recoverySnapshot;
 }

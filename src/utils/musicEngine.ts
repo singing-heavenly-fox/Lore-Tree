@@ -1,5 +1,5 @@
 // Lookahead-scheduled procedural study music (zero external assets).
-import { getSharedAudioContext } from "./soundFx";
+import { getSharedAudioContext, getSharedMasterInput } from "./soundFx";
 import {
   DEFAULT_MUSIC_TRACK_ID,
   isMusicTrackId,
@@ -426,7 +426,7 @@ function ensureGraph(context: AudioContext): MusicGraph {
   const reverbSend = context.createGain();
   reverbSend.gain.value = 0.24;
 
-  input.connect(warmth).connect(compressor).connect(context.destination);
+  input.connect(warmth).connect(compressor).connect(getSharedMasterInput(context));
   reverbSend.connect(convolver).connect(input);
 
   musicGraph = { input, reverbSend };

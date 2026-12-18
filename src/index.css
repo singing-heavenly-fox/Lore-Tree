@@ -22,6 +22,102 @@ html {
   color-scheme: dark;
 }
 
+:root {
+  /* Semantic surface tiers (derive from every Theme Shop palette). */
+  --bg-canvas: var(--color-rpg-bg);
+  --bg-surface: var(--color-rpg-panel);
+  --border-subtle: var(--color-rpg-border);
+  --accent-primary: var(--color-rpg-accent);
+  --accent-secondary: var(--color-rpg-success);
+  --accent-warm: var(--color-rpg-warning);
+  --tier-mastered: var(--accent-secondary);
+
+  /* Pattern tokens: pure derivations, never a hardcoded black. */
+  --pattern-stroke: color-mix(
+    in srgb,
+    var(--accent-primary) 20%,
+    var(--border-subtle)
+  );
+  --pattern-glow: color-mix(in srgb, var(--accent-primary) 38%, transparent);
+  --pattern-highlight: color-mix(
+    in srgb,
+    var(--accent-secondary) 28%,
+    transparent
+  );
+  --pattern-opacity-subtle: 0.08;
+  --pattern-opacity-medium: 0.12;
+  --pattern-opacity-strong: 0.2;
+
+  /* Fog of War: always derived from the active palette, never black. */
+  --fog-core: color-mix(
+    in srgb,
+    var(--bg-canvas) 84%,
+    var(--accent-secondary) 16%
+  );
+  --fog-mist: color-mix(
+    in srgb,
+    var(--accent-primary) 16%,
+    var(--bg-canvas)
+  );
+}
+
+[data-theme-mode="light"] {
+  color-scheme: light;
+  --pattern-opacity-subtle: 0.05;
+  --pattern-opacity-medium: 0.09;
+  --pattern-opacity-strong: 0.14;
+}
+
+/* Skill-status tiers */
+[data-status="mastered"] {
+  --tier-accent: var(--accent-secondary);
+}
+[data-status="available"] {
+  --tier-accent: var(--accent-primary);
+}
+[data-status="rusty"] {
+  --tier-accent: var(--accent-warm);
+}
+[data-status="locked"] {
+  --tier-accent: var(--color-rpg-text-dimmed);
+}
+[data-status="boss"] {
+  --tier-accent: color-mix(
+    in srgb,
+    var(--accent-warm) 65%,
+    var(--accent-primary)
+  );
+}
+
+/* Armory / Forge rarity tiers */
+[data-rarity="common"] {
+  --rarity-accent: var(--color-rpg-text-dim);
+}
+[data-rarity="uncommon"] {
+  --rarity-accent: var(--accent-secondary);
+}
+[data-rarity="rare"] {
+  --rarity-accent: var(--accent-primary);
+}
+[data-rarity="epic"] {
+  --rarity-accent: color-mix(
+    in srgb,
+    var(--accent-primary) 55%,
+    var(--accent-secondary)
+  );
+}
+[data-rarity="legendary"] {
+  --rarity-accent: var(--accent-warm);
+}
+[data-rarity="mythic"] {
+  --rarity-accent: color-mix(
+    in srgb,
+    var(--accent-primary) 40%,
+    var(--accent-secondary) 40%,
+    var(--accent-warm)
+  );
+}
+
 body {
   margin: 0;
   background-color: var(--color-rpg-bg);
@@ -166,7 +262,7 @@ select {
   vector-effect: non-scaling-stroke;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: stroke 0.2s ease, opacity 0.2s ease;
+  transition: stroke 0.24s ease, opacity 0.24s ease;
 }
 
 /* Edges stay clickable through the invisible interaction stroke while the
@@ -213,14 +309,14 @@ select {
 /* Armory rarity treatments */
 .shop-card-legendary {
   box-shadow:
-    0 0 0 1px rgba(245, 158, 11, 0.08),
-    0 0 22px rgba(245, 158, 11, 0.12);
+    0 0 0 1px color-mix(in srgb, var(--accent-warm) 8%, transparent),
+    0 0 22px color-mix(in srgb, var(--accent-warm) 12%, transparent);
 }
 
 .shop-card-legendary:hover {
   box-shadow:
-    0 0 0 1px rgba(245, 158, 11, 0.2),
-    0 0 30px rgba(245, 158, 11, 0.22);
+    0 0 0 1px color-mix(in srgb, var(--accent-warm) 20%, transparent),
+    0 0 30px color-mix(in srgb, var(--accent-warm) 22%, transparent);
 }
 
 @keyframes mythic-border {
@@ -238,11 +334,10 @@ select {
     linear-gradient(var(--color-rpg-panel), var(--color-rpg-panel)) padding-box,
     linear-gradient(
         120deg,
-        #a78bfa,
-        #22d3ee,
-        #fb7185,
-        #fde047,
-        #a78bfa
+        var(--accent-primary),
+        var(--accent-secondary),
+        var(--accent-warm),
+        var(--accent-primary)
       )
       border-box;
   background-size: auto, 300% 300%;
@@ -253,19 +348,26 @@ select {
   border: 1px solid transparent;
   background:
     linear-gradient(var(--color-rpg-panel), var(--color-rpg-panel)) padding-box,
-    linear-gradient(120deg, #a78bfa, #22d3ee, #fb7185, #fde047) border-box;
-  color: #f5d0fe;
+    linear-gradient(
+        120deg,
+        var(--accent-primary),
+        var(--accent-secondary),
+        var(--accent-warm)
+      )
+      border-box;
+  color: var(--accent-warm);
   animation: mythic-border 6s linear infinite;
 }
 
 .mythic-glow {
-  box-shadow: 0 0 24px rgba(167, 139, 250, 0.14);
+  box-shadow: 0 0 24px
+    color-mix(in srgb, var(--accent-secondary) 14%, transparent);
 }
 
 .mythic-glow:hover {
   box-shadow:
-    0 0 0 1px rgba(34, 211, 238, 0.18),
-    0 0 34px rgba(192, 132, 252, 0.22);
+    0 0 0 1px color-mix(in srgb, var(--accent-primary) 18%, transparent),
+    0 0 34px color-mix(in srgb, var(--accent-secondary) 22%, transparent);
 }
 
 @keyframes atmos-float {
@@ -667,10 +769,12 @@ select:focus-visible {
 @keyframes atlas-breathe {
   0%,
   100% {
-    filter: brightness(1);
+    opacity: 0.92;
+    transform: scale(1);
   }
   50% {
-    filter: brightness(1.16);
+    opacity: 1;
+    transform: scale(1.015);
   }
 }
 
@@ -751,17 +855,29 @@ select:focus-visible {
 
 @keyframes node-unlock-pulse {
   0% {
-    box-shadow: 0 0 0 0 var(--color-rpg-accent-glow);
+    opacity: 0;
+    transform: scale(0.98);
   }
   50% {
-    box-shadow: 0 0 30px 7px var(--color-rpg-accent-glow);
+    opacity: 0.9;
   }
   100% {
-    box-shadow: 0 0 22px var(--color-rpg-accent-glow);
+    opacity: 0;
+    transform: scale(1.02);
   }
 }
 
 .node-unlock-pulse {
+  position: relative;
+}
+
+.node-unlock-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 22px var(--color-rpg-accent-glow);
   animation: node-unlock-pulse 1.4s ease-out;
 }
 
@@ -872,6 +988,17 @@ select:focus-visible {
 .cram-card-inner {
   transform-style: preserve-3d;
   transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: transform;
+}
+
+[data-fx="off"] .cram-card-inner {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cram-card-inner {
+    transition: none !important;
+  }
 }
 
 .cram-card-inner.is-flipped {
@@ -1299,4 +1426,484 @@ ol.md-list {
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+/* Guidebook beacon: a multi-colour theme ring plus a gentle page-turn wiggle.
+   The ring mixes the palette's accent, success, and warning so it stays
+   distinct from the single-colour header buttons in every theme. */
+@keyframes guidebook-beacon-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 var(--color-rpg-accent-glow),
+      0 0 12px var(--color-rpg-accent-glow);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px transparent,
+      0 0 24px var(--color-rpg-accent-glow);
+  }
+}
+
+@keyframes guidebook-beacon-page {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+  35% {
+    transform: rotate(-7deg) scale(1.06);
+  }
+  55% {
+    transform: rotate(5deg) scale(1.04);
+  }
+  75% {
+    transform: rotate(-2deg) scale(1.02);
+  }
+}
+
+.guidebook-beacon {
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background:
+    linear-gradient(var(--color-rpg-panel), var(--color-rpg-panel)) padding-box,
+    conic-gradient(
+        from 140deg,
+        var(--color-rpg-accent),
+        var(--color-rpg-success),
+        var(--color-rpg-warning),
+        var(--color-rpg-accent)
+      )
+      border-box;
+  animation: guidebook-beacon-glow 3.2s ease-in-out infinite;
+}
+
+.guidebook-beacon:hover {
+  background:
+    linear-gradient(var(--color-rpg-panel-hover), var(--color-rpg-panel-hover))
+      padding-box,
+    conic-gradient(
+        from 140deg,
+        var(--color-rpg-accent),
+        var(--color-rpg-success),
+        var(--color-rpg-warning),
+        var(--color-rpg-accent)
+      )
+      border-box;
+}
+
+.guidebook-beacon svg {
+  animation: guidebook-beacon-page 4.6s ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* ---------------------------------------------------------------------------
+   Shared animation pause gate (document.hidden or a blocking modal open).
+   Audio is never paused by this rule; only decorative visuals.
+   --------------------------------------------------------------------------- */
+[data-fx-paused="true"] .atmosphere-glow,
+[data-fx-paused="true"] .atmosphere-glow-b,
+[data-fx-paused="true"] .atmosphere-compass,
+[data-fx-paused="true"] .atmos-dot,
+[data-fx-paused="true"] .conduit-dash-flow,
+[data-fx-paused="true"] .conduit-beam-shimmer,
+[data-fx-paused="true"] .conduit-energy-flow,
+[data-fx-paused="true"] .guidebook-beacon,
+[data-fx-paused="true"] .guidebook-beacon svg,
+[data-fx-paused="true"] .atlas-ring-a,
+[data-fx-paused="true"] .atlas-ring-b,
+[data-fx-paused="true"] .atlas-ring-c,
+[data-fx-paused="true"] .atlas-aurora-a,
+[data-fx-paused="true"] .atlas-aurora-b,
+[data-fx-paused="true"] .atlas-orbit-halo,
+[data-fx-paused="true"] .atlas-compass-needle,
+[data-fx-paused="true"] .atlas-ley,
+[data-fx-paused="true"] .atlas-star-twinkle,
+[data-fx-paused="true"] .atlas-breathe,
+[data-fx-paused="true"] .node-unlock-pulse::after {
+  animation-play-state: paused !important;
+}
+
+/* will-change only while something is actually moving. */
+[data-fx-paused="true"] .atmos-dot,
+[data-fx-paused="true"] .atmosphere-glow,
+[data-fx-paused="true"] .atmosphere-glow-b {
+  will-change: auto;
+}
+
+.react-flow__node.dragging {
+  will-change: transform;
+}
+
+.react-flow__node.dragging * {
+  will-change: auto;
+}
+
+/* ---------------------------------------------------------------------------
+   Geometric pattern surfaces (zero asset, theme/tier/rarity reactive).
+   Continuous motion is limited to transform and opacity.
+   --------------------------------------------------------------------------- */
+.geo-pattern {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+
+[data-theme-mode="light"] .geo-pattern {
+  mix-blend-mode: multiply;
+}
+
+.geo-pattern > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.geo-pattern--subtle {
+  opacity: var(--pattern-opacity-subtle);
+}
+
+.geo-pattern--medium {
+  opacity: var(--pattern-opacity-medium);
+}
+
+.geo-pattern.geo-strong {
+  opacity: var(--pattern-opacity-strong);
+}
+
+@keyframes geo-sweep {
+  0%,
+  100% {
+    transform: translate3d(-14%, -6%, 0);
+  }
+  50% {
+    transform: translate3d(14%, 6%, 0);
+  }
+}
+
+.geo-sweep {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.geo-anim.geo-sweep {
+  animation: geo-sweep 14s ease-in-out infinite;
+  will-change: transform;
+}
+
+.geo-node-mastered .geo-sweep {
+  animation-duration: 18s;
+}
+
+.geo-node-active .geo-sweep {
+  animation-duration: 10s;
+}
+
+.geo-node-boss .geo-sweep {
+  animation-duration: 7.5s;
+}
+
+@keyframes geo-breathe {
+  0%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.03);
+  }
+}
+
+.geo-breathe,
+.geo-breathe-slow {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.geo-anim.geo-breathe {
+  animation: geo-breathe 9s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.geo-anim.geo-breathe-slow {
+  animation: geo-breathe 13s ease-in-out -4s infinite;
+  will-change: opacity, transform;
+}
+
+@keyframes geo-facet {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.geo-facet {
+  opacity: 0.25;
+}
+
+.geo-facets-animated .geo-facet-1 {
+  animation: geo-facet 7.5s ease-in-out infinite;
+}
+.geo-facets-animated .geo-facet-2 {
+  animation: geo-facet 9.5s ease-in-out -2s infinite;
+}
+.geo-facets-animated .geo-facet-3 {
+  animation: geo-facet 11s ease-in-out -5s infinite;
+}
+.geo-facets-animated .geo-facet-4 {
+  animation: geo-facet 8.5s ease-in-out -1s infinite;
+}
+.geo-facets-animated .geo-facet-5 {
+  animation: geo-facet 12s ease-in-out -7s infinite;
+}
+.geo-facets-animated .geo-facet-6 {
+  animation: geo-facet 13s ease-in-out -3s infinite;
+}
+
+/* Legendary / Mythic sweeps only run while the card is hovered. */
+.geo-hover-only .geo-anim {
+  animation-play-state: paused;
+}
+
+.group:hover .geo-hover-only .geo-anim,
+.group:focus-within .geo-hover-only .geo-anim {
+  animation-play-state: running;
+}
+
+[data-fx="off"] .geo-anim,
+[data-fx="off"] .geo-facet,
+[data-fx-paused="true"] .geo-anim,
+[data-fx-paused="true"] .geo-facet {
+  animation-play-state: paused !important;
+}
+
+.geo-spotlight {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--spot-opacity, 0);
+  transition: opacity 0.35s ease;
+  background: radial-gradient(
+    180px circle at var(--mx, 50%) var(--my, 50%),
+    var(--pattern-glow),
+    transparent 70%
+  );
+  mix-blend-mode: screen;
+}
+
+[data-theme-mode="light"] .geo-spotlight {
+  mix-blend-mode: multiply;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .geo-anim,
+  .geo-facet {
+    animation: none !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Path trace + Fog of War
+   --------------------------------------------------------------------------- */
+@keyframes conduit-trace-flow {
+  to {
+    stroke-dashoffset: -84;
+  }
+}
+
+.conduit-trace-flow {
+  animation: conduit-trace-flow 1.5s linear infinite;
+}
+
+@keyframes conduit-next-flow {
+  to {
+    stroke-dashoffset: -40;
+  }
+}
+
+.conduit-next-flow {
+  animation: conduit-next-flow 2.2s linear infinite;
+}
+
+.fog-veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    radial-gradient(
+      120% 90% at 22% 18%,
+      color-mix(in srgb, var(--fog-mist) 72%, transparent),
+      transparent 64%
+    ),
+    linear-gradient(var(--fog-core), var(--fog-core));
+  opacity: 0.55;
+}
+
+[data-theme-mode="light"] .fog-veil {
+  opacity: 0.4;
+}
+
+.fog-veil--frontier {
+  opacity: 0.22;
+  background:
+    radial-gradient(
+      110% 90% at 25% 20%,
+      color-mix(in srgb, var(--fog-mist) 55%, transparent),
+      transparent 68%
+    ),
+    linear-gradient(
+      color-mix(in srgb, var(--fog-core) 60%, transparent),
+      transparent
+    );
+}
+
+@keyframes fog-drift-a {
+  0%,
+  100% {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+    opacity: 0.32;
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+    opacity: 0.55;
+  }
+}
+
+@keyframes fog-drift-b {
+  0%,
+  100% {
+    transform: translate3d(3%, 2%, 0) scale(1.04);
+    opacity: 0.26;
+  }
+  50% {
+    transform: translate3d(-4%, -3%, 0) scale(1);
+    opacity: 0.46;
+  }
+}
+
+.fog-mist-layer {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--fog-mist) 65%, transparent),
+    transparent 70%
+  );
+  animation: fog-drift-a 30s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+
+.fog-mist-layer--b {
+  animation-name: fog-drift-b;
+  animation-duration: 36s;
+  animation-delay: -12s;
+}
+
+[data-theme-mode="light"] .fog-mist-layer {
+  mix-blend-mode: multiply;
+}
+
+[data-fx="off"] .fog-mist-layer,
+[data-fx-paused="true"] .fog-mist-layer {
+  will-change: auto;
+}
+
+@keyframes fog-dissolve {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+.fog-dissolve {
+  position: absolute;
+  inset: -20%;
+  pointer-events: none;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--accent-primary) 45%, transparent),
+    transparent 65%
+  );
+  animation: fog-dissolve 700ms ease-out forwards;
+}
+
+[data-fx="off"] .conduit-trace-flow,
+[data-fx="off"] .conduit-next-flow,
+[data-fx="off"] .fog-mist-layer,
+[data-fx-paused="true"] .conduit-trace-flow,
+[data-fx-paused="true"] .conduit-next-flow,
+[data-fx-paused="true"] .fog-mist-layer {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conduit-trace-flow,
+  .conduit-next-flow,
+  .fog-mist-layer {
+    animation: none !important;
+  }
+}
+
+/* Smooth, opacity-only trace ring (no box-shadow animation). */
+.trace-ring {
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  box-shadow: 0 0 0 2px var(--trace-ring-color, var(--accent-primary));
+}
+
+[data-trace="ancestor"] .trace-ring {
+  opacity: 1;
+  --trace-ring-color: var(--tier-accent, var(--accent-secondary));
+}
+
+[data-trace="target"] .trace-ring {
+  opacity: 1;
+  box-shadow:
+    0 0 0 2px var(--accent-primary),
+    0 0 18px color-mix(in srgb, var(--accent-primary) 35%, transparent);
+}
+
+[data-trace="next"] .trace-ring {
+  opacity: 1;
+  border: 2px dashed var(--accent-warm);
+  box-shadow: none;
+}
+
+/* Minimal filter dropdown entrance: transform + opacity only. */
+@keyframes filter-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.dropdown-pop {
+  transform-origin: top left;
+  animation: filter-dropdown-in 140ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dropdown-pop {
+    animation: none;
+  }
 }

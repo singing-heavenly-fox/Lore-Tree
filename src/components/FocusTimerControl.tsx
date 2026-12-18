@@ -20,10 +20,88 @@ interface FocusTimerControlProps {
   onResume: () => void;
   onReset: () => void;
   minutesStudied?: number;
+  timerDisplay?: "digital" | "dial";
+  onTimerDisplayChange?: (mode: "digital" | "dial") => void;
 }
 
 const clampMinutes = (value: number) =>
   Math.min(180, Math.max(1, Math.floor(value)));
+
+const DIAL_TICKS = Array.from({ length: 60 }, (_, index) => index);
+const DIAL_RADIUS = 58;
+const DIAL_CIRCUMFERENCE = 2 * Math.PI * DIAL_RADIUS;
+
+function FocusDial({
+  remainingSeconds,
+  progress,
+  complete,
+  label,
+}: {
+  remainingSeconds: number;
+  progress: number;
+  complete: boolean;
+  label: string;
+}) {
+  const arcColor = complete
+    ? "var(--color-rpg-success)"
+    : "var(--color-rpg-warning)";
+
+  return (
+    <div className="relative mx-auto h-[150px] w-[150px]">
+      <svg viewBox="0 0 160 160" className="h-full w-full">
+        <circle
+          cx="80"
+          cy="80"
+          r={DIAL_RADIUS}
+          fill="none"
+          stroke="var(--color-rpg-border)"
+          strokeWidth="1.5"
+          opacity="0.55"
+        />
+        <g stroke="var(--color-rpg-text-dimmed)" strokeLinecap="round">
+          {DIAL_TICKS.map((tick) => {
+            const major = tick % 5 === 0;
+            return (
+              <line
+                key={tick}
+                x1="80"
+                y1="14"
+                x2="80"
+                y2={major ? 21 : 18}
+                strokeWidth={major ? 1.2 : 0.6}
+                opacity={major ? 0.8 : 0.4}
+                transform={`rotate(${tick * 6} 80 80)`}
+              />
+            );
+          })}
+        </g>
+        <circle
+          cx="80"
+          cy="80"
+          r={DIAL_RADIUS}
+          fill="none"
+          stroke={arcColor}
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeDasharray={DIAL_CIRCUMFERENCE}
+          strokeDashoffset={DIAL_CIRCUMFERENCE * (1 - progress)}
+          transform="rotate(-90 80 80)"
+          style={{
+            transition: "stroke-dashoffset 450ms linear, stroke 400ms ease",
+          }}
+        />
+      </svg>
+      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+        <span className="font-mono text-lg font-bold text-rpg-text">
+          {formatTimerClock(remainingSeconds)}
+        </span>
+        <span className="text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+          {label}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 function FocusTimerControl({
   nodeId,
@@ -33,11 +111,29 @@ function FocusTimerControl({
   onResume,
   onReset,
   minutesStudied = 0,
+  timerDisplay = "digital",
+  onTimerDisplayChange,
 }: FocusTimerControlProps) {
   const [focusMinutes, setFocusMinutes] = useState(25);
   const [customMinutes, setCustomMinutes] = useState("30");
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const displayMode = timerDisplay;
   const active = focusTimer?.nodeId === nodeId ? focusTimer : null;
+  const totalSeconds = active
+    ? Math.max(1, active.durationMinutes * 60)
+    : focusMinutes * 60;
+  const remainingSeconds = active ? active.secondsLeft : focusMinutes * 60;
+  const dialProgress = active
+    ? Math.min(1, Math.max(0, 1 - remainingSeconds / totalSeconds))
+    : 0;
+  const complete = Boolean(active && active.secondsLeft <= 0);
+  const dialLabel = complete
+    ? "complete"
+    : active
+      ? active.isRunning
+        ? "focusing"
+        : "paused"
+      : "ready";
 
   const toggle = () => {
     if (!active) {
@@ -82,6 +178,42 @@ function FocusTimerControl({
         }}
         className="flex min-h-[32px] items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 font-mono text-[10px] font-bold text-rpg-text transition hover:border-rpg-warning/40"
       >
+        {(displayMode === "dial" || active) && (
+          <span className="relative flex h-[20px] w-[20px] shrink-0 items-center justify-center">
+            <svg viewBox="0 0 20 20" className="h-[20px] w-[20px] -rotate-90">
+              <circle
+                cx="10"
+                cy="10"
+                r="7.5"
+                fill="none"
+                stroke="var(--color-rpg-text-dimmed)"
+                strokeWidth="1.8"
+                opacity="0.45"
+              />
+              <circle
+                cx="10"
+                cy="10"
+                r="7.5"
+                fill="none"
+                stroke={
+                  complete
+                    ? "var(--color-rpg-success)"
+                    : "var(--color-rpg-warning)"
+                }
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeDasharray={2 * Math.PI * 7.5}
+                strokeDashoffset={
+                  complete ? 0 : 2 * Math.PI * 7.5 * dialProgress
+                }
+                style={{
+                  transition:
+                    "stroke-dashoffset 450ms linear, stroke 400ms ease",
+                }}
+              />
+            </svg>
+          </span>
+        )}
         {active ? formatTimerClock(active.secondsLeft) : `${focusMinutes}:00`}
         <ChevronDown className="h-3 w-3 text-rpg-text-dimmed" />
       </button>
@@ -91,13 +223,40 @@ function FocusTimerControl({
           anchor={anchor}
           onClose={() => setAnchor(null)}
           width={232}
-          maxHeight={340}
+          maxHeight={430}
           align="left"
         >
           <div className="text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
             Focus duration
           </div>
-          <div className="mt-1 flex flex-wrap gap-1">
+          <div className="mt-1 flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
+            {(["digital", "dial"] as const).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => onTimerDisplayChange?.(mode)}
+                className={`flex-1 rounded-md px-2 py-1 text-[9px] font-bold transition ${
+                  displayMode === mode
+                    ? "bg-rpg-warning/15 text-rpg-warning"
+                    : "text-rpg-text-dimmed hover:text-rpg-text"
+                }`}
+              >
+                {mode === "digital" ? "Digital" : "Dial"}
+              </button>
+            ))}
+          </div>
+
+          {displayMode === "dial" && (
+            <div className="mt-2 rounded-xl border border-rpg-border bg-rpg-panel/40 p-2">
+              <FocusDial
+                remainingSeconds={remainingSeconds}
+                progress={dialProgress}
+                complete={complete}
+                label={dialLabel}
+              />
+            </div>
+          )}
+
+          <div className="mt-2 flex flex-wrap gap-1">
             {[15, 25, 45, 60, 90].map((minutes) => (
               <button
                 key={minutes}

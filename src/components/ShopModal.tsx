@@ -41,6 +41,7 @@ import { getEdgeStyle, getFrameStyle } from "../utils/cosmetics";
 import { getPattern } from "../utils/patterns";
 import { getLevel } from "../utils/profile";
 import SigilIcon from "./SigilIcon";
+import GeometricPatternLayer from "./GeometricPatternLayer";
 import {
   ATMOSPHERE_ITEMS,
   CONSUMABLE_ITEMS,
@@ -62,12 +63,12 @@ import {
   playSoundPackShowcase,
   setSoundMuted,
 } from "../utils/soundFx";
-import {
-  getActiveMusicTrack,
-  isMusicPlaying,
-  startMusic,
-  stopMusic,
-} from "../utils/musicEngine";
+
+// Music is loaded only when a preview actually plays.
+let musicEnginePromise: Promise<typeof import("../utils/musicEngine")> | null =
+  null;
+const loadMusicEngine = () =>
+  (musicEnginePromise ??= import("../utils/musicEngine"));
 
 type ShopTab =
   | "themes"
@@ -634,10 +635,14 @@ const MusicTrackCard = memo(function MusicTrackCard({
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    stopMusic();
     const previous = previousRef.current;
-    if (previous.wasPlaying && previous.track) {
-      startMusic(previous.track, 0.45);
+    if (musicEnginePromise) {
+      void musicEnginePromise.then((engine) => {
+        engine.stopMusic();
+        if (previous.wasPlaying && previous.track) {
+          engine.startMusic(previous.track, 0.45);
+        }
+      });
     }
     setPreviewing(false);
   }, []);
@@ -645,12 +650,14 @@ const MusicTrackCard = memo(function MusicTrackCard({
   useEffect(
     () => () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      if (previewingRef.current) {
-        stopMusic();
+      if (previewingRef.current && musicEnginePromise) {
         const previous = previousRef.current;
-        if (previous.wasPlaying && previous.track) {
-          startMusic(previous.track, 0.45);
-        }
+        void musicEnginePromise.then((engine) => {
+          engine.stopMusic();
+          if (previous.wasPlaying && previous.track) {
+            engine.startMusic(previous.track, 0.45);
+          }
+        });
       }
     },
     []
@@ -661,13 +668,15 @@ const MusicTrackCard = memo(function MusicTrackCard({
       stopPreview();
       return;
     }
-    previousRef.current = {
-      track: getActiveMusicTrack(),
-      wasPlaying: isMusicPlaying(),
-    };
     previewingRef.current = true;
     setPreviewing(true);
-    startMusic(item.id, 0.55);
+    void loadMusicEngine().then((engine) => {
+      previousRef.current = {
+        track: engine.getActiveMusicTrack(),
+        wasPlaying: engine.isMusicPlaying(),
+      };
+      engine.startMusic(item.id, 0.55);
+    });
     timerRef.current = window.setTimeout(stopPreview, 12000);
   };
 
@@ -1118,14 +1127,20 @@ export default function ShopModal({
 
   const card = (
       <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-rpg-border px-4 py-3 sm:px-6">
+        <div className="relative isolate flex shrink-0 items-center justify-between gap-3 overflow-hidden border-b border-rpg-border px-4 py-3 sm:px-6">
+          <GeometricPatternLayer
+            variant="low-poly-facets"
+            intensity="subtle"
+            scale={1.2}
+            className="geo-strong -z-10"
+          />
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
               <Store className="h-4 w-4" />
             </div>
             <div className="min-w-0">
               <h2 className="truncate text-sm font-bold text-rpg-text">
-                The LoreTree Armory
+                The LoreTree Forge
               </h2>
               <p className="truncate text-[10px] text-rpg-text-dimmed">
                 Cosmetics, titles, and consumables
@@ -1372,7 +1387,7 @@ export default function ShopModal({
   if (embedded) return card;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm max-md:p-0">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-rpg-bg/75 p-4 backdrop-blur-sm max-md:p-0">
       <div className="absolute inset-0" onClick={closeShop} />
       {card}
     </div>,

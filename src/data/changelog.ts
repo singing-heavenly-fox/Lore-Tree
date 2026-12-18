@@ -8,6 +8,40 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: "v1.1.6",
+    date: "Dec 18, 2026",
+    title: "Version 1.1.6",
+    changes: [
+      "Added a first-visit demo workspace with two sample trees, a dismissible demo banner, and one-click Clear Demo Data.",
+      "Added the Guidebook: a searchable in-app reference for every feature, reachable from the animated top-bar icon and the ⋯ menu.",
+      "Unified the visible vocabulary around trees: Tree, World Tree, Grimoire, Forge, Seed, and Memory Leaves. Saved data and IDs are unchanged.",
+      "Refreshed Obsidian Gold with a high-contrast gold, cyan, and rose palette.",
+      "Added theme-reactive geometric surface textures for the canvas (Dots, Hex, Facets, Minimal), Node Drawer, modal headers, and tactical MiniMap; preferences live in loretree-visual-prefs.",
+      "Added hover Path Trace and Fog of War zones with Frontier/Deep Fog veils, theme-colored mist, and a reveal dissolve. Both can be toggled.",
+      "Added a live 5-bar audio spectrum to the HUD Audio pill and Audio popover.",
+      "Added a 16-week Study Consistency heatmap with per-tree study time, day details, and current/longest streak pills.",
+      "Added a circular Focus Dial option in the Focus Duration popover, with a pinned mini dial in the timer button.",
+      "Added per-node video zoom that resets when a node closes but survives minimizing, centered zoom math, and a compact study-layout dropdown.",
+      "Added canvas Undo/Redo with 25 in-memory snapshots per tree, toolbar and Map Tools buttons, and shortcuts that never hijack Notes undo.",
+      "Upgraded the Cram Deck with a real Hard grade, four-grade keyboard shortcuts, mobile swipe grading, and a Decay Forecast strip.",
+      "Improved large-tree performance with off-screen node culling, memoized nodes and edges, lazy-loaded heavy panels, prefetched sections, and a shared animation pause gate.",
+      "Moved the workspace to IndexedDB with a non-destructive localStorage mirror, debounced saves, guarded migration, and crash-recovery boundaries with safe backup export.",
+      "Polished mobile layouts for filters, video controls, and Node Drawer actions.",
+      "No existing storage keys, saved data, shop item IDs, or .loretree.json backup formats were removed or renamed.",
+    ],
+  },
+  {
+    id: "2026-12-18-audio-heatmap-focus-dial",
+    date: "Dec 18, 2026",
+    title: "Audio Spectrum, Study Heatmap & Focus Dial",
+    changes: [
+      "The HUD Audio pill and Audio popover now show a live 5-bar spectrum of music and ambience, falling back to a calm static state when audio is idle or effects are off.",
+      "Added a 16-week Study Consistency heatmap to the Profile with theme-derived intensity, day details for focus minutes and skills, plus current and longest streak pills.",
+      "The Focus Duration popover can now switch between the classic digital readout and a circular SVG focus dial with minute ticks, a sweeping progress arc, and a completion color shift.",
+      "Study history is stored in an optional profile field, so older saves and .loretree.json backups still load unchanged.",
+    ],
+  },
+  {
     id: "v1.1.5",
     date: "Dec 16, 2026",
     title: "Version 1.1.5",

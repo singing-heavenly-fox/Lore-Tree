@@ -12,23 +12,34 @@ import {
 } from "react";
 import { sampleTree } from "./data/sampleTree";
 import {
+  clearDemoStorage,
+  dismissDemoBanner,
+  ensureDemoWorkspace,
+  getDemoMeta,
+  isDemoActive,
+  isDemoBannerVisible,
+} from "./data/demoWorkspace";
+import {
   layoutTree,
   pruneTreePrerequisites,
   type TreeLayoutMode,
 } from "./utils/layout";
 import {
+  clearWorkspaceDb,
   createBackup,
   hardResetAll,
+  loadPersistedWorkspace,
   loadProfile,
   loadProgressMap,
   loadResourceUrls,
   loadTreeLibrary,
+  loadWorkspaceFromLocalStorage,
+  mirrorWorkspaceToLocalStorage,
   parseBackup,
-  saveProfile,
-  saveProgressMap,
-  saveResourceUrls,
-  saveTreeLibrary,
+  setRecoverySnapshot,
+  writeWorkspaceToDb,
   type DailyQuestProgress,
+  type PersistedWorkspace,
   type Profile,
   type ProgressMap,
   type TreeLibrary,
@@ -42,7 +53,7 @@ import {
   getDatesBetweenExclusive,
   getLevel,
 } from "./utils/profile";
-import { getTheme } from "./utils/themes";
+import { getTheme, getThemeMode } from "./utils/themes";
 import { getRealmCompletionBonus } from "./utils/rewards";
 import { isNodeRusty } from "./utils/review";
 import {
@@ -61,16 +72,13 @@ import {
   setEquippedSoundPack,
   syncSoundscape,
 } from "./utils/soundFx";
-import {
-  setMusicVolume,
-  startMusic,
-  stopMusic,
-} from "./utils/musicEngine";
+import { useAnimationPause } from "./hooks/useAnimationPause";
 import type { GenerationStats } from "./utils/aiGenerator";
 import type { ShopItemKind } from "./data/shopCatalog";
 import TreeCanvas from "./components/TreeCanvas";
 import TopBar from "./components/TopBar";
 import OpeningAnimation from "./components/OpeningAnimation";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { useIsMobile } from "./utils/useMediaQuery";
 import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
 import type { SkillEditorValues } from "./components/SkillEditorModal";
@@ -85,9 +93,11 @@ import {
   Map as MapIcon,
   PlayCircle,
   Plus,
+  Sparkles,
   Store,
   Timer,
   Trash2,
+  TreePine,
   UserRound,
   X,
 } from "lucide-react";
@@ -106,10 +116,17 @@ const ShopModal = lazy(() => import("./components/ShopModal"));
 const ProfileModal = lazy(() => import("./components/ProfileModal"));
 const SkillEditorModal = lazy(() => import("./components/SkillEditorModal"));
 const ChangelogModal = lazy(() => import("./components/ChangelogModal"));
+const GuidebookModal = lazy(() => import("./components/GuidebookModal"));
 const RealmConqueredModal = lazy(
   () => import("./components/RealmConqueredModal")
 );
-import type { SkillNode, SkillTree, UserProgress } from "./types/tree";
+import type { SkillEdge, SkillNode, SkillTree, UserProgress } from "./types/tree";
+
+// Music is loaded on demand so the engine never ships in the initial bundle.
+let musicEnginePromise: Promise<typeof import("./utils/musicEngine")> | null =
+  null;
+const loadMusicEngine = () =>
+  (musicEnginePromise ??= import("./utils/musicEngine"));
 
 const INITIAL_PROGRESS: UserProgress = {
   completed: [],
@@ -118,6 +135,24 @@ const INITIAL_PROGRESS: UserProgress = {
   links: {},
   timeSpentMs: 0,
 };
+
+interface CanvasSnapshot {
+  nodes: SkillNode[];
+  edges: SkillEdge[];
+  nodePositions?: Record<string, { x: number; y: number }>;
+}
+
+interface CanvasHistoryEntry {
+  snapshot: CanvasSnapshot;
+  label: string;
+}
+
+interface CanvasHistoryStack {
+  past: CanvasHistoryEntry[];
+  future: CanvasHistoryEntry[];
+}
+
+const MAX_CANVAS_HISTORY = 25;
 
 type SkillEditorState =
   | { mode: "create" }
@@ -155,6 +190,28 @@ function slugify(value: string): string {
       .trim()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "") || "skill"
+  );
+}
+
+function InlineLoadingFallback({ label = "Loading…" }: { label?: string }) {
+  return (
+    <div className="flex h-full min-h-[180px] w-full items-center justify-center bg-rpg-bg/50 p-6">
+      <div className="flex items-center gap-2 rounded-xl border border-rpg-border bg-rpg-panel/90 px-4 py-3 text-[11px] font-bold text-rpg-text-dimmed shadow-xl">
+        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-rpg-accent/30 border-t-rpg-accent motion-reduce:animate-none" />
+        {label}
+      </div>
+    </div>
+  );
+}
+
+function ModalLoadingFallback({ label = "Opening…" }: { label?: string }) {
+  return (
+    <div className="pointer-events-none fixed inset-0 z-[65] flex items-center justify-center p-4">
+      <div className="flex items-center gap-2 rounded-xl border border-rpg-border bg-rpg-panel/95 px-4 py-3 text-[11px] font-bold text-rpg-text-dimmed shadow-2xl">
+        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-rpg-accent/30 border-t-rpg-accent motion-reduce:animate-none" />
+        {label}
+      </div>
+    </div>
   );
 }
 
@@ -258,6 +315,11 @@ export default function App() {
   >("themes");
   const [profileOpen, setProfileOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [guidebookOpen, setGuidebookOpen] = useState(false);
+  const [demoActive, setDemoActive] = useState(() => isDemoActive());
+  const [demoBannerVisible, setDemoBannerVisible] = useState(() =>
+    isDemoBannerVisible()
+  );
   const [realmCelebration, setRealmCelebration] = useState<{
     treeTitle: string;
     xp: number;
@@ -331,6 +393,15 @@ export default function App() {
   } | null>(null);
   const [xpToasts, setXpToasts] = useState<XpToast[]>([]);
   const [skillEditor, setSkillEditor] = useState<SkillEditorState>(null);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [autoSaveBlocked, setAutoSaveBlocked] = useState(false);
+  const pendingWorkspaceRef = useRef<PersistedWorkspace | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const skipLocalMirrorRef = useRef(false);
+  const canvasHistoryRef = useRef<Map<string, CanvasHistoryStack>>(new Map());
+  const [historyAvailability, setHistoryAvailability] = useState<
+    Record<string, { canUndo: boolean; canRedo: boolean }>
+  >({});
   const [profile, setProfile] = useState<Profile>(() => loadProfile());
   const previousLifetimeXp = useRef(profile.lifetimeXp);
   const [library, setLibrary] = useState<TreeLibrary>(() => {
@@ -345,6 +416,143 @@ export default function App() {
     library.trees[0] ??
     sampleTree;
 
+  const treeTitles = useMemo(
+    () =>
+      Object.fromEntries(
+        library.trees.map((tree) => [tree.id, tree.title])
+      ),
+    [library.trees]
+  );
+
+  const snapshotActiveTree = useCallback(
+    (): CanvasSnapshot => ({
+      nodes: activeTree.nodes.map((node) => ({ ...node })),
+      edges: activeTree.edges.map((edge) => ({ ...edge })),
+      ...(activeTree.nodePositions
+        ? { nodePositions: { ...activeTree.nodePositions } }
+        : {}),
+    }),
+    [activeTree]
+  );
+
+  const syncHistoryAvailability = useCallback((treeId: string) => {
+    const stack = canvasHistoryRef.current.get(treeId);
+    setHistoryAvailability((previous) => ({
+      ...previous,
+      [treeId]: {
+        canUndo: (stack?.past.length ?? 0) > 0,
+        canRedo: (stack?.future.length ?? 0) > 0,
+      },
+    }));
+  }, []);
+
+  const recordCanvasHistory = useCallback(
+    (label: string) => {
+      const stack = canvasHistoryRef.current.get(activeTree.id) ?? {
+        past: [],
+        future: [],
+      };
+      stack.past.push({ snapshot: snapshotActiveTree(), label });
+      if (stack.past.length > MAX_CANVAS_HISTORY) stack.past.shift();
+      stack.future = [];
+      canvasHistoryRef.current.set(activeTree.id, stack);
+      syncHistoryAvailability(activeTree.id);
+    },
+    [activeTree.id, snapshotActiveTree, syncHistoryAvailability]
+  );
+
+  const applyCanvasSnapshot = useCallback(
+    (treeId: string, snapshot: CanvasSnapshot) => {
+      setLibrary((previous) => ({
+        ...previous,
+        trees: previous.trees.map((treeItem) =>
+          treeItem.id === treeId
+            ? {
+                ...treeItem,
+                nodes: snapshot.nodes.map((node) => ({ ...node })),
+                edges: snapshot.edges.map((edge) => ({ ...edge })),
+                nodePositions: snapshot.nodePositions
+                  ? { ...snapshot.nodePositions }
+                  : undefined,
+              }
+            : treeItem
+        ),
+      }));
+      setOpenNodes([]);
+      setDrawerNodeId(null);
+      setSkillEditor(null);
+      setQuizNodeId(null);
+      setContextMenu(null);
+    },
+    []
+  );
+
+  const undoCanvas = useCallback(() => {
+    const stack = canvasHistoryRef.current.get(activeTree.id);
+    const entry = stack?.past.pop();
+    if (!stack || !entry) return;
+    stack.future.push({
+      snapshot: snapshotActiveTree(),
+      label: entry.label,
+    });
+    canvasHistoryRef.current.set(activeTree.id, stack);
+    applyCanvasSnapshot(activeTree.id, entry.snapshot);
+    syncHistoryAvailability(activeTree.id);
+    setAppToast({ tone: "info", message: `Undid ${entry.label}.` });
+  }, [
+    activeTree.id,
+    applyCanvasSnapshot,
+    snapshotActiveTree,
+    syncHistoryAvailability,
+  ]);
+
+  const redoCanvas = useCallback(() => {
+    const stack = canvasHistoryRef.current.get(activeTree.id);
+    const entry = stack?.future.pop();
+    if (!stack || !entry) return;
+    stack.past.push({ snapshot: snapshotActiveTree(), label: entry.label });
+    if (stack.past.length > MAX_CANVAS_HISTORY) stack.past.shift();
+    canvasHistoryRef.current.set(activeTree.id, stack);
+    applyCanvasSnapshot(activeTree.id, entry.snapshot);
+    syncHistoryAvailability(activeTree.id);
+    setAppToast({ tone: "info", message: `Redid ${entry.label}.` });
+  }, [
+    activeTree.id,
+    applyCanvasSnapshot,
+    snapshotActiveTree,
+    syncHistoryAvailability,
+  ]);
+
+  // Canvas undo/redo never runs while the user is typing in Notes or any field.
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      if (key === "z") {
+        event.preventDefault();
+        if (event.shiftKey) redoCanvas();
+        else undoCanvas();
+      } else if (key === "y") {
+        event.preventDefault();
+        redoCanvas();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [redoCanvas, undoCanvas]);
+
   const [progressByTree, setProgressByTree] = useState<ProgressMap>(() =>
     loadProgressMap(activeTree.id)
   );
@@ -352,34 +560,180 @@ export default function App() {
     () => seedResourceUrls(library.trees, loadResourceUrls())
   );
 
-  useEffect(() => {
-    saveTreeLibrary(library);
-  }, [library]);
+  const applyWorkspace = useCallback((workspace: PersistedWorkspace) => {
+    const nextLibrary =
+      workspace.library.trees.length > 0
+        ? workspace.library
+        : { trees: [sampleTree], activeTreeId: sampleTree.id };
+    setLibrary(nextLibrary);
+    setProgressByTree(workspace.progressByTree);
+    setResourceUrls(seedResourceUrls(nextLibrary.trees, workspace.resourceUrls));
+    setProfile(workspace.profile);
+    setRecoverySnapshot(workspace);
+  }, []);
 
-  // Debounce rapid writes (notes typing, XP ticks) while guaranteeing a flush
-  // when the page is hidden or closed.
+  // Async hydration: IndexedDB first, then the untouched legacy localStorage
+  // copy. Saves stay gated until this finishes so defaults never overwrite data.
   useEffect(() => {
-    const timeout = window.setTimeout(() => saveProgressMap(progressByTree), 250);
-    return () => window.clearTimeout(timeout);
-  }, [progressByTree]);
+    let cancelled = false;
 
-  useEffect(() => {
-    saveResourceUrls(resourceUrls);
-  }, [resourceUrls]);
+    void (async () => {
+      const result = await loadPersistedWorkspace();
+      if (cancelled) return;
 
-  useEffect(() => {
-    const timeout = window.setTimeout(() => saveProfile(profile), 250);
-    return () => window.clearTimeout(timeout);
-  }, [profile]);
+      let workspace = result.workspace;
+      if (result.source === "empty") {
+        ensureDemoWorkspace();
+        workspace = loadWorkspaceFromLocalStorage();
+        setDemoActive(isDemoActive());
+        setDemoBannerVisible(isDemoBannerVisible());
+      }
 
-  useEffect(() => {
-    const flush = () => {
-      saveProgressMap(progressByTree);
-      saveProfile(profile);
+      if (result.corruptedLegacy) {
+        if (result.source === "indexeddb") {
+          // Keep the unreadable legacy values raw; IndexedDB is the safe store.
+          skipLocalMirrorRef.current = true;
+          setAppToast({
+            tone: "warning",
+            message:
+              "Some legacy saved data could not be read. It is preserved while IndexedDB keeps your workspace safe.",
+          });
+        } else {
+          setAutoSaveBlocked(true);
+          setAppToast({
+            tone: "warning",
+            message:
+              "Some saved data could not be read. Autosave is paused to protect it. Restore a backup or reset from Profile.",
+          });
+        }
+      } else if (
+        result.source !== "empty" &&
+        result.workspace.library.trees.length === 0
+      ) {
+        // Never let the sample fallback overwrite a persisted empty/corrupt state.
+        setAutoSaveBlocked(true);
+        setAppToast({
+          tone: "warning",
+          message:
+            "The saved library looked empty, so autosave is paused to protect it. Restore a backup from Profile if needed.",
+        });
+      }
+
+      applyWorkspace(workspace);
+      setIsHydrated(true);
+    })().catch(() => {
+      if (!cancelled) setIsHydrated(true);
+    });
+
+    return () => {
+      cancelled = true;
     };
-    window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
-  }, [progressByTree, profile]);
+  }, [applyWorkspace]);
+
+  // Warm the heavy sections after first paint so opening a node, the Forge,
+  // the Grimoire, Profile, or the World Tree feels instant.
+  useEffect(() => {
+    if (!isHydrated) return;
+    const timer = window.setTimeout(() => {
+      void import("./components/ShopModal");
+      void import("./components/LorebookModal");
+      void import("./components/ProfileModal");
+      void import("./components/NodeDrawer");
+      void import("./components/WorldMap");
+      void import("./components/GuidebookModal");
+      void import("./components/ChangelogModal");
+      void import("./components/GenerateModal");
+      void import("./components/QuizModal");
+      void import("./components/SkillEditorModal");
+      void import("./components/RealmConqueredModal");
+      void import("./components/MobileQuestFeed");
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [isHydrated]);
+
+  const flushWorkspace = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    const workspace = pendingWorkspaceRef.current;
+    pendingWorkspaceRef.current = null;
+    if (!workspace) return;
+    setRecoverySnapshot(workspace);
+
+    const mirrored = skipLocalMirrorRef.current
+      ? false
+      : mirrorWorkspaceToLocalStorage(workspace);
+
+    void writeWorkspaceToDb(workspace).then((savedToDb) => {
+      if (!savedToDb && !mirrored) {
+        setAppToast({
+          tone: "warning",
+          message:
+            "Could not save your latest changes. Export a backup from the ⋯ menu.",
+        });
+      }
+    });
+  }, []);
+
+  const cancelPendingWorkspaceSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingWorkspaceRef.current = null;
+  }, []);
+
+  // Debounce high-frequency writes (notes typing, checkbox toggles, XP ticks).
+  // React state stays immediate, so typing never waits for storage.
+  useEffect(() => {
+    if (!isHydrated || autoSaveBlocked) return;
+
+    pendingWorkspaceRef.current = {
+      library,
+      progressByTree,
+      resourceUrls,
+      profile,
+    };
+    setRecoverySnapshot(pendingWorkspaceRef.current);
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      flushWorkspace();
+    }, 400);
+  }, [
+    isHydrated,
+    autoSaveBlocked,
+    library,
+    progressByTree,
+    resourceUrls,
+    profile,
+    flushWorkspace,
+  ]);
+
+  // Flush pending writes when the tab hides or closes. Audio keeps playing;
+  // only the persistence queue is drained.
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") flushWorkspace();
+    };
+    const handlePageHide = () => flushWorkspace();
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("beforeunload", handlePageHide);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("beforeunload", handlePageHide);
+      flushWorkspace();
+    };
+  }, [flushWorkspace]);
 
   useEffect(() => {
     const handleResize = () =>
@@ -426,6 +780,7 @@ export default function App() {
     const theme = getTheme(profile.activeTheme);
     const root = document.documentElement;
     root.dataset.theme = theme.id;
+    root.dataset.themeMode = getThemeMode(theme);
     for (const [name, value] of Object.entries(theme.variables)) {
       root.style.setProperty(name, value);
     }
@@ -433,6 +788,77 @@ export default function App() {
 
   const handleCloseChangelog = useCallback(() => {
     setChangelogOpen(false);
+  }, []);
+
+  const handleDismissDemoBanner = useCallback(() => {
+    dismissDemoBanner();
+    setDemoBannerVisible(false);
+  }, []);
+
+  const handleClearDemoData = useCallback(() => {
+    const meta = getDemoMeta();
+    if (!meta) {
+      dismissDemoBanner();
+      setDemoActive(false);
+      setDemoBannerVisible(false);
+      return;
+    }
+
+    const demoIds = new Set(meta.treeIds);
+
+    setLibrary((previous) => {
+      const trees = previous.trees.filter((tree) => !demoIds.has(tree.id));
+      if (trees.length === 0) {
+        return { trees: [sampleTree], activeTreeId: sampleTree.id };
+      }
+      return {
+        trees,
+        activeTreeId:
+          previous.activeTreeId && !demoIds.has(previous.activeTreeId)
+            ? previous.activeTreeId
+            : trees[0].id,
+      };
+    });
+
+    setProgressByTree((previous) => {
+      const next = { ...previous };
+      for (const treeId of demoIds) delete next[treeId];
+      return next;
+    });
+
+    setResourceUrls((previous) => {
+      const next = { ...previous };
+      for (const key of Object.keys(next)) {
+        if ([...demoIds].some((treeId) => key.startsWith(`${treeId}:`))) {
+          delete next[key];
+        }
+      }
+      return next;
+    });
+
+    setProfile((previous) => ({
+      ...previous,
+      lifetimeXp: Math.max(
+        0,
+        previous.lifetimeXp - meta.seededLifetimeXp
+      ),
+      spendableXp: Math.max(
+        0,
+        previous.spendableXp - meta.seededSpendableXp
+      ),
+    }));
+
+    clearDemoStorage();
+    setDemoActive(false);
+    setDemoBannerVisible(false);
+    setOpenNodes([]);
+    setDrawerNodeId(null);
+    setQuizNodeId(null);
+    setSkillEditor(null);
+    setFocusTimer((previous) =>
+      previous && demoIds.has(previous.treeId) ? null : previous
+    );
+    setAppToast({ tone: "info", message: "Demo trees cleared." });
   }, []);
 
   const claimRealmBounty = useCallback(
@@ -550,8 +976,63 @@ export default function App() {
     []
   );
 
-  const handleClaimDailyChest = useCallback(() => {
+  const logStudy = useCallback(
+    (entry: { minutes?: number; skills?: number; reviews?: number }) => {
+      const key = getDateKey(new Date());
+      setProfile((previous) => {
+        const studyLog = previous.studyLog ?? {};
+        const current = studyLog[key] ?? {
+          minutes: 0,
+          skills: 0,
+          reviews: 0,
+        };
+        return {
+          ...previous,
+          studyLog: {
+            ...studyLog,
+            [key]: {
+              minutes: current.minutes + (entry.minutes ?? 0),
+              skills: current.skills + (entry.skills ?? 0),
+              reviews: current.reviews + (entry.reviews ?? 0),
+            },
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const logStudyTime = useCallback((treeId: string, elapsedMs: number) => {
+    const minutes = elapsedMs / 60000;
+    if (!treeId || !Number.isFinite(minutes) || minutes < 0.01) return;
+
     const key = getDateKey(new Date());
+    setProfile((previous) => {
+      const studyLog = previous.studyLog ?? {};
+      const current = studyLog[key] ?? {
+        minutes: 0,
+        skills: 0,
+        reviews: 0,
+      };
+      const treeMinutes = { ...(current.treeMinutes ?? {}) };
+      treeMinutes[treeId] =
+        Math.round(((treeMinutes[treeId] ?? 0) + minutes) * 100) / 100;
+
+      return {
+        ...previous,
+        studyLog: {
+          ...studyLog,
+          [key]: {
+            ...current,
+            minutes: Math.round((current.minutes + minutes) * 100) / 100,
+            treeMinutes,
+          },
+        },
+      };
+    });
+  }, []);
+
+  const handleClaimDailyChest = useCallback(() => {    const key = getDateKey(new Date());
     setProfile((previous) => {
       const current = previous.dailyQuests?.[key] ?? {
         focusMinutes: 0,
@@ -591,6 +1072,7 @@ export default function App() {
   // Track wall-clock time spent in the active realm without re-rendering every
   // second. Time is flushed every 30s, when the tab hides, and when switching.
   useEffect(() => {
+    if (!isHydrated) return;
     let accumulated = 0;
     let last = Date.now();
 
@@ -602,6 +1084,7 @@ export default function App() {
         ...previous,
         timeSpentMs: (previous.timeSpentMs ?? 0) + delta,
       }));
+      logStudyTime(activeTree.id, delta);
     };
 
     const tick = () => {
@@ -626,7 +1109,7 @@ export default function App() {
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [activeTree.id, updateProgress]);
+  }, [activeTree.id, isHydrated, logStudyTime, updateProgress]);
 
   const updateActiveTree = useCallback(
     (updater: (tree: SkillTree) => SkillTree) => {
@@ -642,6 +1125,7 @@ export default function App() {
 
   const handleAutoLayout = useCallback(
     (mode: TreeLayoutMode = "vertical") => {
+      recordCanvasHistory("auto-layout");
       // Clean up redundant transitive prerequisites before Dagre re-runs so
       // existing spiderweb trees simplify in place (and persist via storage).
       updateActiveTree((current) => {
@@ -668,11 +1152,12 @@ export default function App() {
       });
       setLayoutNonce((nonce) => nonce + 1);
     },
-    [updateActiveTree]
+    [recordCanvasHistory, updateActiveTree]
   );
 
   const handleMoveNode = useCallback(
     (nodeId: string, position: { x: number; y: number }) => {
+      recordCanvasHistory("node move");
       updateActiveTree((current) => ({
         ...current,
         nodes: current.nodes.map((node) =>
@@ -688,11 +1173,12 @@ export default function App() {
         ),
       }));
     },
-    [updateActiveTree]
+    [recordCanvasHistory, updateActiveTree]
   );
 
   const handleConnectNodes = useCallback(
     (sourceId: string, targetId: string) => {
+      recordCanvasHistory("connection added");
       updateActiveTree((tree) => {
         if (
           !tree.nodes.some((node) => node.id === sourceId) ||
@@ -725,11 +1211,12 @@ export default function App() {
         };
       });
     },
-    [updateActiveTree]
+    [recordCanvasHistory, updateActiveTree]
   );
 
   const handleDisconnectNodes = useCallback(
     (sourceId: string, targetId: string) => {
+      recordCanvasHistory("connection removed");
       updateActiveTree((tree) => ({
         ...tree,
         nodes: tree.nodes.map((node) =>
@@ -748,7 +1235,7 @@ export default function App() {
         ),
       }));
     },
-    [updateActiveTree]
+    [recordCanvasHistory, updateActiveTree]
   );
 
   const completedSet = useMemo(
@@ -888,6 +1375,7 @@ export default function App() {
         ...quest,
         skills: quest.skills + 1,
       }));
+      logStudy({ skills: 1 });
 
       const completesRealm = activeTree.nodes.every(
         (candidate) => candidate.id === nodeId || completedSet.has(candidate.id)
@@ -912,6 +1400,7 @@ export default function App() {
       updateActiveTree,
       updateProgress,
       updateDailyQuest,
+      logStudy,
     ]
   );
 
@@ -992,6 +1481,7 @@ export default function App() {
         recall: quest.recall + 1,
         ...(alreadyCompleted ? {} : { skills: quest.skills + 1 }),
       }));
+      if (!alreadyCompleted) logStudy({ skills: 1 });
 
       const completesRealm =
         !alreadyCompleted &&
@@ -1018,6 +1508,7 @@ export default function App() {
       updateActiveTree,
       updateProgress,
       updateDailyQuest,
+      logStudy,
     ]
   );
 
@@ -1095,6 +1586,7 @@ export default function App() {
         recall: quest.recall + 1,
         ...(alreadyCompleted ? {} : { skills: quest.skills + 1 }),
       }));
+      if (!alreadyCompleted) logStudy({ skills: 1 });
 
       const completesRealm =
         !alreadyCompleted &&
@@ -1122,6 +1614,7 @@ export default function App() {
       updateActiveTree,
       updateProgress,
       updateDailyQuest,
+      logStudy,
     ]
   );
 
@@ -1190,7 +1683,7 @@ export default function App() {
     [handleJumpToNode]
   );
 
-  const handleCramFinished = useCallback(() => {
+  const handleCramFinished = useCallback((reviewedCount = 1) => {
     const rewardKey = `${activeTree.id}:${getDateKey(new Date())}`;
 
     setProfile((previous) => {
@@ -1207,8 +1700,11 @@ export default function App() {
       ...quest,
       recall: quest.recall + 1,
     }));
+    logStudy({
+      reviews: Math.max(1, Math.floor(Number(reviewedCount) || 1)),
+    });
     playVictory();
-  }, [activeTree.id, updateDailyQuest]);
+  }, [activeTree.id, updateDailyQuest, logStudy]);
 
   const handleSaveNotes = useCallback(
     (nodeId: string, notes: string) => {
@@ -1611,14 +2107,21 @@ export default function App() {
   const musicActive = musicOwned && (musicManual || musicAutoActive);
 
   useEffect(() => {
+    let cancelled = false;
     if (musicActive) {
-      startMusic(
-        profile.equippedMusicTrack ?? "midnight-lofi",
-        soundscapePrefs.musicVolume
-      );
-    } else {
-      stopMusic();
+      void loadMusicEngine().then((engine) => {
+        if (cancelled) return;
+        engine.startMusic(
+          profile.equippedMusicTrack ?? "midnight-lofi",
+          soundscapePrefs.musicVolume
+        );
+      });
+    } else if (musicEnginePromise) {
+      void musicEnginePromise.then((engine) => engine.stopMusic());
     }
+    return () => {
+      cancelled = true;
+    };
   }, [
     musicActive,
     profile.equippedMusicTrack,
@@ -1650,7 +2153,9 @@ export default function App() {
       ...previous,
       musicVolume: volume,
     }));
-    setMusicVolume(volume);
+    if (musicEnginePromise) {
+      void musicEnginePromise.then((engine) => engine.setMusicVolume(volume));
+    }
   }, []);
 
   const handleUnlockMusic = useCallback(() => {
@@ -1763,6 +2268,10 @@ export default function App() {
   const handleSaveSkill = useCallback(
     (values: SkillEditorValues) => {
       if (!skillEditor) return;
+
+      recordCanvasHistory(
+        skillEditor.mode === "create" ? "skill created" : "skill edited"
+      );
 
       const skillXp = Math.min(
         MAX_SKILL_XP,
@@ -1922,6 +2431,7 @@ export default function App() {
       activeTree.nodes,
       activeTree.title,
       openNodes,
+      recordCanvasHistory,
       skillEditor,
       updateActiveTree,
     ]
@@ -1938,6 +2448,7 @@ export default function App() {
   );
 
   const performDeleteNode = useCallback((nodeId: string) => {
+    recordCanvasHistory("skill deleted");
     updateActiveTree((tree) => ({
       ...tree,
       nodes: tree.nodes
@@ -1984,7 +2495,7 @@ export default function App() {
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
-  }, [activeTree.id, updateActiveTree]);
+  }, [activeTree.id, recordCanvasHistory, updateActiveTree]);
 
   const handleAddTree = useCallback((nextTree: SkillTree) => {
     setLibrary((previous) => {
@@ -2524,41 +3035,115 @@ export default function App() {
       throw new Error("That file is not a valid LoreTree backup.");
     }
 
+    // A pending debounce from the old workspace must never overwrite the
+    // restored one.
+    cancelPendingWorkspaceSave();
+    canvasHistoryRef.current.clear();
+    setHistoryAvailability({});
+    skipLocalMirrorRef.current = false;
+    setAutoSaveBlocked(false);
+
+    // Restoring a backup ends demo mode so demo cleanup can never touch the
+    // restored realms (which may legitimately reuse the same ids).
+    clearDemoStorage();
+    setDemoActive(false);
+    setDemoBannerVisible(false);
+
     const restoredResourceUrls = seedResourceUrls(
       backup.library.trees,
       backup.resourceUrls
     );
+    const restoredWorkspace: PersistedWorkspace = {
+      library: backup.library,
+      progressByTree: backup.progressByTree,
+      resourceUrls: restoredResourceUrls,
+      profile: backup.profile,
+    };
+    const rollbackWorkspace: PersistedWorkspace = {
+      library,
+      progressByTree,
+      resourceUrls,
+      profile,
+    };
 
-    saveTreeLibrary(backup.library);
-    saveProgressMap(backup.progressByTree);
-    saveResourceUrls(restoredResourceUrls);
-    saveProfile(backup.profile);
+    try {
+      if (!mirrorWorkspaceToLocalStorage(restoredWorkspace)) {
+        setAppToast({
+          tone: "warning",
+          message:
+            "The backup could not be mirrored to localStorage. IndexedDB will still be updated.",
+        });
+      }
+      void writeWorkspaceToDb(restoredWorkspace);
 
-    setLibrary(backup.library);
-    setProgressByTree(backup.progressByTree);
-    setResourceUrls(restoredResourceUrls);
-    setProfile(backup.profile);
-    setOpenNodes([]);
-    setDrawerNodeId(null);
-    setSkillEditor(null);
-    setQuizNodeId(null);
+      setLibrary(backup.library);
+      setProgressByTree(backup.progressByTree);
+      setResourceUrls(restoredResourceUrls);
+      setProfile(backup.profile);
+      setRecoverySnapshot(restoredWorkspace);
+      setOpenNodes([]);
+      setDrawerNodeId(null);
+      setSkillEditor(null);
+      setQuizNodeId(null);
+    } catch (error) {
+      setLibrary(rollbackWorkspace.library);
+      setProgressByTree(rollbackWorkspace.progressByTree);
+      setResourceUrls(rollbackWorkspace.resourceUrls);
+      setProfile(rollbackWorkspace.profile);
+      setRecoverySnapshot(rollbackWorkspace);
+      setAppToast({
+        tone: "warning",
+        message: "Import failed. Your previous workspace was kept.",
+      });
+      throw error instanceof Error ? error : new Error("Import failed.");
+    }
 
     return `Restored ${backup.library.trees.length} tree(s), ${backup.profile.lifetimeXp} lifetime XP, and ${backup.profile.unlockedThemes.length} theme(s).`;
-  }, []);
+  }, [
+    cancelPendingWorkspaceSave,
+    library,
+    profile,
+    progressByTree,
+    resourceUrls,
+  ]);
 
   const handleHardReset = useCallback(() => {
+    cancelPendingWorkspaceSave();
+    canvasHistoryRef.current.clear();
+    setHistoryAvailability({});
     hardResetAll();
-    setLibrary({ trees: [sampleTree], activeTreeId: sampleTree.id });
+    clearDemoStorage();
+    skipLocalMirrorRef.current = false;
+    setAutoSaveBlocked(false);
+    setDemoActive(false);
+    setDemoBannerVisible(false);
+
+    const resetLibrary: TreeLibrary = {
+      trees: [sampleTree],
+      activeTreeId: sampleTree.id,
+    };
+    const resetProfile = loadProfile();
+    const resetWorkspace: PersistedWorkspace = {
+      library: resetLibrary,
+      progressByTree: {},
+      resourceUrls: {},
+      profile: resetProfile,
+    };
+
+    void clearWorkspaceDb().then(() => writeWorkspaceToDb(resetWorkspace));
+    mirrorWorkspaceToLocalStorage(resetWorkspace);
+
+    setLibrary(resetLibrary);
     setProgressByTree({});
     setResourceUrls({});
-    setProfile(loadProfile());
+    setProfile(resetProfile);
     setFocusTimer(null);
     setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
     setShopOpen(false);
-  }, []);
+  }, [cancelPendingWorkspaceSave]);
 
   const handleExportNotes = useCallback(() => {
     const exportTree: SkillTree = {
@@ -2622,6 +3207,7 @@ export default function App() {
       const parent = activeTree.nodes.find((node) => node.id === parentId);
       if (!parent) return;
 
+      recordCanvasHistory("skill added");
       const newNodeId = uniqueNodeId("New Skill", activeTree.nodes);
       const newNode: SkillNode = {
         id: newNodeId,
@@ -2660,7 +3246,7 @@ export default function App() {
         setDrawerNodeId(newNodeId);
       }
     },
-    [activeTree.id, activeTree.nodes, activeTree.title, openNodes, updateActiveTree]
+    [activeTree.id, activeTree.nodes, activeTree.title, openNodes, recordCanvasHistory, updateActiveTree]
   );
 
   const orbEntry = minimizedEntries[minimizedEntries.length - 1] ?? null;
@@ -2953,6 +3539,9 @@ export default function App() {
     () => setSkillEditor({ mode: "create" }),
     []
   );
+  const handleOpenGenerate = useCallback(() => setGenerateOpen(true), []);
+  const handleOpenChangelog = useCallback(() => setChangelogOpen(true), []);
+  const handleOpenGuidebook = useCallback(() => setGuidebookOpen(true), []);
 
   const handleOpenLorebook = useCallback(() => {
     if (isMobile) setActiveMobileTab("lorebook");
@@ -2973,15 +3562,50 @@ export default function App() {
     () => handlePrestigeTree(activeTree.id),
     [activeTree.id, handlePrestigeTree]
   );
+  const handleClaimActiveRealmBounty = useCallback(() => {
+    claimRealmBounty(activeTree.id, activeTree.title, activeTree.nodes.length);
+  }, [
+    claimRealmBounty,
+    activeTree.id,
+    activeTree.nodes.length,
+    activeTree.title,
+  ]);
 
-  const atmospherePaused =
+  const blockingModalOpen =
+    showOpening ||
     shopOpen ||
     lorebookOpen ||
     profileOpen ||
     generateOpen ||
+    changelogOpen ||
+    guidebookOpen ||
     drawerNodeId !== null ||
     quizNodeId !== null ||
-    skillEditor !== null;
+    skillEditor !== null ||
+    realmCelebration !== null ||
+    deleteConfirmNode !== null ||
+    pendingOpenNode !== null;
+
+  const { paused: atmospherePaused } = useAnimationPause({
+    blocked: blockingModalOpen,
+  });
+
+  if (!isHydrated) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-rpg-bg text-rpg-text">
+        <div className="flex flex-col items-center gap-3 px-6 text-center">
+          <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+            <TreePine className="h-7 w-7" strokeWidth={1.7} />
+            <span className="absolute inset-0 rounded-2xl border border-rpg-accent/30 motion-safe:animate-ping" />
+          </div>
+          <p className="text-sm font-bold">Loading your grove…</p>
+          <p className="text-xs text-rpg-text-dimmed">
+            Restoring trees, notes, and progress
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden">
@@ -3005,13 +3629,11 @@ export default function App() {
         realmBounty={realmBounty}
         realmBountyClaimed={realmBountyClaimed}
         realmComplete={realmComplete}
-        onClaimRealmBounty={() =>
-          claimRealmBounty(activeTree.id, activeTree.title, activeTree.nodes.length)
-        }
+        onClaimRealmBounty={handleClaimActiveRealmBounty}
         onSelectTree={handleSelectTree}
         onDeleteTree={handleDeleteTree}
         onLoadSampleTree={handleLoadSampleTree}
-        onNewTree={() => setGenerateOpen(true)}
+        onNewTree={handleOpenGenerate}
         onImportTree={handleAddTree}
         onImportProgress={handleImportProgress}
         onRestoreBackup={handleRestoreBackup}
@@ -3023,99 +3645,106 @@ export default function App() {
         onFocusTimerClick={handleFocusTimerPillClick}
         dailyChestReady={dailyChestReady}
         onReset={handleReset}
-        onOpenChangelog={() => setChangelogOpen(true)}
+        onOpenChangelog={handleOpenChangelog}
+        onOpenGuidebook={handleOpenGuidebook}
       />
       <div className="flex-1 w-full h-full min-h-0 flex overflow-hidden pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
         {isMobile && activeMobileTab === "lorebook" ? (
-          <Suspense fallback={null}>
-            <LorebookModal
-              embedded
-              tree={tree}
-              onClose={() => setActiveMobileTab("skills")}
-              onJumpToNode={handleJumpToNode}
-              onJumpToTimestamp={handleJumpToTimestamp}
-              onFinishCram={handleCramFinished}
-              canEarnReward={canEarnCramReward}
-              onSaveNotes={(nodeId, notes) => handleSaveNotes(nodeId, notes)}
-              onAddRecallCard={handleAddRecallCard}
-              onUpdateRecallCard={handleUpdateRecallCard}
-              onDeleteRecallCard={handleDeleteRecallCard}
-              onClearNodeCards={handleClearNodeCards}
-            />
-          </Suspense>
+          <ErrorBoundary compact label="The Grimoire">
+            <Suspense fallback={<InlineLoadingFallback label="Opening the Grimoire…" />}>
+              <LorebookModal
+                embedded
+                tree={tree}
+                onClose={() => setActiveMobileTab("skills")}
+                onJumpToNode={handleJumpToNode}
+                onJumpToTimestamp={handleJumpToTimestamp}
+                onFinishCram={handleCramFinished}
+                canEarnReward={canEarnCramReward}
+                onSaveNotes={(nodeId, notes) => handleSaveNotes(nodeId, notes)}
+                onAddRecallCard={handleAddRecallCard}
+                onUpdateRecallCard={handleUpdateRecallCard}
+                onDeleteRecallCard={handleDeleteRecallCard}
+                onClearNodeCards={handleClearNodeCards}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : isMobile && activeMobileTab === "armory" ? (
-          <Suspense fallback={null}>
-            <ShopModal
-              key={`shop-${armoryInitialTab}`}
-              embedded
-              isOpen
-              initialTab={armoryInitialTab}
-              onClose={() => setActiveMobileTab("skills")}
-              profile={profile}
-              onBuyItem={handleBuyShopItem}
-              onEquipItem={handleEquipShopItem}
-              onUseConsumable={handleUseConsumable}
-              rustyCount={rustyCount}
-            />
-          </Suspense>
+          <ErrorBoundary compact label="The Forge">
+            <Suspense fallback={<InlineLoadingFallback label="Opening the Forge…" />}>
+              <ShopModal
+                key={`shop-${armoryInitialTab}`}
+                embedded
+                isOpen
+                initialTab={armoryInitialTab}
+                onClose={() => setActiveMobileTab("skills")}
+                profile={profile}
+                onBuyItem={handleBuyShopItem}
+                onEquipItem={handleEquipShopItem}
+                onUseConsumable={handleUseConsumable}
+                rustyCount={rustyCount}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : isMobile && activeMobileTab === "profile" ? (
-          <Suspense fallback={null}>
-            <ProfileModal
-              embedded
-              isOpen
-              onClose={() => setActiveMobileTab("skills")}
-              profile={profile}
-              onOpenShop={handleOpenShopView}
-              onRestoreBackup={handleRestoreBackup}
-              onHardReset={handleHardReset}
-              dailyQuest={todayQuests}
-              dailyChestReady={dailyChestReady}
-              onClaimDailyChest={handleClaimDailyChest}
-            />
-          </Suspense>
+          <ErrorBoundary compact label="The Profile">
+            <Suspense fallback={<InlineLoadingFallback label="Opening your profile…" />}>
+              <ProfileModal
+                embedded
+                isOpen
+                onClose={() => setActiveMobileTab("skills")}
+                profile={profile}
+                treeTitles={treeTitles}
+                onOpenShop={handleOpenShopView}
+                onRestoreBackup={handleRestoreBackup}
+                onHardReset={handleHardReset}
+                dailyQuest={todayQuests}
+                dailyChestReady={dailyChestReady}
+                onClaimDailyChest={handleClaimDailyChest}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : mainView === "world" ? (
-          <Suspense fallback={null}>
-            <WorldMap
-              trees={library.trees}
-              activeTreeId={activeTree.id}
-              progressByTree={progressByTree}
-              onEnterTree={handleEnterRealm}
-              onRenameTree={handleRenameTree}
-              onMoveTree={handleMoveTree}
-              onExportTree={handleExportTreeNotes}
-              onDeleteTree={handleDeleteTree}
-              onPrestigeTree={handlePrestigeTree}
-              onCreateTree={() => setGenerateOpen(true)}
-              claimedRealmBonuses={profile.claimedRealmBonuses ?? {}}
-              onClaimRealmBounty={handleClaimRealmBounty}
-            />
-          </Suspense>
+          <ErrorBoundary compact label="The World Tree">
+            <Suspense fallback={<InlineLoadingFallback label="Opening the World Tree…" />}>
+              <WorldMap
+                trees={library.trees}
+                activeTreeId={activeTree.id}
+                progressByTree={progressByTree}
+                onEnterTree={handleEnterRealm}
+                onRenameTree={handleRenameTree}
+                onMoveTree={handleMoveTree}
+                onExportTree={handleExportTreeNotes}
+                onDeleteTree={handleDeleteTree}
+                onPrestigeTree={handlePrestigeTree}
+                onCreateTree={handleOpenGenerate}
+                claimedRealmBonuses={profile.claimedRealmBonuses ?? {}}
+                onClaimRealmBounty={handleClaimRealmBounty}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : (
           <>
         <div className="flex-1 relative">
           {isMobile && mobilePane === "feed" ? (
-            <Suspense fallback={null}>
-            <MobileQuestFeed
-              tree={tree}
-              onOpenNode={openNode}
-              onNewTree={() => setGenerateOpen(true)}
-              onShowMap={() => setMobilePane("map")}
-              realmBounty={realmBounty}
-              realmBountyClaimed={realmBountyClaimed}
-              realmComplete={realmComplete}
-              onClaimRealmBounty={() =>
-                claimRealmBounty(
-                  activeTree.id,
-                  activeTree.title,
-                  activeTree.nodes.length
-                )
-              }
-              activeNodeId={activeNodeId}
-              activeNodeMinimized={activeNodeMinimized}
-            />
-            </Suspense>
+            <ErrorBoundary compact label="The quest feed">
+              <Suspense fallback={<InlineLoadingFallback label="Loading the quest feed…" />}>
+                <MobileQuestFeed
+                  tree={tree}
+                  onOpenNode={openNode}
+                  onNewTree={handleOpenGenerate}
+                  onShowMap={() => setMobilePane("map")}
+                  realmBounty={realmBounty}
+                  realmBountyClaimed={realmBountyClaimed}
+                  realmComplete={realmComplete}
+                  onClaimRealmBounty={handleClaimActiveRealmBounty}
+                  activeNodeId={activeNodeId}
+                  activeNodeMinimized={activeNodeMinimized}
+                />
+              </Suspense>
+            </ErrorBoundary>
           ) : (
             <>
+              <ErrorBoundary compact label="The skill canvas">
               <TreeCanvas
                 tree={tree}
                 nodePositions={nodePositions}
@@ -3141,6 +3770,10 @@ export default function App() {
                 activeNodeMinimized={activeNodeMinimized}
                 onNodeContextMenu={handleNodeContextMenu}
                 onCanvasInteract={handleCanvasInteract}
+                canUndo={historyAvailability[activeTree.id]?.canUndo ?? false}
+                canRedo={historyAvailability[activeTree.id]?.canRedo ?? false}
+                onUndo={undoCanvas}
+                onRedo={redoCanvas}
                 soundscapePrefs={soundscapePrefs}
                 onChangeSoundscapePrefs={setSoundscapePrefs}
                 soundscapeActive={soundscapeActive}
@@ -3158,6 +3791,7 @@ export default function App() {
                   progress.completed[progress.completed.length - 1] ?? null
                 }
               />
+              </ErrorBoundary>
               <button
                 onClick={handleAddSkill}
                 className="absolute left-3 top-28 z-10 hidden items-center gap-1.5 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 px-3 py-2 text-[11px] font-semibold text-rpg-accent shadow-lg backdrop-blur transition hover:border-rpg-accent/60 hover:bg-rpg-accent/15 md:flex"
@@ -3172,6 +3806,40 @@ export default function App() {
           </>
         )}
       </div>
+
+      {demoBannerVisible && demoActive && (
+        <div
+          role="region"
+          aria-label="Demo trees notice"
+          className="fixed inset-x-3 bottom-[calc(64px+env(safe-area-inset-bottom))] z-[45] mx-auto flex max-w-xl items-start gap-2 rounded-xl border border-rpg-accent/30 bg-rpg-panel/95 px-3 py-2.5 shadow-2xl backdrop-blur md:bottom-4 md:items-center"
+        >
+          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent md:mt-0">
+            <Sparkles className="h-3.5 w-3.5" />
+          </span>
+          <p className="min-w-0 flex-1 text-[10px] leading-relaxed text-rpg-text-dimmed">
+            <span className="font-bold text-rpg-text">
+              Exploring Demo Trees
+            </span>
+            <span className="mx-1">·</span>
+            Add your own API key in{" "}
+            <span className="font-bold text-rpg-accent">+ New Tree</span> to
+            forge custom skill trees
+          </p>
+          <button
+            onClick={handleClearDemoData}
+            className="shrink-0 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1.5 text-[9px] font-bold text-rpg-warning transition hover:bg-rpg-warning/20"
+          >
+            Clear Demo Data
+          </button>
+          <button
+            onClick={handleDismissDemoBanner}
+            aria-label="Dismiss demo banner"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {minimizedEntries.length > 0 && (
         <div className="fixed bottom-4 right-4 z-[55] hidden max-w-[calc(100vw-1.5rem)] flex-col items-end gap-1.5 md:flex">
@@ -3468,7 +4136,7 @@ export default function App() {
       )}
 
       {deleteConfirmNode && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-rpg-bg/80 p-4 backdrop-blur-sm">
           <div className="absolute inset-0" onClick={() => setDeleteConfirmNode(null)} />
           <div className="relative w-full max-w-sm rounded-2xl border border-red/30 bg-rpg-panel p-4 shadow-2xl">
             <div className="flex items-start gap-3">
@@ -3484,7 +4152,7 @@ export default function App() {
                 </p>
                 <p className="mt-1 text-[10px] leading-relaxed text-rpg-text-dimmed">
                   Its notes, sub-quests, recall cards, links, and progress will
-                  be removed from this realm. This cannot be undone.
+                  be removed from this tree. This cannot be undone.
                 </p>
               </div>
             </div>
@@ -3511,7 +4179,7 @@ export default function App() {
       )}
 
       {pendingOpenNode && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-rpg-bg/80 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-rpg-warning/40 bg-rpg-panel p-4 shadow-2xl">
             <h3 className="text-sm font-bold text-rpg-text">
               5 nodes are already open
@@ -3549,7 +4217,8 @@ export default function App() {
         </div>
       )}
 
-        <Suspense fallback={null}>
+        <ErrorBoundary compact label="The skill drawer">
+        <Suspense fallback={<ModalLoadingFallback label="Opening skill…" />}>
         {openNodes.map((entry) => {
           const isActive = entry.nodeId === drawerNodeId;
           const entryNode = isActive
@@ -3641,6 +4310,7 @@ export default function App() {
           );
         })}
         </Suspense>
+        </ErrorBoundary>
       <nav
         className="fixed inset-x-0 bottom-0 z-40 border-t border-rpg-border bg-rpg-panel/95 backdrop-blur md:hidden"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
@@ -3661,7 +4331,7 @@ export default function App() {
             },
             {
               key: "atlas",
-              label: "Atlas",
+              label: "World Tree",
               icon: <MapIcon className="h-5 w-5" />,
               active: activeMobileTab === "atlas",
               badge: false,
@@ -3672,7 +4342,7 @@ export default function App() {
             },
             {
               key: "lorebook",
-              label: "Lorebook",
+              label: "Grimoire",
               icon: <BookOpen className="h-5 w-5" />,
               active: activeMobileTab === "lorebook",
               badge: false,
@@ -3680,7 +4350,7 @@ export default function App() {
             },
             {
               key: "armory",
-              label: "Armory",
+              label: "Forge",
               icon: <Store className="h-5 w-5" />,
               active: activeMobileTab === "armory",
               badge: false,
@@ -3715,7 +4385,8 @@ export default function App() {
         </div>
       </nav>
 
-      <Suspense fallback={null}>
+      <ErrorBoundary compact label="This panel">
+      <Suspense fallback={<ModalLoadingFallback />}>
         {generateOpen && (
           <GenerateModal
             isOpen={generateOpen}
@@ -3775,6 +4446,7 @@ export default function App() {
             isOpen={profileOpen}
             onClose={() => setProfileOpen(false)}
             profile={profile}
+            treeTitles={treeTitles}
             onOpenShop={() => {
               setProfileOpen(false);
               setShopOpen(true);
@@ -3808,6 +4480,15 @@ export default function App() {
           />
         )}
 
+        {guidebookOpen && (
+          <GuidebookModal
+            isOpen={guidebookOpen}
+            onClose={() => setGuidebookOpen(false)}
+            demoActive={demoActive}
+            onClearDemoData={handleClearDemoData}
+          />
+        )}
+
         {realmCelebration && (
           <RealmConqueredModal
             treeTitle={realmCelebration.treeTitle}
@@ -3819,6 +4500,7 @@ export default function App() {
           />
         )}
       </Suspense>
+      </ErrorBoundary>
 
       <XpToastLayer toasts={xpToasts} />
 

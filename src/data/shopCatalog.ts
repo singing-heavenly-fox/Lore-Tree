@@ -245,14 +245,14 @@ export const TITLE_ITEMS: ShopItem[] = [
   {
     id: "lorekeeper",
     name: "Lorekeeper",
-    description: "Guards the stories and notes of the realm.",
+    description: "Guards the stories and notes of your trees.",
     cost: 2500,
     rarity: "epic",
   },
   {
     id: "realm-architect",
-    name: "Realm Architect",
-    description: "Builds worlds out of prerequisites and dreams.",
+    name: "Tree Architect",
+    description: "Builds whole trees out of prerequisites and dreams.",
     cost: 4500,
     rarity: "legendary",
   },

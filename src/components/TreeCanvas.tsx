@@ -6,7 +6,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   ReactFlow,
@@ -30,6 +32,7 @@ import {
 } from "@xyflow/react";
 import {
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   ChevronsDown,
@@ -47,11 +50,17 @@ import {
   Search,
   SlidersHorizontal,
   Star,
+  Undo2,
+  Redo2,
   X,
   Zap,
 } from "lucide-react";
 import CanvasAtmosphere from "./CanvasAtmosphere";
-import SkillNodeComponent from "./SkillNode";
+import GeometricPatternLayer from "./GeometricPatternLayer";
+import SkillNodeComponent, {
+  type FogZone,
+  type TraceRole,
+} from "./SkillNode";
 import PortalPopover from "./notes/PortalPopover";
 import SoundscapeControl from "./SoundscapeControl";
 import type { SkillTree } from "../types/tree";
@@ -66,6 +75,13 @@ import {
   type MinimapStylePreset,
 } from "../utils/minimapPrefs";
 import { useIsMobile } from "../utils/useMediaQuery";
+import {
+  loadVisualPrefs,
+  saveVisualPrefs,
+  type CanvasTexture,
+  type VisualPrefs,
+} from "../utils/visualPrefs";
+import { computePathTrace, edgeTraceId } from "../utils/graphTrace";
 import type { SoundscapePrefs } from "../utils/soundFx";
 import { MUSIC_TRACKS } from "../data/musicTracks";
 
@@ -75,6 +91,9 @@ type NodeData = {
   frame: string;
   activeNode: boolean;
   activeNodeMinimized: boolean;
+  fogZone: FogZone;
+  traceRole: TraceRole;
+  dissolve: boolean;
   onContextMenu?: (
     event: ReactMouseEvent<HTMLDivElement>,
     nodeId: string
@@ -110,6 +129,10 @@ interface TreeCanvasProps {
     nodeId: string
   ) => void;
   onCanvasInteract?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
   soundscapePrefs?: SoundscapePrefs;
   onChangeSoundscapePrefs?: (next: SoundscapePrefs) => void;
   soundscapeActive?: boolean;
@@ -127,6 +150,21 @@ const FX_STORAGE_KEY = "loretree-fx-enabled";
 const NODE_WIDTH = 260;
 const NODE_HEIGHT = 150;
 
+// Reused style objects keep React Flow's memoized node wrappers stable.
+const NODE_STYLE_VISIBLE: CSSProperties = {
+  opacity: 1,
+  transition: "opacity 240ms ease",
+};
+const NODE_STYLE_DIMMED: CSSProperties = {
+  opacity: 0.2,
+  transition: "opacity 240ms ease",
+};
+const NODE_STYLE_TRACE_DIMMED: CSSProperties = {
+  opacity: 0.28,
+  transition: "opacity 240ms ease",
+};
+const EMPTY_ID_SET = new Set<string>();
+
 type NodeFilter =
   | "all"
   | "available"
@@ -141,6 +179,91 @@ const FILTERS: { id: NodeFilter; label: string }[] = [
   { id: "mastered", label: "Mastered" },
   { id: "has-notes", label: "Has Notes" },
 ];
+
+const CANVAS_TEXTURES: { id: CanvasTexture; label: string }[] = [
+  { id: "dots", label: "Dots" },
+  { id: "hex-wireframe", label: "Hex" },
+  { id: "crystal-facets", label: "Facets" },
+  { id: "minimal", label: "Minimal" },
+];
+
+function FilterDropdown({
+  value,
+  onChange,
+  className = "",
+  menuClassName = "",
+}: {
+  value: NodeFilter;
+  onChange: (next: NodeFilter) => void;
+  className?: string;
+  menuClassName?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = FILTERS.find((filter) => filter.id === value) ?? FILTERS[0];
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [open]);
+
+  return (
+    <div className={`relative ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((previous) => !previous)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/70 px-2.5 py-2 text-[10px] font-bold text-rpg-text-dimmed transition hover:border-rpg-accent/40 hover:text-rpg-text"
+      >
+        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-rpg-accent" />
+        <span className="min-w-0 flex-1 truncate text-left">
+          {current?.label ?? "All"}
+        </span>
+        <ChevronDown
+          className={`h-3 w-3 shrink-0 transition-transform duration-150 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div
+            role="listbox"
+            aria-label="Filter skills"
+            className={`dropdown-pop absolute left-0 top-full z-50 mt-1 min-w-[168px] rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl ${menuClassName}`}
+          >
+            {FILTERS.map((filter) => (
+              <button
+                key={filter.id}
+                type="button"
+                role="option"
+                aria-selected={value === filter.id}
+                onClick={() => {
+                  onChange(filter.id);
+                  setOpen(false);
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold transition-colors ${
+                  value === filter.id
+                    ? "bg-rpg-accent/15 text-rpg-accent"
+                    : "text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+                }`}
+              >
+                {filter.label}
+                {value === filter.id && <Check className="h-3 w-3" />}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 const NODE_TYPES = { skillNode: SkillNodeComponent };
 
@@ -202,26 +325,23 @@ const MINIMAP_STYLE_CONFIG: Record<
   },
 };
 
-// Reuse node data objects across drag frames so memoized SkillNode cards do
-// not re-render while only their position changes.
-const NODE_DATA_CACHE = new WeakMap<
-  object,
-  {
-    frame: string;
-    activeNode: boolean;
-    activeNodeMinimized: boolean;
-    contextEnabled: boolean;
-    data: NodeData;
-  }
->();
-
 type ConduitEdgeData = {
-  onDisconnect?: () => void;
+  onDisconnect?: (source: string, target: string) => void;
+  source?: string;
+  target?: string;
   edgeStyle?: string;
   fxEnabled?: boolean;
   locked?: boolean;
   glow?: boolean;
+  trace?: "ancestor" | "next" | null;
 };
+
+// Module-level caches keyed by tree id + a render-relevant signature. They let
+// memoized node/edge components keep shallow-equal props across parent renders
+// without mutating any value owned by a React hook.
+const NODE_DATA_CACHE = new Map<string, { key: string; data: NodeData }>();
+const EDGE_DATA_CACHE = new Map<string, ConduitEdgeData>();
+const EDGE_STYLE_CACHE = new Map<string, CSSProperties>();
 
 function ConduitEdge({
   id,
@@ -241,6 +361,7 @@ function ConduitEdge({
   const fxEnabled = edgeData?.fxEnabled ?? true;
   const locked = edgeData?.locked ?? false;
   const glow = edgeData?.glow ?? false;
+  const trace = edgeData?.trace ?? null;
 
   const [edgePath, labelX, labelY] = useMemo(() => {
     const common = {
@@ -273,6 +394,14 @@ function ConduitEdge({
   const opacity = Number(style?.opacity ?? cosmetic.opacity);
   const flowClass =
     fxEnabled && cosmetic.animated ? "conduit-dash-flow" : undefined;
+  const traceClass =
+    fxEnabled && trace === "ancestor"
+      ? "conduit-trace-flow"
+      : fxEnabled && trace === "next"
+        ? "conduit-next-flow"
+        : undefined;
+  const motionClass =
+    [flowClass, traceClass].filter(Boolean).join(" ") || undefined;
   const shimmerClass =
     fxEnabled && cosmetic.shimmer ? "conduit-beam-shimmer" : undefined;
   const energyClass =
@@ -300,6 +429,7 @@ function ConduitEdge({
           <BaseEdge
             id={id}
             path={edgePath}
+            className={motionClass}
             style={{ ...style, transform: "translateY(-2px)" }}
           />
           <BaseEdge
@@ -330,7 +460,7 @@ function ConduitEdge({
         <BaseEdge
           id={id}
           path={edgePath}
-          className={flowClass}
+          className={motionClass}
           style={style}
         />
       )}
@@ -420,7 +550,10 @@ function ConduitEdge({
             title="Disconnect prerequisite"
             onClick={(event) => {
               event.stopPropagation();
-              onDisconnect();
+              onDisconnect(
+                edgeData?.source ?? "",
+                edgeData?.target ?? ""
+              );
             }}
             style={{
               position: "absolute",
@@ -503,6 +636,10 @@ function TreeCanvasInner({
   activeNodeMinimized = false,
   onNodeContextMenu,
   onCanvasInteract,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
   soundscapePrefs,
   onChangeSoundscapePrefs,
   soundscapeActive = false,
@@ -518,6 +655,26 @@ function TreeCanvasInner({
   const { fitView, setCenter } = useReactFlow();
   const isMobile = useIsMobile();
   const [fxEnabled, setFxEnabled] = useState(loadFxEnabled);
+  const [visualPrefs, setVisualPrefs] =
+    useState<VisualPrefs>(loadVisualPrefs);
+  const {
+    canvasTexture,
+    pathTrace: pathTraceEnabled,
+    fogOfWar: fogOfWarEnabled,
+  } = visualPrefs;
+  const [hoveredTraceNodeId, setHoveredTraceNodeId] = useState<string | null>(
+    null
+  );
+  const hoverTraceTimerRef = useRef<number | null>(null);
+  const hoverCandidateRef = useRef<string | null>(null);
+  const [dissolveNodeIds, setDissolveNodeIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const dissolveTimerRef = useRef<number | null>(null);
+  const previousFogZonesRef = useRef<{
+    treeId: string;
+    zones: Map<string, FogZone>;
+  } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(true);
   const isDraggingNodeRef = useRef(false);
   const [activeFilter, setActiveFilter] = useState<NodeFilter>("all");
@@ -548,6 +705,11 @@ function TreeCanvasInner({
   const mobileSearchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    NODE_DATA_CACHE.clear();
+    EDGE_DATA_CACHE.clear();
+  }, [tree.id]);
+
+  useEffect(() => {
     if (mobileSearchOpen) mobileSearchRef.current?.focus();
   }, [mobileSearchOpen]);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -563,13 +725,24 @@ function TreeCanvasInner({
   );
 
   const treeBounds = useMemo(() => {
-    const positions = Object.values(nodePositions);
-    if (positions.length === 0) return { width: 0, height: 0 };
-    const xs = positions.map((position) => position.x);
-    const ys = positions.map((position) => position.y);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const position of Object.values(nodePositions)) {
+      if (position.x < minX) minX = position.x;
+      if (position.y < minY) minY = position.y;
+      if (position.x > maxX) maxX = position.x;
+      if (position.y > maxY) maxY = position.y;
+    }
+
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+      return { width: 0, height: 0 };
+    }
     return {
-      width: Math.max(...xs) - Math.min(...xs) + NODE_WIDTH,
-      height: Math.max(...ys) - Math.min(...ys) + NODE_HEIGHT,
+      width: maxX - minX + NODE_WIDTH,
+      height: maxY - minY + NODE_HEIGHT,
     };
   }, [nodePositions]);
 
@@ -622,6 +795,120 @@ function TreeCanvasInner({
     });
   };
 
+  // Global hint for CSS pattern layers (including ones outside the canvas).
+  useEffect(() => {
+    document.documentElement.dataset.fx = fxEnabled ? "on" : "off";
+  }, [fxEnabled]);
+
+  const updateVisualPrefs = (patch: Partial<VisualPrefs>) => {
+    setVisualPrefs((previous) => {
+      const next = { ...previous, ...patch };
+      saveVisualPrefs(next);
+      return next;
+    });
+  };
+
+  const chooseCanvasTexture = (next: CanvasTexture) => {
+    updateVisualPrefs({ canvasTexture: next });
+  };
+
+  const handleTraceEnter = useCallback(
+    (nodeId: string) => {
+      if (isMobile) return;
+      if (hoverCandidateRef.current === nodeId) return;
+      hoverCandidateRef.current = nodeId;
+      if (hoverTraceTimerRef.current !== null) {
+        window.clearTimeout(hoverTraceTimerRef.current);
+      }
+      hoverTraceTimerRef.current = window.setTimeout(() => {
+        hoverTraceTimerRef.current = null;
+        setHoveredTraceNodeId(nodeId);
+      }, 120);
+    },
+    [isMobile]
+  );
+
+  const handleTraceLeave = useCallback(() => {
+    hoverCandidateRef.current = null;
+    if (hoverTraceTimerRef.current !== null) {
+      window.clearTimeout(hoverTraceTimerRef.current);
+      hoverTraceTimerRef.current = null;
+    }
+    setHoveredTraceNodeId(null);
+  }, []);
+
+  // Event delegation: one listener for the whole canvas instead of a fresh
+  // callback per node card.
+  const handleCanvasPointerOver = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null;
+      const nodeElement = target?.closest?.(
+        ".react-flow__node"
+      ) as HTMLElement | null;
+      const nodeId = nodeElement?.getAttribute("data-id");
+      if (nodeId) handleTraceEnter(nodeId);
+    },
+    [handleTraceEnter]
+  );
+
+  const handleCanvasPointerOut = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null;
+      const nodeElement = target?.closest?.(
+        ".react-flow__node"
+      ) as HTMLElement | null;
+      if (!nodeElement) return;
+      const related =
+        event.relatedTarget as Parameters<HTMLElement["contains"]>[0];
+      if (related && nodeElement.contains(related)) return;
+      // Moving straight to another node: keep the old trace visible until the
+      // new node's 120ms debounce fires, so sweeping never flickers.
+      if (
+        related &&
+        related.nodeType === 1 &&
+        (related as Element).closest(".react-flow__node")
+      ) {
+        return;
+      }
+      handleTraceLeave();
+    },
+    [handleTraceLeave]
+  );
+
+  useEffect(() => {
+    const clearTrace = () => handleTraceLeave();
+    window.addEventListener("blur", clearTrace);
+    document.addEventListener("pointerleave", clearTrace);
+    return () => {
+      window.removeEventListener("blur", clearTrace);
+      document.removeEventListener("pointerleave", clearTrace);
+    };
+  }, [handleTraceLeave]);
+
+  useEffect(
+    () => () => {
+      if (hoverTraceTimerRef.current !== null) {
+        window.clearTimeout(hoverTraceTimerRef.current);
+      }
+      if (dissolveTimerRef.current !== null) {
+        window.clearTimeout(dissolveTimerRef.current);
+      }
+    },
+    []
+  );
+
+  const cycleCanvasTexture = () => {
+    const index = CANVAS_TEXTURES.findIndex(
+      (texture) => texture.id === canvasTexture
+    );
+    const next = CANVAS_TEXTURES[(index + 1) % CANVAS_TEXTURES.length];
+    if (next) chooseCanvasTexture(next.id);
+  };
+
+  const canvasTextureLabel =
+    CANVAS_TEXTURES.find((texture) => texture.id === canvasTexture)?.label ??
+    "Dots";
+
   const updateMinimapPrefs = (patch: Partial<MinimapPrefs>) => {
     const next = { ...minimapPrefs, ...patch };
     setMinimapPrefs(next);
@@ -644,6 +931,16 @@ function TreeCanvasInner({
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === "k"
       ) {
+        const target = event.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
         event.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
@@ -717,6 +1014,8 @@ function TreeCanvasInner({
 
   const matchingNodeIds = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    // Common case: no search and no filter. Skip building a set entirely.
+    if (!query && activeFilter === "all") return null;
 
     return new Set(
       tree.nodes
@@ -750,51 +1049,211 @@ function TreeCanvasInner({
     );
   }, [tree.nodes, activeFilter, searchQuery]);
 
+  const statusById = useMemo(
+    () => new Map(tree.nodes.map((node) => [node.id, node.status])),
+    [tree.nodes]
+  );
+
+  const traceTargetId = pathTraceEnabled ? hoveredTraceNodeId : null;
+
+  const pathTrace = useMemo(
+    () =>
+      traceTargetId
+        ? computePathTrace(traceTargetId, tree.nodes, tree.edges)
+        : null,
+    [traceTargetId, tree.nodes, tree.edges]
+  );
+
+  const traceActive = Boolean(
+    pathTrace &&
+      (pathTrace.ancestorEdgeIds.size > 0 ||
+        pathTrace.nextUnlockEdgeIds.size > 0)
+  );
+  const traceNodeIds = pathTrace?.pathNodeIds ?? EMPTY_ID_SET;
+  const traceNextUnlockIds = pathTrace?.nextUnlockNodeIds ?? EMPTY_ID_SET;
+
+  const traceRoleFor = useCallback(
+    (nodeId: string): TraceRole => {
+      if (!traceActive || !traceTargetId) return null;
+      if (nodeId === traceTargetId) return "target";
+      if (traceNodeIds.has(nodeId)) return "ancestor";
+      if (traceNextUnlockIds.has(nodeId)) return "next";
+      return null;
+    },
+    [traceActive, traceTargetId, traceNodeIds, traceNextUnlockIds]
+  );
+
+  const fogZones = useMemo(() => {
+    const zones = new Map<string, FogZone>();
+    for (const node of tree.nodes) {
+      if (
+        !fogOfWarEnabled ||
+        node.status !== "Locked" ||
+        node.mastered === true ||
+        node.id === activeNodeId
+      ) {
+        zones.set(node.id, "explored");
+        continue;
+      }
+      const frontier = node.prerequisites.some((prerequisite) => {
+        const status = statusById.get(prerequisite);
+        return status === "Available" || status === "Completed";
+      });
+      zones.set(node.id, frontier ? "frontier" : "deep");
+    }
+    return zones;
+  }, [tree.nodes, activeNodeId, fogOfWarEnabled, statusById]);
+
+  useEffect(() => {
+    const previous = previousFogZonesRef.current;
+    previousFogZonesRef.current = { treeId: tree.id, zones: fogZones };
+    if (!fogOfWarEnabled || !previous || previous.treeId !== tree.id) return;
+
+    const revealed = new Set<string>();
+    for (const [nodeId, zone] of fogZones) {
+      // Opening a node should not play the "fog cleared" reward animation;
+      // that is reserved for actual progression.
+      if (nodeId === activeNodeId) continue;
+      if (previous.zones.get(nodeId) === "deep" && zone !== "deep") {
+        revealed.add(nodeId);
+      }
+    }
+    if (revealed.size === 0) return;
+
+    // Deferred so the effect body itself does not trigger a cascading render.
+    const revealTimer = window.setTimeout(() => {
+      setDissolveNodeIds(revealed);
+      if (dissolveTimerRef.current !== null) {
+        window.clearTimeout(dissolveTimerRef.current);
+      }
+      dissolveTimerRef.current = window.setTimeout(() => {
+        dissolveTimerRef.current = null;
+        setDissolveNodeIds(new Set());
+      }, 760);
+    }, 0);
+
+    return () => window.clearTimeout(revealTimer);
+  }, [fogZones, tree.id, fogOfWarEnabled, activeNodeId]);
+
+  const deepFogAnchor = useMemo(() => {
+    if (!fogOfWarEnabled) return null;
+    const positions = Object.values(nodePositions);
+    if (positions.length === 0) return null;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const position of positions) {
+      if (position.x < minX) minX = position.x;
+      if (position.y < minY) minY = position.y;
+      if (position.x > maxX) maxX = position.x;
+      if (position.y > maxY) maxY = position.y;
+    }
+
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    for (const node of tree.nodes) {
+      if (fogZones.get(node.id) !== "deep") continue;
+      const position = nodePositions[node.id];
+      if (!position) continue;
+      sumX += position.x;
+      sumY += position.y;
+      count += 1;
+    }
+    if (count === 0) return null;
+
+    const ratioX = (sumX / count - minX) / Math.max(1, maxX - minX);
+    const ratioY = (sumY / count - minY) / Math.max(1, maxY - minY);
+    return {
+      left: `${Math.round(Math.min(1, Math.max(0, ratioX)) * 100)}%`,
+      top: `${Math.round(Math.min(1, Math.max(0, ratioY)) * 100)}%`,
+    };
+  }, [fogOfWarEnabled, tree.nodes, fogZones, nodePositions]);
+
+  const minimapNodeColor = useCallback(
+    (node: Node) => {
+      if (!traceActive) return getMinimapNodeColor(node);
+      return traceNodeIds.has(node.id) || node.id === traceTargetId
+        ? "var(--accent-primary)"
+        : "var(--color-rpg-border)";
+    },
+    [traceActive, traceNodeIds, traceTargetId]
+  );
+
   const desiredNodes: Node<NodeData>[] = useMemo(() => {
     const dataFor = (node: SkillTree["nodes"][number]): NodeData => {
       const activeNode = activeNodeId === node.id;
+      const minimizedForNode = activeNode && activeNodeMinimized;
       const contextEnabled = !isMobile && Boolean(onNodeContextMenu);
-      const cached = NODE_DATA_CACHE.get(node);
-      if (
-        cached &&
-        cached.frame === equippedFrame &&
-        cached.activeNode === activeNode &&
-        cached.activeNodeMinimized === activeNodeMinimized &&
-        cached.contextEnabled === contextEnabled
-      ) {
-        return cached.data;
-      }
+      const fogZone = fogZones.get(node.id) ?? "explored";
+      const traceRole = traceRoleFor(node.id);
+      const dissolve = dissolveNodeIds.has(node.id);
+
+      // Only fields SkillNode actually renders are part of the signature, so
+      // editing notes or links never re-renders unrelated node cards.
+      const signature = [
+        tree.id,
+        node.id,
+        node.title,
+        node.description,
+        node.xp,
+        node.status,
+        node.prerequisites.length,
+        node.mastered ? 1 : 0,
+        node.isBoss ? 1 : 0,
+        node.lastReviewedAt ?? 0,
+        node.reviewStage ?? 0,
+        (node.subQuests ?? []).map((quest) => (quest.done ? 1 : 0)).join(""),
+      ].join("|");
+      const cacheKey = `${signature}::${equippedFrame}::${activeNode ? 1 : 0}::${
+        minimizedForNode ? 1 : 0
+      }::${contextEnabled ? 1 : 0}::${isMobile ? 1 : 0}::${fogZone}::${
+        traceRole ?? ""
+      }::${dissolve ? 1 : 0}`;
+
+      const cached = NODE_DATA_CACHE.get(node.id);
+      if (cached && cached.key === cacheKey) return cached.data;
+
       const data: NodeData = {
         label: node.title,
         node,
         frame: equippedFrame,
         activeNode,
-        activeNodeMinimized,
+        activeNodeMinimized: minimizedForNode,
+        fogZone,
+        traceRole,
+        dissolve,
         onContextMenu: contextEnabled ? onNodeContextMenu : undefined,
       };
-      NODE_DATA_CACHE.set(node, {
-        frame: equippedFrame,
-        activeNode,
-        activeNodeMinimized,
-        contextEnabled,
-        data,
-      });
+      NODE_DATA_CACHE.set(node.id, { key: cacheKey, data });
       return data;
     };
 
-    return tree.nodes.map((node) => ({
-      id: node.id,
-      type: "skillNode",
-      position: nodePositions[node.id] ?? { x: 0, y: 0 },
-      data: dataFor(node),
-      className:
-        highlightedNodeId === node.id ? "node-focus-pulse" : undefined,
-      style: {
-        opacity: matchingNodeIds.has(node.id) ? 1 : 0.2,
-        transition: "opacity 200ms ease",
-      },
-    }));
+    return tree.nodes.map((node) => {
+      const traceDimmed =
+        traceActive &&
+        !traceNodeIds.has(node.id) &&
+        node.id !== traceTargetId &&
+        !traceNextUnlockIds.has(node.id);
+
+      return {
+        id: node.id,
+        type: "skillNode",
+        position: nodePositions[node.id] ?? { x: 0, y: 0 },
+        data: dataFor(node),
+        className:
+          highlightedNodeId === node.id ? "node-focus-pulse" : undefined,
+        style: matchingNodeIds && !matchingNodeIds.has(node.id)
+          ? NODE_STYLE_DIMMED
+          : traceDimmed
+            ? NODE_STYLE_TRACE_DIMMED
+            : NODE_STYLE_VISIBLE,
+      };
+    });
   }, [
+    tree.id,
     tree.nodes,
     nodePositions,
     matchingNodeIds,
@@ -804,6 +1263,13 @@ function TreeCanvasInner({
     activeNodeMinimized,
     isMobile,
     onNodeContextMenu,
+    fogZones,
+    traceRoleFor,
+    dissolveNodeIds,
+    traceActive,
+    traceNodeIds,
+    traceNextUnlockIds,
+    traceTargetId,
   ]);
 
   const [rfNodes, setRfNodes, onNodesChange] =
@@ -812,13 +1278,24 @@ function TreeCanvasInner({
   useEffect(() => {
     // Never overwrite live drag positions with the parent tree snapshot.
     if (isDraggingNodeRef.current) return;
-    setRfNodes(desiredNodes);
-  }, [desiredNodes, setRfNodes]);
 
-  const statusById = useMemo(
-    () => new Map(tree.nodes.map((node) => [node.id, node.status])),
-    [tree.nodes]
-  );
+    // Merge instead of replacing so React Flow keeps its internal measurement,
+    // selection, and drag fields. Replacing them caused hover-trace flicker.
+    setRfNodes((previous) => {
+      const previousById = new Map(previous.map((node) => [node.id, node]));
+      return desiredNodes.map((next) => {
+        const old = previousById.get(next.id);
+        if (!old) return next;
+        const unchanged =
+          old.data === next.data &&
+          old.style === next.style &&
+          old.className === next.className &&
+          old.position === next.position &&
+          old.type === next.type;
+        return unchanged ? old : { ...old, ...next };
+      });
+    });
+  }, [desiredNodes, setRfNodes]);
 
   const edges: Edge[] = useMemo(() => {
     const cosmetic = getEdgeStyle(equippedEdge);
@@ -829,11 +1306,18 @@ function TreeCanvasInner({
         const targetStatus = statusById.get(edge.target) ?? "Locked";
         const locked =
           sourceStatus === "Locked" || targetStatus === "Locked";
+        const traceKey = edgeTraceId(edge.source, edge.target);
+        const ancestorTrace =
+          traceActive && (pathTrace?.ancestorEdgeIds.has(traceKey) ?? false);
+        const nextTrace =
+          traceActive &&
+          (pathTrace?.nextUnlockEdgeIds.has(traceKey) ?? false);
+        const trace = ancestorTrace ? "ancestor" : nextTrace ? "next" : null;
 
-        let stroke = "#64748b";
+        let stroke = "var(--color-rpg-text-dimmed)";
         let strokeWidth = cosmetic.width;
         let strokeDasharray: string | undefined = cosmetic.dash;
-        let opacity = cosmetic.opacity;
+        let opacity = Math.max(cosmetic.opacity, 0.7);
         let glow = false;
 
         if (sourceStatus === "Completed" && targetStatus === "Completed") {
@@ -851,10 +1335,51 @@ function TreeCanvasInner({
         } else if (locked) {
           // Keep inactive conduits readable instead of letting them fade into
           // the canvas at low zoom levels.
-          stroke = "#475569";
-          strokeWidth = Math.max(1.8, cosmetic.width * 0.8);
+          stroke = "var(--color-rpg-text-dimmed)";
+          strokeWidth = Math.max(2, cosmetic.width * 0.9);
           if (allowDash) strokeDasharray = "5 5";
-          opacity = 0.62;
+          opacity = 0.82;
+        }
+
+        if (ancestorTrace) {
+          stroke =
+            "color-mix(in srgb, var(--tier-mastered) 55%, var(--accent-primary))";
+          strokeWidth = Math.max(3, strokeWidth + 0.8);
+          strokeDasharray = "10 8";
+          opacity = 1;
+          glow = true;
+        } else if (nextTrace) {
+          stroke = "var(--accent-warm)";
+          strokeWidth = Math.max(2.2, strokeWidth);
+          strokeDasharray = "4 6";
+          opacity = 1;
+        } else if (traceActive) {
+          opacity = Math.min(opacity, 0.28);
+        }
+
+        const styleKey = `${stroke}|${strokeWidth}|${strokeDasharray ?? ""}|${opacity}`;
+        let edgeStyle = EDGE_STYLE_CACHE.get(styleKey);
+        if (!edgeStyle) {
+          edgeStyle = { stroke, strokeWidth, strokeDasharray, opacity };
+          EDGE_STYLE_CACHE.set(styleKey, edgeStyle);
+        }
+
+        const dataKey = `${tree.id}:${edge.source}->${edge.target}:${equippedEdge}:${
+          fxEnabled ? 1 : 0
+        }:${locked ? 1 : 0}:${glow ? 1 : 0}:${trace ?? ""}`;
+        let edgeData = EDGE_DATA_CACHE.get(dataKey);
+        if (!edgeData) {
+          edgeData = {
+            onDisconnect: onDisconnectNodes,
+            source: edge.source,
+            target: edge.target,
+            edgeStyle: equippedEdge,
+            fxEnabled,
+            locked,
+            glow,
+            trace,
+          };
+          EDGE_DATA_CACHE.set(dataKey, edgeData);
         }
 
         return {
@@ -862,25 +1387,14 @@ function TreeCanvasInner({
           source: edge.source,
           target: edge.target,
           type: "conduit",
-          data: {
-            onDisconnect: () =>
-              onDisconnectNodes(edge.source, edge.target),
-            edgeStyle: equippedEdge,
-            fxEnabled,
-            locked,
-            glow,
-          },
+          data: edgeData,
           selected:
             selectedEdgeId === `e${edge.source}-${edge.target}`,
-          style: {
-            stroke,
-            strokeWidth,
-            strokeDasharray,
-            opacity,
-          },
+          style: edgeStyle,
         };
       });
   }, [
+    tree.id,
     tree.edges,
     statusById,
     primary,
@@ -889,10 +1403,12 @@ function TreeCanvasInner({
     selectedEdgeId,
     onDisconnectNodes,
     equippedEdge,
+    traceActive,
+    pathTrace,
   ]);
 
   const searchResults = useMemo(() => {
-    if (!searchQuery.trim()) return [];
+    if (!searchQuery.trim() || !matchingNodeIds) return [];
     return tree.nodes
       .filter((node) => matchingNodeIds.has(node.id))
       .slice(0, 8);
@@ -916,17 +1432,21 @@ function TreeCanvasInner({
   );
 
   const handleNodeClick = useCallback(
-    (_event: ReactMouseEvent, node: Node<NodeData>) => onNodeClick(node.id),
+    (_event: ReactMouseEvent, node: Node<NodeData>) => {
+      setHoveredTraceNodeId(null);
+      onNodeClick(node.id);
+    },
     [onNodeClick]
   );
   const handleEdgeClick = useCallback(
     (_event: ReactMouseEvent, edge: Edge) => setSelectedEdgeId(edge.id),
     [setSelectedEdgeId]
   );
-  const handlePaneClick = useCallback(
-    () => setSelectedEdgeId(null),
-    [setSelectedEdgeId]
-  );
+  const handlePaneClick = useCallback(() => {
+    setSelectedEdgeId(null);
+    setHoveredTraceNodeId(null);
+    onCanvasInteract?.();
+  }, [onCanvasInteract]);
 
   const handleNodeDragStart = useCallback(() => {
     isDraggingNodeRef.current = true;
@@ -994,7 +1514,7 @@ function TreeCanvasInner({
       setHighlightedNodeId(nodeId);
       window.setTimeout(() => setHighlightedNodeId(null), 1200);
     },
-    [jumpToNode]
+    [jumpToNode, setHighlightedNodeId]
   );
 
   // Changes to the tree identity or structure mean Dagre has produced new
@@ -1033,15 +1553,67 @@ function TreeCanvasInner({
   }, [focusRequest, nodePositions, setCenter]);
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#07080d]">
+    <div className="relative h-full w-full overflow-hidden bg-rpg-bg">
       <CanvasAtmosphere
         themeId={activeTheme}
         patternId={activePattern}
         fxEnabled={fxEnabled}
-        paused={atmospherePaused}
+        paused={atmospherePaused || !fxEnabled}
       />
 
-      <div className="relative z-10 h-full w-full">
+      {canvasTexture === "hex-wireframe" && (
+        <GeometricPatternLayer
+          variant="hex-wireframe"
+          intensity="subtle"
+          animated={fxEnabled}
+          scale={0.4}
+          className="absolute inset-0 z-[5]"
+        />
+      )}
+      {canvasTexture === "crystal-facets" && (
+        <GeometricPatternLayer
+          variant="low-poly-facets"
+          intensity="subtle"
+          animated={fxEnabled}
+          scale={0.9}
+          className="absolute inset-0 z-[5]"
+        />
+      )}
+
+      {deepFogAnchor && (
+        <>
+          <div
+            aria-hidden="true"
+            className="fog-mist-layer z-[4]"
+            style={{
+              left: deepFogAnchor.left,
+              top: deepFogAnchor.top,
+              width: "46%",
+              height: "46%",
+              marginLeft: "-23%",
+              marginTop: "-23%",
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="fog-mist-layer fog-mist-layer--b z-[4]"
+            style={{
+              left: deepFogAnchor.left,
+              top: deepFogAnchor.top,
+              width: "38%",
+              height: "38%",
+              marginLeft: "-19%",
+              marginTop: "-19%",
+            }}
+          />
+        </>
+      )}
+
+      <div
+        className="relative z-10 h-full w-full"
+        onPointerOver={handleCanvasPointerOver}
+        onPointerOut={handleCanvasPointerOut}
+      >
         <ReactFlow
           nodes={rfNodes}
           edges={edges}
@@ -1095,6 +1667,7 @@ function TreeCanvasInner({
                       onSelectMusicTrack={onSelectMusicTrack}
                       onMusicVolumeChange={onMusicVolumeChange}
                       onUnlockMusic={onUnlockMusic}
+                      fxEnabled={fxEnabled}
                     />
                   </div>
                 )}
@@ -1105,26 +1678,13 @@ function TreeCanvasInner({
                     : "pointer-events-none grid-rows-[0fr] opacity-0"
                 }`}
               >
-                <div className="overflow-hidden">
-                  <div className="rounded-2xl border border-rpg-border bg-rpg-panel/90 p-2 shadow-2xl backdrop-blur-md flex flex-col sm:flex-row sm:items-center gap-2">
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {FILTERS.map((filter) => {
-                  const isActive = activeFilter === filter.id;
-                  return (
-                    <button
-                      key={filter.id}
-                      onClick={() => setActiveFilter(filter.id)}
-                      aria-pressed={isActive}
-                      className={`shrink-0 rounded-lg border px-3 py-2 text-[10px] font-bold tracking-wide transition-all duration-200 ${
-                        isActive
-                          ? "border-rpg-accent/70 bg-rpg-accent/20 text-rpg-accent shadow-[0_0_14px_var(--color-rpg-accent-glow)] ring-1 ring-rpg-accent/30"
-                          : "border-rpg-border bg-rpg-panel/70 text-rpg-text-dimmed hover:border-rpg-accent/40 hover:bg-rpg-panel-hover hover:text-rpg-text hover:shadow-[0_0_10px_var(--color-rpg-accent-glow)]"
-                      }`}
-                    >
-                      {filter.label}
-                    </button>
-                  );
-                })}
+                <div className={controlsOpen ? "overflow-visible" : "overflow-hidden"}>
+                  <div className="rounded-2xl border border-rpg-border bg-rpg-panel/90 p-2 shadow-2xl flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex items-center gap-1">
+                <FilterDropdown
+                  value={activeFilter}
+                  onChange={setActiveFilter}
+                />
               </div>
 
               <div className="flex items-center gap-2 sm:ml-auto">
@@ -1201,11 +1761,11 @@ function TreeCanvasInner({
 
                 <button
                   onClick={onOpenLorebook}
-                  title={`${notesCount} notes · ${cramCardCount} cards`}
+                  title={`${notesCount} notes · ${cramCardCount} Memory Leaves`}
                   className="flex shrink-0 items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/70 px-3 py-2 text-[10px] font-bold text-rpg-text-dimmed transition-all duration-200 hover:border-rpg-accent/40 hover:bg-rpg-panel-hover hover:text-rpg-text hover:shadow-[0_0_10px_var(--color-rpg-accent-glow)]"
                 >
                   <BookOpen className="h-3.5 w-3.5 text-rpg-accent" />
-                  Lorebook
+                  Grimoire
                   <span className="rounded-full border border-rpg-accent/30 bg-rpg-accent/10 px-1.5 py-0.5 text-[9px] text-rpg-accent">
                     {notesCount + cramCardCount}
                   </span>
@@ -1225,6 +1785,16 @@ function TreeCanvasInner({
                 </button>
 
                 <button
+                  onClick={cycleCanvasTexture}
+                  title={`Canvas texture: ${canvasTextureLabel}. Click to change.`}
+                  aria-label={`Canvas texture: ${canvasTextureLabel}. Click to change.`}
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/70 px-3 py-2 text-[10px] font-bold text-rpg-text-dimmed transition-all duration-200 hover:border-rpg-accent/40 hover:bg-rpg-panel-hover hover:text-rpg-text"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5 text-rpg-accent" />
+                  {canvasTextureLabel}
+                </button>
+
+                <button
                   onClick={() => setControlsOpen(false)}
                   title="Hide controls"
                   aria-label="Hide controls"
@@ -1241,7 +1811,7 @@ function TreeCanvasInner({
                   onClick={() => setControlsOpen(true)}
                   title="Show controls"
                   aria-label="Show controls"
-                  className="controls-pop -mt-3 flex h-9 w-16 items-center justify-center rounded-b-xl border border-t-0 border-rpg-border bg-rpg-panel/95 text-rpg-text-dimmed shadow-lg backdrop-blur transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  className="controls-pop -mt-3 flex h-9 w-16 items-center justify-center rounded-b-xl border border-t-0 border-rpg-border bg-rpg-panel/95 text-rpg-text-dimmed shadow-lg transition hover:bg-rpg-panel-hover hover:text-rpg-text"
                 >
                   <ChevronDown className="h-5 w-5" />
                 </button>
@@ -1253,7 +1823,7 @@ function TreeCanvasInner({
             position="top-center"
             className="!m-2 w-[calc(100%-1rem)] md:hidden"
           >
-            <div className="rounded-xl border border-rpg-border bg-rpg-panel/95 px-2 py-1.5 shadow-xl backdrop-blur">
+            <div className="rounded-xl border border-rpg-border bg-rpg-panel/95 px-2 py-1.5 shadow-xl">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5 text-[10px] font-bold">
                   <span className="rounded-md bg-rpg-accent/15 px-2.5 py-1 text-rpg-accent">
@@ -1285,6 +1855,7 @@ function TreeCanvasInner({
                         onSelectMusicTrack={onSelectMusicTrack}
                         onMusicVolumeChange={onMusicVolumeChange}
                         onUnlockMusic={onUnlockMusic}
+                        fxEnabled={fxEnabled}
                       />
                     )}
                   <button
@@ -1351,20 +1922,26 @@ function TreeCanvasInner({
               </div>
 
               <div
-                className={`overflow-hidden transition-all duration-200 ${
-                  mobileFilterOpen ? "mt-1 max-h-12" : "max-h-0"
+                className={`transition-all duration-200 ${
+                  mobileFilterOpen
+                    ? "mt-1 max-h-44 overflow-visible"
+                    : "max-h-0 overflow-hidden"
                 }`}
               >
-                <div className="flex gap-1 overflow-x-auto pb-0.5">
+                <div className="text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Filter
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-1">
                   {FILTERS.map((filter) => (
                     <button
                       key={filter.id}
                       onClick={() => setActiveFilter(filter.id)}
-                      className={`shrink-0 rounded-md border px-2 py-1 text-[9px] font-bold transition ${
+                      aria-pressed={activeFilter === filter.id}
+                      className={`rounded-md border px-2 py-1.5 text-left text-[9px] font-bold transition ${
                         activeFilter === filter.id
                           ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
                           : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
-                      }`}
+                      } ${filter.id === "has-notes" ? "col-span-2" : ""}`}
                     >
                       {filter.label}
                     </button>
@@ -1374,17 +1951,39 @@ function TreeCanvasInner({
             </div>
           </Panel>
 
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={24}
-            size={1}
-            color="#334155"
-            bgColor="transparent"
-          />
+          {canvasTexture === "dots" && (
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={20}
+              size={1.6}
+              color="var(--color-rpg-border-hover)"
+              bgColor="transparent"
+            />
+          )}
           {!isMobile && <Controls showZoom={true} />}
           <Panel position="bottom-center" className="!m-3">
             <div className="flex flex-wrap items-center justify-center gap-2">
-              <div className="hidden items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/90 p-0.5 shadow-lg backdrop-blur md:flex">
+              <div className="hidden items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/90 p-0.5 shadow-lg md:flex">
+                <button
+                  onClick={onUndo}
+                  disabled={!canUndo || !onUndo}
+                  title="Undo canvas edit (Ctrl+Z)"
+                  aria-label="Undo canvas edit"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text disabled:opacity-30"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={onRedo}
+                  disabled={!canRedo || !onRedo}
+                  title="Redo canvas edit (Ctrl+Shift+Z / Ctrl+Y)"
+                  aria-label="Redo canvas edit"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text disabled:opacity-30"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="hidden items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/90 p-0.5 shadow-lg md:flex">
                 <button
                   onClick={() => jumpToNode(firstNodeId)}
                   disabled={!firstNodeId}
@@ -1416,7 +2015,7 @@ function TreeCanvasInner({
               <div className="relative hidden items-center md:flex">
                 <button
                   onClick={() => onAutoLayout(autoLayoutMode)}
-                  className="flex items-center gap-1.5 rounded-l-lg border border-rpg-border bg-rpg-panel/90 px-2.5 py-2 text-[10px] font-bold text-rpg-text-dimmed shadow-lg backdrop-blur transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  className="flex items-center gap-1.5 rounded-l-lg border border-rpg-border bg-rpg-panel/90 px-2.5 py-2 text-[10px] font-bold text-rpg-text-dimmed shadow-lg transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover hover:text-rpg-text"
                 >
                   <LayoutGrid className="h-3.5 w-3.5" />
                   Auto-Layout
@@ -1424,7 +2023,7 @@ function TreeCanvasInner({
                 <button
                   onClick={() => setLayoutMenuOpen((open) => !open)}
                   title="Choose layout style"
-                  className="flex h-[34px] items-center rounded-r-lg border border-l-0 border-rpg-border bg-rpg-panel/90 px-1.5 text-rpg-text-dimmed shadow-lg backdrop-blur transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                  className="flex h-[34px] items-center rounded-r-lg border border-l-0 border-rpg-border bg-rpg-panel/90 px-1.5 text-rpg-text-dimmed shadow-lg transition hover:bg-rpg-panel-hover hover:text-rpg-text"
                 >
                   <ChevronDown className="h-3 w-3" />
                 </button>
@@ -1466,7 +2065,7 @@ function TreeCanvasInner({
               {canPrestige && (
                 <button
                   onClick={onPrestige}
-                  className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-warning/50 bg-rpg-warning/10 text-[10px] font-bold text-rpg-warning shadow-lg backdrop-blur hover:bg-rpg-warning/20 transition"
+                  className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-rpg-warning/50 bg-rpg-warning/10 text-[10px] font-bold text-rpg-warning shadow-lg hover:bg-rpg-warning/20 transition"
                 >
                   <Star className="h-3.5 w-3.5 fill-current" />
                   Prestige Tree
@@ -1483,7 +2082,7 @@ function TreeCanvasInner({
                 onClick={() =>
                   updateMinimapPrefs({ visibility: "normal" })
                 }
-                className="flex items-center gap-1.5 rounded-full border border-rpg-border bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-text-dimmed shadow-xl backdrop-blur transition hover:text-rpg-text"
+                className="flex items-center gap-1.5 rounded-full border border-rpg-border bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-text-dimmed shadow-xl transition hover:text-rpg-text"
               >
                 <MapIcon className="h-3.5 w-3.5 text-rpg-accent" />
                 Map
@@ -1496,7 +2095,7 @@ function TreeCanvasInner({
                       ? radarSize.width + 2
                       : outlineSize.width,
                 }}
-                className="max-w-full overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl backdrop-blur"
+                className="max-w-full overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl"
               >
                 <div
                   ref={minimapHeaderRef}
@@ -1746,8 +2345,30 @@ function TreeCanvasInner({
                 nodeBorderRadius={minimapStyle.nodeBorderRadius}
                 nodeStrokeWidth={minimapStyle.nodeStrokeWidth}
                 nodeStrokeColor="var(--color-rpg-border-hover)"
-                nodeColor={getMinimapNodeColor}
+                nodeColor={minimapNodeColor}
               />
+            )}
+
+          {minimapPrefs.visibility !== "hidden" &&
+            minimapPrefs.viewMode === "radar" &&
+            minimapPrefs.stylePreset === "tactical" && (
+              <div
+                className="pointer-events-none absolute right-3 z-[31] overflow-hidden rounded-xl"
+                style={{
+                  top: minimapOffsetTop,
+                  width: radarSize.width,
+                  height: radarSize.height,
+                }}
+                aria-hidden="true"
+              >
+                <GeometricPatternLayer
+                  variant="hex-wireframe"
+                  intensity="subtle"
+                  animated={fxEnabled}
+                  scale={1.2}
+                  className="geo-strong"
+                />
+              </div>
             )}
 
           {minimapStyleAnchor && (
@@ -1824,6 +2445,44 @@ function TreeCanvasInner({
                     {minimapPrefs.showLegend ? "ON" : "OFF"}
                   </span>
                 </button>
+
+                <div className="pt-1 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Trace &amp; Fog
+                </div>
+                <button
+                  onClick={() =>
+                    updateVisualPrefs({ pathTrace: !pathTraceEnabled })
+                  }
+                  className="flex w-full items-center justify-between rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+                >
+                  Path Trace
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[8px] ${
+                      pathTraceEnabled
+                        ? "bg-rpg-accent/15 text-rpg-accent"
+                        : "bg-rpg-panel text-rpg-text-dimmed"
+                    }`}
+                  >
+                    {pathTraceEnabled ? "ON" : "OFF"}
+                  </span>
+                </button>
+                <button
+                  onClick={() =>
+                    updateVisualPrefs({ fogOfWar: !fogOfWarEnabled })
+                  }
+                  className="flex w-full items-center justify-between rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
+                >
+                  Fog of War
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[8px] ${
+                      fogOfWarEnabled
+                        ? "bg-rpg-accent/15 text-rpg-accent"
+                        : "bg-rpg-panel text-rpg-text-dimmed"
+                    }`}
+                  >
+                    {fogOfWarEnabled ? "ON" : "OFF"}
+                  </span>
+                </button>
               </div>
             </PortalPopover>
           )}
@@ -1831,7 +2490,7 @@ function TreeCanvasInner({
       </div>
 
       <div className="pointer-events-none fixed bottom-[calc(56px+env(safe-area-inset-bottom)+14px)] left-3 z-20 flex items-center gap-1 md:hidden">
-        <div className="relative flex items-center gap-0.5 rounded-xl border border-rpg-border bg-rpg-panel/95 p-0.5 shadow-xl backdrop-blur">
+        <div className="relative flex items-center gap-0.5 rounded-xl border border-rpg-border bg-rpg-panel/95 p-0.5 shadow-xl">
           <button
             onClick={() => void fitView({ padding: 0.2, duration: 400 })}
             aria-label="Fit view"
@@ -1943,6 +2602,77 @@ function TreeCanvasInner({
                     {nodesLocked ? "Unlock Nodes" : "Lock Nodes"}
                   </button>
                 </div>
+
+                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Canvas Texture
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-1">
+                  {CANVAS_TEXTURES.map((texture) => (
+                    <button
+                      key={texture.id}
+                      onClick={() => chooseCanvasTexture(texture.id)}
+                      className={`rounded-md border px-1 py-1 text-[8px] font-bold ${
+                        canvasTexture === texture.id
+                          ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                          : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                      }`}
+                    >
+                      {texture.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  History
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-1">
+                  <button
+                    onClick={onUndo}
+                    disabled={!canUndo || !onUndo}
+                    className="flex items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1 py-1.5 text-[8px] font-bold text-rpg-text-dimmed disabled:opacity-30"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    Undo
+                  </button>
+                  <button
+                    onClick={onRedo}
+                    disabled={!canRedo || !onRedo}
+                    className="flex items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1 py-1.5 text-[8px] font-bold text-rpg-text-dimmed disabled:opacity-30"
+                  >
+                    <Redo2 className="h-3 w-3" />
+                    Redo
+                  </button>
+                </div>
+
+                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Trace &amp; Fog
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-1">
+                  <button
+                    onClick={() =>
+                      updateVisualPrefs({ pathTrace: !pathTraceEnabled })
+                    }
+                    className={`rounded-md border px-1 py-1 text-[8px] font-bold ${
+                      pathTraceEnabled
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                    }`}
+                  >
+                    Trace {pathTraceEnabled ? "ON" : "OFF"}
+                  </button>
+                  <button
+                    onClick={() =>
+                      updateVisualPrefs({ fogOfWar: !fogOfWarEnabled })
+                    }
+                    className={`rounded-md border px-1 py-1 text-[8px] font-bold ${
+                      fogOfWarEnabled
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                    }`}
+                  >
+                    Fog {fogOfWarEnabled ? "ON" : "OFF"}
+                  </button>
+                </div>
               </div>
             </>
           )}
@@ -1958,7 +2688,7 @@ function TreeCanvasInner({
       </button>
 
       {toast && (
-        <div className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-lg border border-rpg-warning/40 bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-warning shadow-2xl backdrop-blur">
+        <div className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-lg border border-rpg-warning/40 bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-warning shadow-2xl">
           {toast}
         </div>
       )}

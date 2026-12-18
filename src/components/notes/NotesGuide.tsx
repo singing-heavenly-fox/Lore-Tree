@@ -58,7 +58,7 @@ export default function NotesGuide() {
   return (
     <div className="space-y-3 text-[10px] text-rpg-text-dimmed">
       <p className="leading-relaxed">
-        Formatting works in both the study drawer and the Lorebook. Code blocks
+        Formatting works in both the study drawer and the Grimoire. Code blocks
         and inline code are protected from every style rule.
       </p>
 

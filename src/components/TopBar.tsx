@@ -1,5 +1,5 @@
 // Progress bar, XP counter, tree switcher, and data actions
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Check,
@@ -72,9 +72,10 @@ interface TopBarProps {
   dailyChestReady: boolean;
   onReset: () => void;
   onOpenChangelog: () => void;
+  onOpenGuidebook: () => void;
 }
 
-export default function TopBar({
+function TopBar({
   trees,
   activeTreeId,
   worldMapOpen,
@@ -110,6 +111,7 @@ export default function TopBar({
   dailyChestReady,
   onReset,
   onOpenChangelog,
+  onOpenGuidebook,
 }: TopBarProps) {
   const percent = total === 0 ? 0 : Math.round((completed / total) * 100);
   const activeTree = trees.find((tree) => tree.id === activeTreeId) ?? trees[0];
@@ -381,11 +383,11 @@ export default function TopBar({
           <button
             onClick={onToggleWorldMap}
             className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-[11px] font-medium text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover md:flex"
-            title="Toggle the Realm Hub world map"
+            title="Toggle the World Tree"
           >
             <MapIcon className="h-3.5 w-3.5 text-rpg-accent" />
             <span className="hidden sm:inline">
-              {worldMapOpen ? "Back to Tree" : "World Map"}
+              {worldMapOpen ? "Back to Tree" : "World Tree"}
             </span>
           </button>
         </div>
@@ -408,7 +410,7 @@ export default function TopBar({
               </button>
             ) : (
               <span
-                title={`Complete all ${total} skills in this realm to earn +${realmBounty.toLocaleString()} bonus XP`}
+                title={`Complete all ${total} skills in this tree to earn +${realmBounty.toLocaleString()} bonus XP`}
                 className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[10px] font-bold text-rpg-text-dimmed"
               >
                 <Trophy className="h-3 w-3 text-rpg-warning" />+
@@ -457,7 +459,7 @@ export default function TopBar({
           <button
             onClick={onOpenShop}
             className="hidden shrink-0 items-center gap-1 rounded-full border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-[11px] font-bold text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover md:flex"
-            title="Open the LoreTree Armory"
+            title="Open the LoreTree Forge"
           >
             <Gem className="h-3.5 w-3.5 text-rpg-accent" />
             {spendableXp.toLocaleString()}
@@ -491,6 +493,18 @@ export default function TopBar({
             ) : (
               <Volume2 className="h-4 w-4" />
             )}
+          </button>
+
+          <button
+            onClick={onOpenGuidebook}
+            title="Open the Guidebook"
+            aria-label="Open the Guidebook"
+            className="guidebook-beacon relative flex h-8 w-8 shrink-0 items-center justify-center text-rpg-accent transition hover:scale-105"
+          >
+            <BookOpen className="h-4 w-4" />
+            <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-rpg-accent">
+              <span className="absolute inset-0 animate-ping rounded-full bg-rpg-accent opacity-70 motion-reduce:animate-none" />
+            </span>
           </button>
 
           <div className="flex items-center gap-1 md:hidden">
@@ -556,6 +570,26 @@ export default function TopBar({
                   </div>
                 ) : (
                   <>
+                    <button
+                      onClick={() => {
+                        onOpenGuidebook();
+                        closeOverflow();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-medium text-rpg-text transition hover:bg-rpg-panel-hover"
+                    >
+                      <BookOpen className="h-3.5 w-3.5 text-rpg-accent" />
+                      Guidebook
+                    </button>
+                    <button
+                      onClick={() => {
+                        onOpenChangelog();
+                        closeOverflow();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-medium text-rpg-text transition hover:bg-rpg-panel-hover"
+                    >
+                      <ScrollText className="h-3.5 w-3.5 text-rpg-accent" />
+                      Changelog
+                    </button>
                     <button
                       onClick={() => {
                         setImportOpen(true);
@@ -632,7 +666,7 @@ export default function TopBar({
       {/* Import modal */}
       <div className={`fixed inset-0 z-50 ${importOpen ? "" : "hidden"}`}>
         <div
-          className="absolute inset-0 bg-black/70 backdrop-blur-sm transition-opacity"
+          className="absolute inset-0 bg-rpg-bg/70 backdrop-blur-sm transition-opacity"
           onClick={() => setImportOpen(false)}
         />
         <div className="absolute left-1/2 top-1/2 flex w-[500px] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl">
@@ -716,3 +750,5 @@ export default function TopBar({
     </div>
   );
 }
+
+export default memo(TopBar);
