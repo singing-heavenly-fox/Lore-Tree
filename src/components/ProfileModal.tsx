@@ -16,6 +16,7 @@ import {
 import ActivityHeatmap from "./ActivityHeatmap";
 import SigilIcon from "./SigilIcon";
 import GeometricPatternLayer from "./GeometricPatternLayer";
+import DailyLoginCard from "./DailyLoginCard";
 import type { DailyQuestProgress, Profile } from "../utils/storage";
 import {
   getLevel,
@@ -37,6 +38,7 @@ interface ProfileModalProps {
   dailyQuest: DailyQuestProgress;
   dailyChestReady: boolean;
   onClaimDailyChest: () => void;
+  onClaimDailyLogin: () => void;
   treeTitles?: Record<string, string>;
 }
 
@@ -91,6 +93,7 @@ export default function ProfileModal({
   dailyQuest,
   dailyChestReady,
   onClaimDailyChest,
+  onClaimDailyLogin,
   treeTitles,
 }: ProfileModalProps) {
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -317,6 +320,8 @@ export default function ProfileModal({
           </div>
 
           <ActivityHeatmap profile={profile} treeTitles={treeTitles} />
+
+          <DailyLoginCard profile={profile} onClaim={onClaimDailyLogin} />
 
           <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">

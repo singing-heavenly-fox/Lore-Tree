@@ -56,6 +56,13 @@ export interface StudyDayLog {
   treeMinutes?: Record<string, number>;
 }
 
+export interface DailyLoginState {
+  lastClaimDate?: string;
+  streakDay?: number;
+  totalClaims?: number;
+  dismissedDate?: string;
+}
+
 export interface Profile {
   lifetimeXp: number;
   spendableXp: number;
@@ -71,6 +78,7 @@ export interface Profile {
   dailyQuests: Record<string, DailyQuestProgress>;
   dailyActivity: Record<string, number>;
   studyLog?: Record<string, StudyDayLog>;
+  dailyLogin?: DailyLoginState;
   streakShields: number;
   shieldedDates: string[];
   ownedFrames: string[];
@@ -109,6 +117,7 @@ function createDefaultProfile(): Profile {
     dailyQuests: {},
     dailyActivity: {},
     studyLog: {},
+    dailyLogin: {},
     streakShields: 0,
     shieldedDates: [],
     ownedFrames: ["classic"],
@@ -386,6 +395,33 @@ function normalizeStudyLog(
   return log;
 }
 
+function normalizeDailyLogin(value: unknown): DailyLoginState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const record = value as Record<string, unknown>;
+  const dateKey = (entry: unknown): string | undefined =>
+    typeof entry === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry)
+      ? entry
+      : undefined;
+
+  return {
+    ...record,
+    lastClaimDate: dateKey(record.lastClaimDate),
+    dismissedDate: dateKey(record.dismissedDate),
+    streakDay:
+      typeof record.streakDay === "number" &&
+      Number.isFinite(record.streakDay) &&
+      record.streakDay >= 1
+        ? Math.min(7, Math.floor(record.streakDay))
+        : undefined,
+    totalClaims:
+      typeof record.totalClaims === "number" &&
+      Number.isFinite(record.totalClaims) &&
+      record.totalClaims >= 0
+        ? Math.floor(record.totalClaims)
+        : undefined,
+  };
+}
+
 function normalizeRealmBonusClaims(value: unknown): RealmBonusClaims {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
 
@@ -645,6 +681,7 @@ function normalizeProfile(value: unknown): Profile {
     dailyQuests: normalizeDailyQuests(parsed.dailyQuests),
     dailyActivity: normalizeDailyActivity(parsed.dailyActivity),
     studyLog: normalizeStudyLog(parsed.studyLog),
+    dailyLogin: normalizeDailyLogin(parsed.dailyLogin),
     streakShields:
       typeof parsed.streakShields === "number" &&
       Number.isFinite(parsed.streakShields) &&

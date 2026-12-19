@@ -5,6 +5,43 @@ export interface FocusTimerState {
   durationMinutes: number;
   secondsLeft: number;
   isRunning: boolean;
+  /** Wall-clock start of the current running segment, or null while paused. */
+  startedAt: number | null;
+  /** Elapsed time from earlier running segments. */
+  accumulatedMs: number;
+  targetDurationMs: number;
+}
+
+export function getElapsedMs(
+  timer: FocusTimerState,
+  now = Date.now()
+): number {
+  const running =
+    timer.isRunning && timer.startedAt !== null
+      ? Math.max(0, now - timer.startedAt)
+      : 0;
+  return Math.min(timer.targetDurationMs, timer.accumulatedMs + running);
+}
+
+export function getSecondsLeft(
+  timer: FocusTimerState,
+  now = Date.now()
+): number {
+  return Math.max(
+    0,
+    Math.ceil((timer.targetDurationMs - getElapsedMs(timer, now)) / 1000)
+  );
+}
+
+/** Re-derive the displayed seconds from timestamps (no drift). */
+export function syncFocusTimer(
+  timer: FocusTimerState,
+  now = Date.now()
+): FocusTimerState {
+  const secondsLeft = getSecondsLeft(timer, now);
+  return secondsLeft === timer.secondsLeft
+    ? timer
+    : { ...timer, secondsLeft };
 }
 
 export function formatTimerClock(totalSeconds: number): string {

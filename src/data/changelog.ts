@@ -8,6 +8,19 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: "2026-12-18-srs-timer-gauntlet",
+    date: "Dec 18, 2026",
+    title: "Smarter Memory Leaves, Drift-Free Focus & Reforge Gauntlet",
+    changes: [
+      "Memory Leaves now use SM-2 spaced repetition with interval, ease, repetition, and next-review tracking. Due leaves are sorted first and shown in a Due Today badge on the Grimoire and Cram Deck.",
+      "Cram rating buttons now preview their next interval, for example Again (10m), Hard (1d), Good (6d), and Easy (10d).",
+      "The focus timer now uses timestamp math, so switching tabs, minimizing the browser, or locking a phone no longer causes drift. Completed focus minutes are credited accurately to the Study Consistency heatmap.",
+      "Added an optional Desktop/Mobile Notification on Complete toggle in the Focus popover, with a timer-done chime.",
+      "Added the Reforge Gauntlet for trees with 2+ rusty skills: a continuous recall run built from saved Memory Leaves with a prompt fallback, restoring passed skills in one batch with bonus XP.",
+      "No existing storage keys or .loretree.json backup formats were removed or renamed.",
+    ],
+  },
+  {
     id: "v1.1.6",
     date: "Dec 18, 2026",
     title: "Version 1.1.6",

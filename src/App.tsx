@@ -56,9 +56,18 @@ import {
 import { getTheme, getThemeMode } from "./utils/themes";
 import { getRealmCompletionBonus } from "./utils/rewards";
 import { isNodeRusty } from "./utils/review";
+import { isLeafDue } from "./utils/srs";
+import {
+  claimDailyLogin,
+  dismissDailyLogin,
+  getLoginReward,
+  getNextLoginDay,
+  hasClaimedToday,
+  shouldShowDailyLogin,
+} from "./utils/dailyLogin";
 import {
   formatTimerClock,
-  playFocusChime,
+  syncFocusTimer,
   type FocusTimerState,
 } from "./utils/focusTimer";
 import {
@@ -66,12 +75,14 @@ import {
   playLevelUp,
   playRealmConquered,
   playTick,
+  playTimerDone,
   playVictory,
   loadSoundscapePrefs,
   saveSoundscapePrefs,
   setEquippedSoundPack,
   syncSoundscape,
 } from "./utils/soundFx";
+import { showFocusNotification } from "./utils/notifications";
 import { useAnimationPause } from "./hooks/useAnimationPause";
 import type { GenerationStats } from "./utils/aiGenerator";
 import type { ShopItemKind } from "./data/shopCatalog";
@@ -79,6 +90,7 @@ import TreeCanvas from "./components/TreeCanvas";
 import TopBar from "./components/TopBar";
 import OpeningAnimation from "./components/OpeningAnimation";
 import ErrorBoundary from "./components/ErrorBoundary";
+import DailyLoginModal from "./components/DailyLoginModal";
 import { useIsMobile } from "./utils/useMediaQuery";
 import XpToastLayer, { type XpToast } from "./components/XpToastLayer";
 import type { SkillEditorValues } from "./components/SkillEditorModal";
@@ -117,6 +129,9 @@ const ProfileModal = lazy(() => import("./components/ProfileModal"));
 const SkillEditorModal = lazy(() => import("./components/SkillEditorModal"));
 const ChangelogModal = lazy(() => import("./components/ChangelogModal"));
 const GuidebookModal = lazy(() => import("./components/GuidebookModal"));
+const ReforgeGauntletModal = lazy(
+  () => import("./components/ReforgeGauntletModal")
+);
 const RealmConqueredModal = lazy(
   () => import("./components/RealmConqueredModal")
 );
@@ -316,6 +331,8 @@ export default function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [guidebookOpen, setGuidebookOpen] = useState(false);
+  const [gauntletOpen, setGauntletOpen] = useState(false);
+  const [dailyLoginOpen, setDailyLoginOpen] = useState(false);
   const [demoActive, setDemoActive] = useState(() => isDemoActive());
   const [demoBannerVisible, setDemoBannerVisible] = useState(() =>
     isDemoBannerVisible()
@@ -399,6 +416,12 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const skipLocalMirrorRef = useRef(false);
   const canvasHistoryRef = useRef<Map<string, CanvasHistoryStack>>(new Map());
+  const focusSessionRef = useRef<{
+    treeId: string;
+    nodeId: string;
+    loggedMs: number;
+    running: boolean;
+  } | null>(null);
   const [historyAvailability, setHistoryAvailability] = useState<
     Record<string, { canUndo: boolean; canRedo: boolean }>
   >({});
@@ -422,6 +445,17 @@ export default function App() {
         library.trees.map((tree) => [tree.id, tree.title])
       ),
     [library.trees]
+  );
+
+  const dueLeafCount = useMemo(
+    () =>
+      activeTree.nodes.reduce(
+        (total, node) =>
+          total +
+          (node.recallCards ?? []).filter((card) => isLeafDue(card)).length,
+        0
+      ),
+    [activeTree.nodes]
   );
 
   const snapshotActiveTree = useCallback(
@@ -621,6 +655,9 @@ export default function App() {
 
       applyWorkspace(workspace);
       setIsHydrated(true);
+      setDailyLoginOpen(
+        shouldShowDailyLogin(workspace.profile.dailyLogin)
+      );
     })().catch(() => {
       if (!cancelled) setIsHydrated(true);
     });
@@ -646,6 +683,7 @@ export default function App() {
       void import("./components/QuizModal");
       void import("./components/SkillEditorModal");
       void import("./components/RealmConqueredModal");
+      void import("./components/ReforgeGauntletModal");
       void import("./components/MobileQuestFeed");
     }, 1200);
     return () => window.clearTimeout(timer);
@@ -1085,6 +1123,14 @@ export default function App() {
         timeSpentMs: (previous.timeSpentMs ?? 0) + delta,
       }));
       logStudyTime(activeTree.id, delta);
+      const session = focusSessionRef.current;
+      if (
+        session &&
+        session.treeId === activeTree.id &&
+        session.running
+      ) {
+        session.loggedMs += delta;
+      }
     };
 
     const tick = () => {
@@ -1918,7 +1964,14 @@ export default function App() {
     (
       nodeId: string,
       cardId: string,
-      updates: { front: string; back: string }
+      updates: Partial<{
+        front: string;
+        back: string;
+        intervalDays: number;
+        easeFactor: number;
+        repetitions: number;
+        nextReviewAt: number;
+      }>
     ) => {
       updateActiveTree((tree) => ({
         ...tree,
@@ -1979,38 +2032,93 @@ export default function App() {
         ...quest,
         focusMinutes: quest.focusMinutes + safeMinutes,
       }));
-      playComplete();
+
+      // Credit only the part of the session that the visible-tab wall clock
+      // did not already log (for example time spent in another tab).
+      const session = focusSessionRef.current;
+      const alreadyLogged =
+        session &&
+        session.treeId === treeId &&
+        session.nodeId === nodeId
+          ? session.loggedMs
+          : 0;
+      const remainingMs = Math.max(
+        0,
+        safeMinutes * 60000 - alreadyLogged
+      );
+      if (remainingMs > 0) logStudyTime(treeId, remainingMs);
+      focusSessionRef.current = null;
+
+      const targetTree = library.trees.find((item) => item.id === treeId);
+      const targetNode = targetTree?.nodes.find((item) => item.id === nodeId);
+      showFocusNotification(
+        "Focus session complete",
+        `${targetNode?.title ?? "Your session"} · ${safeMinutes} min`
+      );
+      playTimerDone();
     },
-    [updateDailyQuest]
+    [library.trees, logStudyTime, updateDailyQuest]
   );
 
   const handleFocusTimerStart = useCallback(
     (nodeId: string, minutes: number) => {
       const safeMinutes = Math.max(1, Math.floor(minutes));
+      const now = Date.now();
+      focusSessionRef.current = {
+        treeId: activeTree.id,
+        nodeId,
+        loggedMs: 0,
+        running: true,
+      };
       setFocusTimer({
         nodeId,
         treeId: activeTree.id,
         durationMinutes: safeMinutes,
         secondsLeft: safeMinutes * 60,
         isRunning: true,
+        startedAt: now,
+        accumulatedMs: 0,
+        targetDurationMs: safeMinutes * 60000,
       });
     },
     [activeTree.id]
   );
 
   const handleFocusTimerPause = useCallback(() => {
-    setFocusTimer((previous) =>
-      previous ? { ...previous, isRunning: false } : previous
-    );
+    if (focusSessionRef.current) focusSessionRef.current.running = false;
+    setFocusTimer((previous) => {
+      if (!previous || !previous.isRunning) return previous;
+      const now = Date.now();
+      const accumulatedMs =
+        previous.accumulatedMs +
+        Math.max(0, now - (previous.startedAt ?? now));
+      return syncFocusTimer(
+        {
+          ...previous,
+          isRunning: false,
+          startedAt: null,
+          accumulatedMs,
+        },
+        now
+      );
+    });
   }, []);
 
   const handleFocusTimerResume = useCallback(() => {
+    if (focusSessionRef.current) focusSessionRef.current.running = true;
     setFocusTimer((previous) =>
-      previous ? { ...previous, isRunning: true } : previous
+      previous
+        ? syncFocusTimer({
+            ...previous,
+            isRunning: true,
+            startedAt: Date.now(),
+          })
+        : previous
     );
   }, []);
 
   const handleFocusTimerReset = useCallback(() => {
+    focusSessionRef.current = null;
     setFocusTimer(null);
   }, []);
 
@@ -2169,16 +2277,21 @@ export default function App() {
 
     const interval = window.setInterval(() => {
       setFocusTimer((previous) =>
-        previous && previous.isRunning
-          ? {
-              ...previous,
-              secondsLeft: Math.max(0, previous.secondsLeft - 1),
-            }
-          : previous
+        previous && previous.isRunning ? syncFocusTimer(previous) : previous
       );
     }, 1000);
+    const handleVisibility = () => {
+      // Catch up immediately after a phone lock, tab switch, or IDE hop.
+      setFocusTimer((previous) =>
+        previous ? syncFocusTimer(previous) : previous
+      );
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
 
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [focusTimer?.isRunning]);
 
   useEffect(() => {
@@ -2204,7 +2317,6 @@ export default function App() {
         completed.nodeId,
         completed.durationMinutes
       );
-      playFocusChime();
     }, 0);
 
     return () => window.clearTimeout(timeout);
@@ -3497,7 +3609,13 @@ export default function App() {
   const canPrestige =
     activeTree.nodes.length > 0 &&
     completedCount === activeTree.nodes.length;
-  const rustyCount = tree.nodes.filter(isNodeRusty).length;
+  const rustyNodes = useMemo(
+    () => tree.nodes.filter(isNodeRusty),
+    [tree.nodes]
+  );
+  const rustyCount = rustyNodes.length;
+  const dailyLoginDay = getNextLoginDay(profile.dailyLogin);
+  const dailyLoginReward = getLoginReward(dailyLoginDay);
   const totalTreeXp = useMemo(
     () => activeTree.nodes.reduce((sum, node) => sum + node.xp, 0),
     [activeTree.nodes]
@@ -3542,6 +3660,24 @@ export default function App() {
   const handleOpenGenerate = useCallback(() => setGenerateOpen(true), []);
   const handleOpenChangelog = useCallback(() => setChangelogOpen(true), []);
   const handleOpenGuidebook = useCallback(() => setGuidebookOpen(true), []);
+  const handleLaunchGauntlet = useCallback(() => setGauntletOpen(true), []);
+
+  const handleClaimDailyLogin = useCallback(() => {
+    setDailyLoginOpen(false);
+    if (hasClaimedToday(profile.dailyLogin)) return;
+    const result = claimDailyLogin(profile);
+    if (result.reward <= 0) return;
+    setProfile(result.profile);
+    setAppToast({
+      tone: "info",
+      message: `Day ${result.day} login reward: +${result.reward} XP`,
+    });
+  }, [profile]);
+
+  const handleDismissDailyLogin = useCallback(() => {
+    setDailyLoginOpen(false);
+    setProfile((previous) => dismissDailyLogin(previous));
+  }, []);
 
   const handleOpenLorebook = useCallback(() => {
     if (isMobile) setActiveMobileTab("lorebook");
@@ -3562,6 +3698,40 @@ export default function App() {
     () => handlePrestigeTree(activeTree.id),
     [activeTree.id, handlePrestigeTree]
   );
+  const handleGauntletComplete = useCallback(
+    (passedNodeIds: string[]) => {
+      setGauntletOpen(false);
+      if (passedNodeIds.length === 0) return;
+
+      const passed = new Set(passedNodeIds);
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((node) =>
+          passed.has(node.id)
+            ? {
+                ...node,
+                mastered: true,
+                lastReviewedAt: Date.now(),
+                reviewStage: Math.min(3, (node.reviewStage ?? 0) + 1),
+              }
+            : node
+        ),
+      }));
+
+      const bonus = passedNodeIds.length * 40;
+      setProfile((previous) => addXpToProfile(previous, bonus));
+      updateDailyQuest((quest) => ({
+        ...quest,
+        skills: quest.skills + passedNodeIds.length,
+        recall: quest.recall + passedNodeIds.length,
+      }));
+      setAppToast({
+        tone: "info",
+        message: `Reforge Gauntlet sharpened ${passedNodeIds.length} skill(s) · +${bonus} XP`,
+      });
+    },
+    [updateActiveTree, updateDailyQuest]
+  );
   const handleClaimActiveRealmBounty = useCallback(() => {
     claimRealmBounty(activeTree.id, activeTree.title, activeTree.nodes.length);
   }, [
@@ -3579,6 +3749,8 @@ export default function App() {
     generateOpen ||
     changelogOpen ||
     guidebookOpen ||
+    gauntletOpen ||
+    dailyLoginOpen ||
     drawerNodeId !== null ||
     quizNodeId !== null ||
     skillEditor !== null ||
@@ -3665,6 +3837,7 @@ export default function App() {
                 onUpdateRecallCard={handleUpdateRecallCard}
                 onDeleteRecallCard={handleDeleteRecallCard}
                 onClearNodeCards={handleClearNodeCards}
+                onLaunchGauntlet={handleLaunchGauntlet}
               />
             </Suspense>
           </ErrorBoundary>
@@ -3700,6 +3873,7 @@ export default function App() {
                 dailyQuest={todayQuests}
                 dailyChestReady={dailyChestReady}
                 onClaimDailyChest={handleClaimDailyChest}
+                onClaimDailyLogin={handleClaimDailyLogin}
               />
             </Suspense>
           </ErrorBoundary>
@@ -3770,6 +3944,7 @@ export default function App() {
                 activeNodeMinimized={activeNodeMinimized}
                 onNodeContextMenu={handleNodeContextMenu}
                 onCanvasInteract={handleCanvasInteract}
+                onLaunchGauntlet={handleLaunchGauntlet}
                 canUndo={historyAvailability[activeTree.id]?.canUndo ?? false}
                 canRedo={historyAvailability[activeTree.id]?.canRedo ?? false}
                 onUndo={undoCanvas}
@@ -4377,8 +4552,14 @@ export default function App() {
             >
               {tab.icon}
               {tab.label}
-              {tab.badge && (
-                <span className="absolute right-[calc(50%-20px)] top-2 h-1.5 w-1.5 rounded-full bg-rpg-warning" />
+              {tab.key === "lorebook" && dueLeafCount > 0 ? (
+                <span className="absolute right-[calc(50%-22px)] top-1 rounded-full bg-rpg-warning px-1 text-[8px] font-bold leading-3 text-rpg-bg">
+                  {dueLeafCount > 99 ? "99+" : dueLeafCount}
+                </span>
+              ) : (
+                tab.badge && (
+                  <span className="absolute right-[calc(50%-20px)] top-2 h-1.5 w-1.5 rounded-full bg-rpg-warning" />
+                )
               )}
             </button>
           ))}
@@ -4424,6 +4605,7 @@ export default function App() {
           onUpdateRecallCard={handleUpdateRecallCard}
           onDeleteRecallCard={handleDeleteRecallCard}
           onClearNodeCards={handleClearNodeCards}
+          onLaunchGauntlet={handleLaunchGauntlet}
         />
       )}
 
@@ -4456,6 +4638,7 @@ export default function App() {
             dailyQuest={todayQuests}
             dailyChestReady={dailyChestReady}
             onClaimDailyChest={handleClaimDailyChest}
+            onClaimDailyLogin={handleClaimDailyLogin}
           />
         )}
 
@@ -4489,6 +4672,14 @@ export default function App() {
           />
         )}
 
+        {gauntletOpen && rustyNodes.length > 0 && (
+          <ReforgeGauntletModal
+            nodes={rustyNodes}
+            onClose={() => setGauntletOpen(false)}
+            onComplete={handleGauntletComplete}
+          />
+        )}
+
         {realmCelebration && (
           <RealmConqueredModal
             treeTitle={realmCelebration.treeTitle}
@@ -4501,6 +4692,15 @@ export default function App() {
         )}
       </Suspense>
       </ErrorBoundary>
+
+      {dailyLoginOpen && !hasClaimedToday(profile.dailyLogin) && (
+        <DailyLoginModal
+          day={dailyLoginDay}
+          reward={dailyLoginReward}
+          onClaim={handleClaimDailyLogin}
+          onClose={handleDismissDailyLogin}
+        />
+      )}
 
       <XpToastLayer toasts={xpToasts} />
 

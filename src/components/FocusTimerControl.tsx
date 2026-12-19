@@ -11,6 +11,12 @@ import {
   formatTimerClock,
   type FocusTimerState,
 } from "../utils/focusTimer";
+import {
+  canUseNotifications,
+  loadNotifyOnComplete,
+  requestNotifyPermission,
+  saveNotifyOnComplete,
+} from "../utils/notifications";
 
 interface FocusTimerControlProps {
   nodeId: string;
@@ -117,6 +123,9 @@ function FocusTimerControl({
   const [focusMinutes, setFocusMinutes] = useState(25);
   const [customMinutes, setCustomMinutes] = useState("30");
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [notifyOnComplete, setNotifyOnComplete] = useState(
+    loadNotifyOnComplete
+  );
   const displayMode = timerDisplay;
   const active = focusTimer?.nodeId === nodeId ? focusTimer : null;
   const totalSeconds = active
@@ -150,6 +159,13 @@ function FocusTimerControl({
     setCustomMinutes(String(safe));
     setAnchor(null);
     if (active) onStart(safe);
+  };
+
+  const toggleNotify = () => {
+    const next = !notifyOnComplete;
+    setNotifyOnComplete(next);
+    saveNotifyOnComplete(next);
+    if (next) void requestNotifyPermission();
   };
 
   return (
@@ -299,6 +315,27 @@ function FocusTimerControl({
               {minutesStudied}m
             </span>
           </div>
+          <button
+            onClick={toggleNotify}
+            disabled={!canUseNotifications()}
+            title="Asks for notification permission only when you turn this on."
+            className="mt-2 flex w-full items-center justify-between rounded-md border border-rpg-border bg-rpg-panel/40 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <span>Desktop/Mobile Notification</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[8px] ${
+                notifyOnComplete
+                  ? "bg-rpg-accent/15 text-rpg-accent"
+                  : "bg-rpg-panel text-rpg-text-dimmed"
+              }`}
+            >
+              {canUseNotifications()
+                ? notifyOnComplete
+                  ? "ON"
+                  : "OFF"
+                : "N/A"}
+            </span>
+          </button>
           <button
             onClick={() => {
               onReset();

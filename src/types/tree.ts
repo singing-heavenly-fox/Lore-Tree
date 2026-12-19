@@ -21,6 +21,10 @@ export interface SkillNode {
     back: string;
     source: RecallCardSource;
     createdAt?: number;
+    intervalDays?: number;
+    easeFactor?: number;
+    repetitions?: number;
+    nextReviewAt?: number;
   }[];
   minutesStudied?: number;
   lastReviewedAt?: number;

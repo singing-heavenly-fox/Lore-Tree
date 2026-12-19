@@ -38,8 +38,17 @@ export interface DemoMeta {
   seededAt: number;
 }
 
-const SEEDED_LIFETIME_XP = 1180;
-const SEEDED_SPENDABLE_XP = 480;
+const SEEDED_LIFETIME_XP = 0;
+const SEEDED_SPENDABLE_XP = 0;
+
+// Demo completed nodes are pre-marked as rewarded so toggling them cannot
+// farm XP. The demo starts at level 1 instead of handing out a high level.
+const DEMO_REWARDED_NODE_IDS = [
+  "sql-select",
+  "sql-where",
+  "sql-order-limit",
+  "python-basics",
+];
 
 const SQL_TREE_ID = "sql-foundations";
 
@@ -283,10 +292,14 @@ function buildDemoLibrary(now: number): TreeLibrary {
 }
 
 function buildDemoProfile(): Profile {
+  const base = loadProfile();
   return {
-    ...loadProfile(),
+    ...base,
     lifetimeXp: SEEDED_LIFETIME_XP,
     spendableXp: SEEDED_SPENDABLE_XP,
+    rewardedNodeIds: [
+      ...new Set([...(base.rewardedNodeIds ?? []), ...DEMO_REWARDED_NODE_IDS]),
+    ],
   };
 }
 

@@ -112,6 +112,29 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
         record.createdAt >= 0
           ? Math.floor(record.createdAt)
           : undefined;
+      const intervalDays =
+        typeof record.intervalDays === "number" &&
+        Number.isFinite(record.intervalDays) &&
+        record.intervalDays >= 0
+          ? record.intervalDays
+          : undefined;
+      const easeFactor =
+        typeof record.easeFactor === "number" &&
+        Number.isFinite(record.easeFactor)
+          ? Math.max(1.3, record.easeFactor)
+          : undefined;
+      const repetitions =
+        typeof record.repetitions === "number" &&
+        Number.isFinite(record.repetitions) &&
+        record.repetitions >= 0
+          ? Math.floor(record.repetitions)
+          : undefined;
+      const nextReviewAt =
+        typeof record.nextReviewAt === "number" &&
+        Number.isFinite(record.nextReviewAt) &&
+        record.nextReviewAt >= 0
+          ? Math.floor(record.nextReviewAt)
+          : undefined;
 
       return [
         {
@@ -120,6 +143,10 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
           back,
           source,
           ...(createdAt !== undefined ? { createdAt } : {}),
+          ...(intervalDays !== undefined ? { intervalDays } : {}),
+          ...(easeFactor !== undefined ? { easeFactor } : {}),
+          ...(repetitions !== undefined ? { repetitions } : {}),
+          ...(nextReviewAt !== undefined ? { nextReviewAt } : {}),
         },
       ];
     });

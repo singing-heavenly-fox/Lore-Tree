@@ -133,6 +133,7 @@ interface TreeCanvasProps {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  onLaunchGauntlet?: () => void;
   soundscapePrefs?: SoundscapePrefs;
   onChangeSoundscapePrefs?: (next: SoundscapePrefs) => void;
   soundscapeActive?: boolean;
@@ -640,6 +641,7 @@ function TreeCanvasInner({
   canRedo = false,
   onUndo,
   onRedo,
+  onLaunchGauntlet,
   soundscapePrefs,
   onChangeSoundscapePrefs,
   soundscapeActive = false,
@@ -782,6 +784,11 @@ function TreeCanvasInner({
       return true;
     });
   }, [tree.nodes, outlineFilter, outlineQuery]);
+
+  const rustyNodeCount = useMemo(
+    () => tree.nodes.filter(isNodeRusty).length,
+    [tree.nodes]
+  );
 
   const toggleFx = () => {
     setFxEnabled((previous) => {
@@ -1685,6 +1692,17 @@ function TreeCanvasInner({
                   value={activeFilter}
                   onChange={setActiveFilter}
                 />
+                {activeFilter === "rusty" &&
+                  rustyNodeCount >= 2 &&
+                  onLaunchGauntlet && (
+                    <button
+                      onClick={onLaunchGauntlet}
+                      className="flex shrink-0 items-center gap-1 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 px-2.5 py-2 text-[10px] font-bold text-rpg-warning transition hover:bg-rpg-warning/20"
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                      Reforge Gauntlet ({rustyNodeCount})
+                    </button>
+                  )}
               </div>
 
               <div className="flex items-center gap-2 sm:ml-auto">
@@ -1947,6 +1965,17 @@ function TreeCanvasInner({
                     </button>
                   ))}
                 </div>
+                {activeFilter === "rusty" &&
+                  rustyNodeCount >= 2 &&
+                  onLaunchGauntlet && (
+                    <button
+                      onClick={onLaunchGauntlet}
+                      className="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1.5 text-[9px] font-bold text-rpg-warning"
+                    >
+                      <Zap className="h-3 w-3" />
+                      Reforge Gauntlet ({rustyNodeCount})
+                    </button>
+                  )}
               </div>
             </div>
           </Panel>

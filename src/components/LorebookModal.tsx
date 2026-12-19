@@ -14,12 +14,19 @@ import {
   Printer,
   Search,
   Sparkles,
+  Swords,
   Timer,
   Trash2,
   X,
 } from "lucide-react";
 import type { SkillTree } from "../types/tree";
 import { isNodeRusty, getDecayForecast } from "../utils/review";
+import {
+  getLeafDueAt,
+  gradeMemoryLeaf,
+  isLeafDue,
+  previewRatingIntervals,
+} from "../utils/srs";
 import { hasSubstantialNotes } from "../utils/tree";
 import { downloadTextFile } from "../utils/download";
 import { renderMarkdown, stripNoteFormatting } from "../utils/markdown";
@@ -44,6 +51,10 @@ interface CramCard {
   front: string;
   back: string;
   source: "video" | "notes" | "manual";
+  intervalDays?: number;
+  easeFactor?: number;
+  repetitions?: number;
+  nextReviewAt?: number;
 }
 
 interface LorebookModalProps {
@@ -66,10 +77,18 @@ interface LorebookModalProps {
   onUpdateRecallCard: (
     nodeId: string,
     cardId: string,
-    updates: { front: string; back: string }
+    updates: Partial<{
+      front: string;
+      back: string;
+      intervalDays: number;
+      easeFactor: number;
+      repetitions: number;
+      nextReviewAt: number;
+    }>
   ) => void;
   onDeleteRecallCard: (nodeId: string, cardId: string) => void;
   onClearNodeCards: (nodeId: string) => void;
+  onLaunchGauntlet?: () => void;
 }
 
 function buildDeck(tree: SkillTree, filter: CramFilter): CramCard[] {
@@ -90,6 +109,10 @@ function buildDeck(tree: SkillTree, filter: CramFilter): CramCard[] {
           front: card.front,
           back: card.back,
           source,
+          intervalDays: card.intervalDays,
+          easeFactor: card.easeFactor,
+          repetitions: card.repetitions,
+          nextReviewAt: card.nextReviewAt,
         };
       })
     )
@@ -100,7 +123,9 @@ function buildDeck(tree: SkillTree, filter: CramFilter): CramCard[] {
       if (filter === "rusty") return isNodeRusty(node);
       if (filter === "unmastered") return node.mastered !== true;
       return (node.notes ?? "").trim().length > 0;
-    });
+    })
+    // Due Memory Leaves come first; future ones keep their scheduled order.
+    .sort((a, b) => getLeafDueAt(a) - getLeafDueAt(b));
 }
 
 function filterBySource(
@@ -158,6 +183,7 @@ export default function LorebookModal({
   onUpdateRecallCard,
   onDeleteRecallCard,
   onClearNodeCards,
+  onLaunchGauntlet,
 }: LorebookModalProps) {
   const [activeTab, setActiveTab] = useState<LorebookTab>("notes");
 
@@ -274,14 +300,35 @@ export default function LorebookModal({
     (grade: "again" | "hard" | "good" | "easy") => {
       if (!flipped || !currentCard) return;
 
+      const graded = gradeMemoryLeaf(currentCard, grade);
+      onUpdateRecallCard(currentCard.nodeId, currentCard.cardId, {
+        intervalDays: graded.intervalDays,
+        easeFactor: graded.easeFactor,
+        repetitions: graded.repetitions,
+        nextReviewAt: graded.nextReviewAt,
+      });
+      setDeck((previous) =>
+        previous.map((card) =>
+          card.cardId === currentCard.cardId &&
+          card.nodeId === currentCard.nodeId
+            ? { ...card, ...graded }
+            : card
+        )
+      );
+
       setQueue((previous) => {
         if (previous.length === 0) return previous;
         const [card, ...rest] = previous;
-        if (grade === "again") return [...rest, card];
+        const updatedCard = { ...card, ...graded };
+        if (grade === "again") return [...rest, updatedCard];
         if (grade === "hard") {
           // Re-queue a few cards later instead of at the very end.
           const insertAt = Math.min(3, rest.length);
-          return [...rest.slice(0, insertAt), card, ...rest.slice(insertAt)];
+          return [
+            ...rest.slice(0, insertAt),
+            updatedCard,
+            ...rest.slice(insertAt),
+          ];
         }
         return rest;
       });
@@ -293,7 +340,14 @@ export default function LorebookModal({
         onFinishCram(reviewed + 1);
       }
     },
-    [flipped, currentCard, queue.length, onFinishCram, reviewed]
+    [
+      flipped,
+      currentCard,
+      queue.length,
+      onFinishCram,
+      reviewed,
+      onUpdateRecallCard,
+    ]
   );
 
   useEffect(() => {
@@ -576,6 +630,20 @@ export default function LorebookModal({
   const currentSourceNode = currentCard
     ? tree.nodes.find((node) => node.id === currentCard.nodeId)
     : null;
+  const dueLeafCount = useMemo(
+    () =>
+      tree.nodes.reduce(
+        (total, node) =>
+          total +
+          (node.recallCards ?? []).filter((card) => isLeafDue(card)).length,
+        0
+      ),
+    [tree.nodes]
+  );
+  const ratingPreviews = currentCard
+    ? previewRatingIntervals(currentCard)
+    : null;
+  const rustyCount = tree.nodes.filter(isNodeRusty).length;
   const currentSourceHasNotes = Boolean(
     (currentSourceNode?.notes ?? "").trim()
   );
@@ -649,6 +717,14 @@ export default function LorebookModal({
                 }`}
               >
                 Cram Deck
+                {dueLeafCount > 0 && (
+                  <span
+                    title="Memory Leaves due today"
+                    className="ml-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-1.5 py-0.5 text-[8px] font-bold text-rpg-warning"
+                  >
+                    {dueLeafCount}
+                  </span>
+                )}
               </button>
             </div>
             {!embedded && (
@@ -1209,9 +1285,14 @@ export default function LorebookModal({
             {cramView === "study" ? (
             <>
             <div className="shrink-0 space-y-1.5">
-              <div className="flex items-center justify-between text-[10px] text-rpg-text-dimmed">
-                <span>
-                  {queue.length} remaining · {reviewed} reviewed
+              <div className="flex items-center justify-between gap-2 text-[10px] text-rpg-text-dimmed">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span>
+                    {queue.length} remaining · {reviewed} reviewed
+                  </span>
+                  <span className="rounded-full border border-rpg-warning/30 bg-rpg-warning/5 px-1.5 py-0.5 text-[8px] font-bold text-rpg-warning">
+                    Due Today ({dueLeafCount})
+                  </span>
                 </span>
                 <span>
                   {canEarnReward
@@ -1227,7 +1308,7 @@ export default function LorebookModal({
               </div>
             </div>
 
-            {decayForecast.length > 0 && (
+            {(decayForecast.length > 0 || rustyCount >= 2) && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                   Decay Forecast
@@ -1251,6 +1332,15 @@ export default function LorebookModal({
                     </span>
                   </button>
                 ))}
+                {rustyCount >= 2 && onLaunchGauntlet && (
+                  <button
+                    onClick={onLaunchGauntlet}
+                    className="flex items-center gap-1 rounded-full border border-rpg-accent/40 bg-rpg-accent/10 px-2 py-0.5 text-[8px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20"
+                  >
+                    <Swords className="h-2.5 w-2.5 shrink-0" />
+                    Reforge Gauntlet ({rustyCount} Rusty)
+                  </button>
+                )}
               </div>
             )}
 
@@ -1439,25 +1529,25 @@ export default function LorebookModal({
                     onClick={() => handleGrade("again")}
                     className="px-3 py-2 rounded-lg border border-red/30 bg-red/5 text-[10px] font-bold text-red-400 hover:bg-red/10 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
-                    1 · Again
+                    1 · Again ({ratingPreviews?.again ?? "10m"})
                   </button>
                   <button
                     onClick={() => handleGrade("hard")}
                     className="px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[10px] font-bold text-rpg-warning hover:bg-rpg-warning/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
-                    2 · Hard
+                    2 · Hard ({ratingPreviews?.hard ?? "1d"})
                   </button>
                   <button
                     onClick={() => handleGrade("good")}
                     className="px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
-                    3 · Good
+                    3 · Good ({ratingPreviews?.good ?? "1d"})
                   </button>
                   <button
                     onClick={() => handleGrade("easy")}
                     className="px-3 py-2 rounded-lg border border-rpg-success/40 bg-rpg-success/10 text-[10px] font-bold text-rpg-success hover:bg-rpg-success/20 transition max-md:min-h-[48px] max-md:text-[11px]"
                   >
-                    4 · Easy
+                    4 · Easy ({ratingPreviews?.easy ?? "4d"})
                   </button>
                 </div>
               )}
