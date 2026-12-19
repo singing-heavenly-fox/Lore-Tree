@@ -2378,28 +2378,6 @@ function TreeCanvasInner({
               />
             )}
 
-          {minimapPrefs.visibility !== "hidden" &&
-            minimapPrefs.viewMode === "radar" &&
-            minimapPrefs.stylePreset === "tactical" && (
-              <div
-                className="pointer-events-none absolute right-3 z-[31] overflow-hidden rounded-xl"
-                style={{
-                  top: minimapOffsetTop,
-                  width: radarSize.width,
-                  height: radarSize.height,
-                }}
-                aria-hidden="true"
-              >
-                <GeometricPatternLayer
-                  variant="hex-wireframe"
-                  intensity="subtle"
-                  animated={fxEnabled}
-                  scale={1.2}
-                  className="geo-strong"
-                />
-              </div>
-            )}
-
           {minimapStyleAnchor && (
             <PortalPopover
               anchor={minimapStyleAnchor}
