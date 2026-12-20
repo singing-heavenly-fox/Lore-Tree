@@ -68,6 +68,23 @@ html {
   --pattern-opacity-strong: 0.14;
 }
 
+/* Daylight themes: darken warm/danger utility ink that was tuned for dark
+   surfaces, so badges and errors stay readable on paper backgrounds. */
+[data-theme-mode="light"] .text-amber-300 {
+  color: #92400e;
+}
+[data-theme-mode="light"] .text-yellow-200,
+[data-theme-mode="light"] .text-yellow-300 {
+  color: #854d0e;
+}
+[data-theme-mode="light"] .text-red-300,
+[data-theme-mode="light"] .text-red-400 {
+  color: #b91c1c;
+}
+[data-theme-mode="light"] .text-cyan-400 {
+  color: #0e7490;
+}
+
 /* Skill-status tiers */
 [data-status="mastered"] {
   --tier-accent: var(--accent-secondary);
@@ -240,6 +257,15 @@ select {
 
 .react-flow__minimap-mask {
   fill: rgba(2, 6, 23, 0.7);
+}
+
+/* Daylight themes: soft paper shadow and a faint ink mask, never a dark soot. */
+[data-theme-mode="light"] .react-flow__minimap {
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+}
+
+[data-theme-mode="light"] .react-flow__minimap-mask {
+  fill: rgba(15, 23, 42, 0.12);
 }
 
 .react-flow__attribution {
@@ -2139,6 +2165,19 @@ ol.md-list {
   contain-intrinsic-size: 0 64px;
 }
 
+/* Armory cards: skip off-screen rendering so long tabs stay smooth. */
+.content-auto-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 168px;
+}
+
+@media (max-width: 767px) {
+  .forge-scroll {
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y pinch-zoom;
+  }
+}
+
 .content-auto-note {
   content-visibility: auto;
   contain-intrinsic-size: 0 140px;
@@ -2150,8 +2189,10 @@ ol.md-list {
 }
 
 @media (max-width: 767px) {
-  .sheet-scroll,
-  .sheet-scroll * {
+  /* Only the scroller itself may contain overscroll. Applying this to every
+     descendant trapped touch drags inside overflow-hidden cards, so the list
+     would only scroll when the gesture started in the gaps. */
+  .sheet-scroll {
     overscroll-behavior-y: contain;
   }
 }

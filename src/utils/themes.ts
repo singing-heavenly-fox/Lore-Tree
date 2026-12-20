@@ -23,7 +23,31 @@ export type ThemeId =
   | "sovereign-bloodmoon"
   | "gilded-midnight"
   | "celestial-dawn"
-  | "phantom-prism";
+  | "phantom-prism"
+  | "ivory-grimoire"
+  | "sunlit-parchment"
+  | "blueprint-daylight"
+  | "sage-garden"
+  | "rose-quartz"
+  | "harbor-mist"
+  | "lavender-fields"
+  | "mint-archive"
+  | "peach-manuscript"
+  | "sky-atelier"
+  | "lemon-grove"
+  | "coral-reef-day"
+  | "lilac-library"
+  | "seafoam-studio"
+  | "almond-desk"
+  | "periwinkle-press"
+  | "moss-journal"
+  | "blush-notebook"
+  | "glacier-paper"
+  | "apricot-hall"
+  | "orchid-observatory"
+  | "sandstone-scroll"
+  | "wisteria-workshop"
+  | "porcelain-parlor";
 
 export interface ThemeDefinition {
   id: ThemeId;
@@ -44,6 +68,41 @@ const BASE_VARIABLES: Record<string, string> = {
 
 function variables(overrides: Record<string, string>): Record<string, string> {
   return { ...BASE_VARIABLES, ...overrides };
+}
+
+// Shared ink for daylight themes: dark enough to stay WCAG AA on every
+// paper/card surface, including the hover tone.
+const DAYLIGHT_INK: Record<string, string> = {
+  "--color-rpg-text": "#1c2320",
+  "--color-rpg-text-dim": "#38423d",
+  "--color-rpg-text-dimmed": "#49544e",
+  "--color-rpg-warning": "#9a3412",
+  "--color-rpg-warning-glow": "rgba(154, 52, 18, 0.14)",
+};
+
+interface DaylightPalette {
+  bg: string;
+  panel: string;
+  hover: string;
+  border: string;
+  borderHover: string;
+  accent: string;
+  success: string;
+}
+
+function daylightPalette(palette: DaylightPalette): Record<string, string> {
+  return variables({
+    ...DAYLIGHT_INK,
+    "--color-rpg-bg": palette.bg,
+    "--color-rpg-panel": palette.panel,
+    "--color-rpg-panel-hover": palette.hover,
+    "--color-rpg-border": palette.border,
+    "--color-rpg-border-hover": palette.borderHover,
+    "--color-rpg-accent": palette.accent,
+    "--color-rpg-accent-glow": `color-mix(in srgb, ${palette.accent} 16%, transparent)`,
+    "--color-rpg-success": palette.success,
+    "--color-rpg-success-glow": `color-mix(in srgb, ${palette.success} 16%, transparent)`,
+  });
 }
 
 export const THEMES: ThemeDefinition[] = [
@@ -479,6 +538,438 @@ export const THEMES: ThemeDefinition[] = [
       "--color-rpg-accent-glow": "rgba(45, 212, 191, 0.22)",
       "--color-rpg-success": "#e879f9",
       "--color-rpg-success-glow": "rgba(232, 121, 249, 0.18)",
+    }),
+  },
+  {
+    id: "ivory-grimoire",
+    name: "Ivory Grimoire",
+    description:
+      "Warm ivory pages, crisp white cards, and emerald and indigo ink.",
+    cost: 0,
+    swatches: ["#047857", "#4338ca"],
+    variables: variables({
+      "--color-rpg-bg": "#ece8df",
+      "--color-rpg-panel": "#f7f4ec",
+      "--color-rpg-panel-hover": "#e3ddd0",
+      "--color-rpg-border": "#d3cbbc",
+      "--color-rpg-border-hover": "#b6ac98",
+      "--color-rpg-accent": "#047857",
+      "--color-rpg-accent-glow": "rgba(4, 120, 87, 0.16)",
+      "--color-rpg-success": "#4338ca",
+      "--color-rpg-success-glow": "rgba(67, 56, 202, 0.16)",
+      "--color-rpg-warning": "#b45309",
+      "--color-rpg-warning-glow": "rgba(180, 83, 9, 0.14)",
+      "--color-rpg-text": "#1e293b",
+      "--color-rpg-text-dim": "#475569",
+      "--color-rpg-text-dimmed": "#4b5563",
+    }),
+  },
+  {
+    id: "sunlit-parchment",
+    name: "Sunlit Parchment",
+    description:
+      "Soft parchment and warm linen with espresso ink, amber and forest accents.",
+    cost: 900,
+    swatches: ["#b45309", "#166534"],
+    variables: variables({
+      "--color-rpg-bg": "#eae2cf",
+      "--color-rpg-panel": "#f5efdf",
+      "--color-rpg-panel-hover": "#e0d5be",
+      "--color-rpg-border": "#d2c2a2",
+      "--color-rpg-border-hover": "#b8a37c",
+      "--color-rpg-accent": "#b45309",
+      "--color-rpg-accent-glow": "rgba(180, 83, 9, 0.16)",
+      "--color-rpg-success": "#166534",
+      "--color-rpg-success-glow": "rgba(22, 101, 52, 0.16)",
+      "--color-rpg-warning": "#9a3412",
+      "--color-rpg-warning-glow": "rgba(154, 52, 18, 0.14)",
+      "--color-rpg-text": "#2c2119",
+      "--color-rpg-text-dim": "#56452f",
+      "--color-rpg-text-dimmed": "#63533f",
+    }),
+  },
+  {
+    id: "blueprint-daylight",
+    name: "Blueprint Daylight",
+    description:
+      "Cool architectural paper and white cards with cobalt and teal drafting lines.",
+    cost: 1500,
+    swatches: ["#1d4ed8", "#0f766e"],
+    variables: variables({
+      "--color-rpg-bg": "#e6ecf3",
+      "--color-rpg-panel": "#f4f7fb",
+      "--color-rpg-panel-hover": "#dbe3ed",
+      "--color-rpg-border": "#c3cfdd",
+      "--color-rpg-border-hover": "#93a3b8",
+      "--color-rpg-accent": "#1d4ed8",
+      "--color-rpg-accent-glow": "rgba(29, 78, 216, 0.16)",
+      "--color-rpg-success": "#0f766e",
+      "--color-rpg-success-glow": "rgba(15, 118, 110, 0.16)",
+      "--color-rpg-warning": "#b45309",
+      "--color-rpg-warning-glow": "rgba(180, 83, 9, 0.14)",
+      "--color-rpg-text": "#0f172a",
+      "--color-rpg-text-dim": "#334155",
+      "--color-rpg-text-dimmed": "#475569",
+    }),
+  },
+  {
+    id: "sage-garden",
+    name: "Sage Garden",
+    description:
+      "Muted sage paper with olive ink and a warm clay counterpoint.",
+    cost: 1200,
+    swatches: ["#3f6212", "#9a3412"],
+    variables: variables({
+      "--color-rpg-bg": "#e8ecdf",
+      "--color-rpg-panel": "#f2f5ea",
+      "--color-rpg-panel-hover": "#dde3d0",
+      "--color-rpg-border": "#cdd5bd",
+      "--color-rpg-border-hover": "#aeb99a",
+      "--color-rpg-accent": "#3f6212",
+      "--color-rpg-accent-glow": "rgba(63, 98, 18, 0.16)",
+      "--color-rpg-success": "#9a3412",
+      "--color-rpg-success-glow": "rgba(154, 52, 18, 0.16)",
+      "--color-rpg-warning": "#b45309",
+      "--color-rpg-warning-glow": "rgba(180, 83, 9, 0.14)",
+      "--color-rpg-text": "#1f2a1c",
+      "--color-rpg-text-dim": "#46523f",
+      "--color-rpg-text-dimmed": "#556149",
+    }),
+  },
+  {
+    id: "rose-quartz",
+    name: "Rose Quartz",
+    description:
+      "Blush quartz paper with deep rose ink and a violet accent.",
+    cost: 2200,
+    swatches: ["#9d174d", "#6d28d9"],
+    variables: variables({
+      "--color-rpg-bg": "#f0e4e6",
+      "--color-rpg-panel": "#f9f0f1",
+      "--color-rpg-panel-hover": "#e7d5d8",
+      "--color-rpg-border": "#dcc3c8",
+      "--color-rpg-border-hover": "#c6a3ab",
+      "--color-rpg-accent": "#9d174d",
+      "--color-rpg-accent-glow": "rgba(157, 23, 77, 0.16)",
+      "--color-rpg-success": "#6d28d9",
+      "--color-rpg-success-glow": "rgba(109, 40, 217, 0.16)",
+      "--color-rpg-warning": "#b45309",
+      "--color-rpg-warning-glow": "rgba(180, 83, 9, 0.14)",
+      "--color-rpg-text": "#2b1d22",
+      "--color-rpg-text-dim": "#5b3f47",
+      "--color-rpg-text-dimmed": "#6b4f56",
+    }),
+  },
+  {
+    id: "harbor-mist",
+    name: "Harbor Mist",
+    description:
+      "Cool sea-mist surfaces with teal ink and a burnt clay accent.",
+    cost: 3200,
+    swatches: ["#0f766e", "#9a3412"],
+    variables: variables({
+      "--color-rpg-bg": "#e3e9e9",
+      "--color-rpg-panel": "#f0f4f3",
+      "--color-rpg-panel-hover": "#d5dede",
+      "--color-rpg-border": "#bfcdcc",
+      "--color-rpg-border-hover": "#94a8a7",
+      "--color-rpg-accent": "#0f766e",
+      "--color-rpg-accent-glow": "rgba(15, 118, 110, 0.16)",
+      "--color-rpg-success": "#9a3412",
+      "--color-rpg-success-glow": "rgba(154, 52, 18, 0.16)",
+      "--color-rpg-warning": "#b45309",
+      "--color-rpg-warning-glow": "rgba(180, 83, 9, 0.14)",
+      "--color-rpg-text": "#12201f",
+      "--color-rpg-text-dim": "#354a48",
+      "--color-rpg-text-dimmed": "#4a5f5d",
+    }),
+  },
+  {
+    id: "lavender-fields",
+    name: "Lavender Fields",
+    description: "Soft lavender paper with violet ink and a rose counterpoint.",
+    cost: 1600,
+    swatches: ["#6d28d9", "#be185d"],
+    variables: daylightPalette({
+      bg: "#ece9f5",
+      panel: "#f5f3fb",
+      hover: "#ddd8ee",
+      border: "#cdc6e3",
+      borderHover: "#ada3cf",
+      accent: "#6d28d9",
+      success: "#be185d",
+    }),
+  },
+  {
+    id: "mint-archive",
+    name: "Mint Archive",
+    description: "Pale mint shelves with teal ink and a warm amber stamp.",
+    cost: 1800,
+    swatches: ["#0f766e", "#b45309"],
+    variables: daylightPalette({
+      bg: "#e2f0e8",
+      panel: "#eff7f1",
+      hover: "#d3e7da",
+      border: "#bcd9c8",
+      borderHover: "#96c0a9",
+      accent: "#0f766e",
+      success: "#b45309",
+    }),
+  },
+  {
+    id: "peach-manuscript",
+    name: "Peach Manuscript",
+    description: "Warm peach paper with terracotta ink and an olive flourish.",
+    cost: 2000,
+    swatches: ["#c2410c", "#4d7c0f"],
+    variables: daylightPalette({
+      bg: "#f6e8dc",
+      panel: "#fbf2ea",
+      hover: "#ecd7c5",
+      border: "#e0c4ab",
+      borderHover: "#c8a184",
+      accent: "#c2410c",
+      success: "#4d7c0f",
+    }),
+  },
+  {
+    id: "sky-atelier",
+    name: "Sky Atelier",
+    description: "Pale sky drafting paper with azure ink and an amber note.",
+    cost: 2400,
+    swatches: ["#1d4ed8", "#b45309"],
+    variables: daylightPalette({
+      bg: "#e3edf7",
+      panel: "#f1f6fc",
+      hover: "#d3e3f3",
+      border: "#bcd2e8",
+      borderHover: "#93b6d6",
+      accent: "#1d4ed8",
+      success: "#b45309",
+    }),
+  },
+  {
+    id: "lemon-grove",
+    name: "Lemon Grove",
+    description: "Sun-washed lemon paper with olive ink and a berry accent.",
+    cost: 2600,
+    swatches: ["#4d7c0f", "#be123c"],
+    variables: daylightPalette({
+      bg: "#f1eedb",
+      panel: "#f8f6ea",
+      hover: "#e6e1c6",
+      border: "#d5cfae",
+      borderHover: "#b8b088",
+      accent: "#4d7c0f",
+      success: "#be123c",
+    }),
+  },
+  {
+    id: "coral-reef-day",
+    name: "Coral Reef",
+    description: "Coral paper with teal ink and a magenta splash.",
+    cost: 2800,
+    swatches: ["#0f766e", "#be185d"],
+    variables: daylightPalette({
+      bg: "#f7e4df",
+      panel: "#fcf1ee",
+      hover: "#eed3cc",
+      border: "#e3bfb6",
+      borderHover: "#cc9c90",
+      accent: "#0f766e",
+      success: "#be185d",
+    }),
+  },
+  {
+    id: "lilac-library",
+    name: "Lilac Library",
+    description: "Lilac reading-room paper with purple ink and a green margin.",
+    cost: 3000,
+    swatches: ["#7e22ce", "#15803d"],
+    variables: daylightPalette({
+      bg: "#efe7f4",
+      panel: "#f8f2fb",
+      hover: "#e1d4ec",
+      border: "#d0bfe0",
+      borderHover: "#b09bc6",
+      accent: "#7e22ce",
+      success: "#15803d",
+    }),
+  },
+  {
+    id: "seafoam-studio",
+    name: "Seafoam Studio",
+    description: "Seafoam surfaces with ocean ink and a rust detail.",
+    cost: 3200,
+    swatches: ["#0e7490", "#b45309"],
+    variables: daylightPalette({
+      bg: "#e0efec",
+      panel: "#eef7f5",
+      hover: "#d0e4e0",
+      border: "#b8d6d1",
+      borderHover: "#8fbab3",
+      accent: "#0e7490",
+      success: "#b45309",
+    }),
+  },
+  {
+    id: "almond-desk",
+    name: "Almond Desk",
+    description: "Almond beige with cocoa ink and a cobalt accent.",
+    cost: 3400,
+    swatches: ["#1d4ed8", "#9a3412"],
+    variables: daylightPalette({
+      bg: "#efe8dc",
+      panel: "#f8f3ea",
+      hover: "#e2d7c5",
+      border: "#d3c4ab",
+      borderHover: "#b6a184",
+      accent: "#1d4ed8",
+      success: "#9a3412",
+    }),
+  },
+  {
+    id: "periwinkle-press",
+    name: "Periwinkle Press",
+    description: "Periwinkle paper with indigo ink and a tangerine mark.",
+    cost: 3600,
+    swatches: ["#4338ca", "#c2410c"],
+    variables: daylightPalette({
+      bg: "#e7e8f7",
+      panel: "#f3f4fc",
+      hover: "#d7d9f0",
+      border: "#c2c5e4",
+      borderHover: "#9da2cc",
+      accent: "#4338ca",
+      success: "#c2410c",
+    }),
+  },
+  {
+    id: "moss-journal",
+    name: "Moss Journal",
+    description: "Mossy green pages with pine ink and a brick-red stamp.",
+    cost: 3800,
+    swatches: ["#166534", "#b91c1c"],
+    variables: daylightPalette({
+      bg: "#e6ecdd",
+      panel: "#f1f5ea",
+      hover: "#d7e0ca",
+      border: "#c0cdae",
+      borderHover: "#9aad82",
+      accent: "#166534",
+      success: "#b91c1c",
+    }),
+  },
+  {
+    id: "blush-notebook",
+    name: "Blush Notebook",
+    description: "Blush pages with crimson ink and a slate margin.",
+    cost: 4000,
+    swatches: ["#be123c", "#334155"],
+    variables: daylightPalette({
+      bg: "#f6e6e8",
+      panel: "#fcf2f3",
+      hover: "#edd5d8",
+      border: "#e2c2c6",
+      borderHover: "#cb9fa5",
+      accent: "#be123c",
+      success: "#334155",
+    }),
+  },
+  {
+    id: "glacier-paper",
+    name: "Glacier Paper",
+    description: "Icy blue paper with steel-teal ink and a pine accent.",
+    cost: 4400,
+    swatches: ["#155e75", "#166534"],
+    variables: daylightPalette({
+      bg: "#e6eff2",
+      panel: "#f2f8fa",
+      hover: "#d6e5e9",
+      border: "#bfd6dc",
+      borderHover: "#97b9c2",
+      accent: "#155e75",
+      success: "#166534",
+    }),
+  },
+  {
+    id: "apricot-hall",
+    name: "Apricot Hall",
+    description: "Apricot walls with burnt-orange ink and navy trim.",
+    cost: 4800,
+    swatches: ["#9a3412", "#1e3a8a"],
+    variables: daylightPalette({
+      bg: "#f8e8d6",
+      panel: "#fcf3e8",
+      hover: "#efd8bf",
+      border: "#e4c7a4",
+      borderHover: "#cba77c",
+      accent: "#9a3412",
+      success: "#1e3a8a",
+    }),
+  },
+  {
+    id: "orchid-observatory",
+    name: "Orchid Observatory",
+    description: "Orchid paper with fuchsia ink and a teal constellation.",
+    cost: 5200,
+    swatches: ["#a21caf", "#0f766e"],
+    variables: daylightPalette({
+      bg: "#f2e4f2",
+      panel: "#faf1fa",
+      hover: "#e8d3e8",
+      border: "#dcc0dc",
+      borderHover: "#c09ec0",
+      accent: "#a21caf",
+      success: "#0f766e",
+    }),
+  },
+  {
+    id: "sandstone-scroll",
+    name: "Sandstone Scroll",
+    description: "Sandstone pages with sienna ink and a turquoise seal.",
+    cost: 5600,
+    swatches: ["#9a3412", "#0f766e"],
+    variables: daylightPalette({
+      bg: "#f0e5d6",
+      panel: "#f9f1e6",
+      hover: "#e5d4bd",
+      border: "#d6c0a2",
+      borderHover: "#b99e79",
+      accent: "#9a3412",
+      success: "#0f766e",
+    }),
+  },
+  {
+    id: "wisteria-workshop",
+    name: "Wisteria Workshop",
+    description: "Wisteria workbench with violet ink and a gold tool mark.",
+    cost: 6400,
+    swatches: ["#6d28d9", "#b45309"],
+    variables: daylightPalette({
+      bg: "#ebe6f4",
+      panel: "#f6f2fb",
+      hover: "#ddd4ec",
+      border: "#cbc0e0",
+      borderHover: "#a99ac6",
+      accent: "#6d28d9",
+      success: "#b45309",
+    }),
+  },
+  {
+    id: "porcelain-parlor",
+    name: "Porcelain Parlor",
+    description: "Porcelain grey with charcoal ink and a lacquer-red accent.",
+    cost: 7200,
+    swatches: ["#334155", "#b91c1c"],
+    variables: daylightPalette({
+      bg: "#eceef0",
+      panel: "#f6f7f8",
+      hover: "#dfe3e6",
+      border: "#cbd1d6",
+      borderHover: "#a4adb5",
+      accent: "#334155",
+      success: "#b91c1c",
     }),
   },
 ];

@@ -32,6 +32,8 @@ export const CHANGELOG: ChangelogEntry[] = [
       "Music: previews now play one at a time and stop completely when the preview ends or the shop closes.",
       "Music: the HUD and popover audio spectrum meter now follows bass-heavy music, keeps a calmer animation under reduced motion or with effects off, and no longer stalls when the analyser reads silence.",
       "Music compatibility: the previous track catalog was retired. Saved unlocks or an equipped track from the old lineup safely fall back to Midnight Study; no storage keys or .loretree.json formats were removed or renamed.",
+      "Forge themes: added three Crafted Daylight themes (Ivory Grimoire, Sunlit Parchment, Blueprint Daylight) with high-contrast ink, paper, and card surfaces. Geometric patterns, Path Trace, Fog of War, Markdown tables and code blocks, and MiniMap nodes switch to soft daylight tints instead of dark overlays.",
+      "Profile: a dismissible Backup Recommended reminder appears after a week without exporting a .loretree.json backup, with one-click Download Backup. Dismissing it hides it until you back up again.",
     ],
   },
   {

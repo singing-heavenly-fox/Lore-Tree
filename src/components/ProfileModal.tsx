@@ -39,6 +39,9 @@ interface ProfileModalProps {
   dailyChestReady: boolean;
   onClaimDailyChest: () => void;
   onClaimDailyLogin: () => void;
+  backupRecommended?: boolean;
+  onDownloadBackup?: () => void;
+  onDismissBackupNudge?: () => void;
 }
 
 function QuestRow({
@@ -93,6 +96,9 @@ export default function ProfileModal({
   dailyChestReady,
   onClaimDailyChest,
   onClaimDailyLogin,
+  backupRecommended = false,
+  onDownloadBackup,
+  onDismissBackupNudge,
 }: ProfileModalProps) {
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const [restoreStatus, setRestoreStatus] = useState<{
@@ -362,6 +368,38 @@ export default function ProfileModal({
               </p>
             )}
           </div>
+
+          {backupRecommended && (
+            <div className="flex items-center gap-2 rounded-xl border border-rpg-warning/40 bg-rpg-warning/10 px-3 py-2">
+              <Shield className="h-4 w-4 shrink-0 text-rpg-warning" />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-bold text-rpg-text">
+                  Backup Recommended
+                </p>
+                <p className="truncate text-[9px] text-rpg-text-dimmed">
+                  A week has passed since your last save.
+                </p>
+              </div>
+              {onDownloadBackup && (
+                <button
+                  onClick={onDownloadBackup}
+                  className="flex shrink-0 items-center gap-1 rounded-lg border border-rpg-warning/40 bg-rpg-warning/15 px-2 py-1.5 text-[9px] font-bold text-rpg-warning transition hover:bg-rpg-warning/25"
+                >
+                  <Download className="h-3 w-3" />
+                  Download Backup
+                </button>
+              )}
+              {onDismissBackupNudge && (
+                <button
+                  onClick={onDismissBackupNudge}
+                  aria-label="Dismiss backup reminder"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-rpg-text-dimmed transition hover:text-rpg-text"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">

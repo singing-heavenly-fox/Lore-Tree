@@ -46,6 +46,12 @@ import {
 } from "./utils/storage";
 import { copyTextToClipboard } from "./utils/clipboard";
 import { downloadTextFile } from "./utils/download";
+import {
+  dismissBackupNudge,
+  loadBackupPrefs,
+  markBackupMade,
+  shouldRecommendBackup,
+} from "./utils/backupPrefs";
 import { buildTreeNotesMarkdown } from "./utils/notesExport";
 import { MAX_SKILL_XP, progressFromTree } from "./utils/tree";
 import {
@@ -474,6 +480,26 @@ export default function App() {
 
   const [progressByTree, setProgressByTree] = useState<ProgressMap>(() =>
     loadProgressMap(activeTree.id)
+  );
+
+  const [backupPrefs, setBackupPrefs] = useState(loadBackupPrefs);
+
+  const hasBackupActivity = useMemo(
+    () =>
+      library.trees.some(
+        (tree) =>
+          tree.nodes.some(
+            (node) =>
+              node.notes.trim().length > 0 || node.status === "Completed"
+          ) ||
+          Object.keys(progressByTree[tree.id]?.notes ?? {}).length > 0
+      ),
+    [library.trees, progressByTree]
+  );
+
+  const backupRecommended = shouldRecommendBackup(
+    backupPrefs,
+    hasBackupActivity
   );
 
   const snapshotActiveTree = useCallback(
@@ -3193,7 +3219,12 @@ export default function App() {
       JSON.stringify(backup, null, 2),
       "application/json"
     );
+    setBackupPrefs(markBackupMade());
   }, [library, progressByTree, profile, resourceUrls]);
+
+  const handleDismissBackupNudge = useCallback(() => {
+    setBackupPrefs(dismissBackupNudge());
+  }, []);
 
   const handleCopyBackup = useCallback(async () => {
     const backup = createBackup(
@@ -3203,6 +3234,7 @@ export default function App() {
       profile
     );
     await copyTextToClipboard(JSON.stringify(backup, null, 2));
+    setBackupPrefs(markBackupMade());
   }, [library, progressByTree, profile, resourceUrls]);
 
   const handleRestoreBackup = useCallback((raw: string): string => {
@@ -4226,6 +4258,9 @@ export default function App() {
                 dailyChestReady={dailyChestReady}
                 onClaimDailyChest={handleClaimDailyChest}
                 onClaimDailyLogin={handleClaimDailyLogin}
+                backupRecommended={backupRecommended}
+                onDownloadBackup={handleDownloadBackup}
+                onDismissBackupNudge={handleDismissBackupNudge}
               />
             </Suspense>
           </ErrorBoundary>
@@ -4250,7 +4285,7 @@ export default function App() {
           </ErrorBoundary>
         ) : (
           <>
-        <div className="flex-1 relative">
+        <div className="relative min-w-0 flex-1">
           {isMobile && mobilePane === "feed" ? (
             <ErrorBoundary compact label="The quest feed">
               <Suspense fallback={<InlineLoadingFallback label="Loading the quest feed…" />}>
@@ -5005,6 +5040,9 @@ export default function App() {
             dailyChestReady={dailyChestReady}
             onClaimDailyChest={handleClaimDailyChest}
             onClaimDailyLogin={handleClaimDailyLogin}
+            backupRecommended={backupRecommended}
+            onDownloadBackup={handleDownloadBackup}
+            onDismissBackupNudge={handleDismissBackupNudge}
           />
         )}
 

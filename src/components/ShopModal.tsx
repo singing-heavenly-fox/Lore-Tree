@@ -1,6 +1,7 @@
 // The LoreTree Armory: tabbed cosmetic and consumable shop
 import {
   memo,
+  startTransition,
   useCallback,
   useEffect,
   useRef,
@@ -22,6 +23,7 @@ import {
   Leaf,
   Link2,
   Lock,
+  Moon,
   Music2,
   Palette,
   Pause,
@@ -29,6 +31,7 @@ import {
   RotateCcw,
   Sparkles,
   Store,
+  Sun,
   Swords,
   Terminal,
   Volume2,
@@ -36,7 +39,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { Profile } from "../utils/storage";
-import { getTheme } from "../utils/themes";
+import { getTheme, getThemeMode } from "../utils/themes";
 import { getEdgeStyle, getFrameStyle } from "../utils/cosmetics";
 import { getPattern } from "../utils/patterns";
 import { getLevel } from "../utils/profile";
@@ -70,6 +73,9 @@ let musicEnginePromise: Promise<typeof import("../utils/musicEngine")> | null =
 const loadMusicEngine = () =>
   (musicEnginePromise ??= import("../utils/musicEngine"));
 
+// Reuse one formatter instead of creating one per toLocaleString() call.
+const NUMBER_FORMAT = new Intl.NumberFormat();
+
 type ShopTab =
   | "themes"
   | "atmosphere"
@@ -92,6 +98,18 @@ interface ShopModalProps {
 }
 
 const SORTED_THEMES = sortShopItems(THEME_ITEMS);
+const DAYLIGHT_THEMES = SORTED_THEMES.filter(
+  (item) => getThemeMode(getTheme(item.id)) === "light"
+);
+const DARK_THEMES = SORTED_THEMES.filter(
+  (item) => getThemeMode(getTheme(item.id)) === "dark"
+);
+const THEME_MODE_FILTERS = [
+  { id: "all", label: "All" },
+  { id: "light", label: "Daylight" },
+  { id: "dark", label: "Nightfall" },
+] as const;
+type ThemeModeFilter = (typeof THEME_MODE_FILTERS)[number]["id"];
 const SORTED_ATMOSPHERE = sortShopItems(ATMOSPHERE_ITEMS);
 const SORTED_FRAMES = sortShopItems(FRAME_ITEMS);
 const SORTED_EDGES = sortShopItems(EDGE_ITEMS);
@@ -196,7 +214,7 @@ const ShopItemCard = memo(function ShopItemCard({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-2xl border p-4 transition ${rarity.card} ${rarity.glow} ${
+      className={`content-auto-card relative overflow-hidden rounded-2xl border p-4 transition ${rarity.card} ${rarity.glow} ${
         isMythic ? "" : "bg-rpg-panel/40"
       }`}
     >
@@ -228,7 +246,7 @@ const ShopItemCard = memo(function ShopItemCard({
       <div className="mt-3 flex items-center justify-between gap-2">
         <span className="flex items-center gap-1 text-[10px] font-bold text-rpg-accent">
           <Coins className="h-3 w-3" />
-          {item.cost === 0 ? "Free" : item.cost.toLocaleString()}
+          {item.cost === 0 ? "Free" : NUMBER_FORMAT.format(item.cost)}
           {consumableCount !== undefined && consumableCount > 0 && (
             <span className="ml-1 rounded-full border border-rpg-border bg-rpg-panel/60 px-1.5 py-0.5 text-[8px] text-rpg-text-dimmed">
               ×{consumableCount}
@@ -502,7 +520,7 @@ const SoundPackCard = memo(function SoundPackCard({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-2xl border p-3 transition ${
+      className={`content-auto-card relative overflow-hidden rounded-2xl border p-3 transition ${
         rarity.card
       } ${rarity.glow} ${
         isMythic ? "mythic-card" : "bg-rpg-panel/40"
@@ -575,7 +593,7 @@ const SoundPackCard = memo(function SoundPackCard({
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="flex items-center gap-1 text-[10px] font-bold text-rpg-accent">
           <Coins className="h-3 w-3" />
-          {item.cost === 0 ? "Free" : item.cost.toLocaleString()}
+          {item.cost === 0 ? "Free" : NUMBER_FORMAT.format(item.cost)}
         </span>
         {owned ? (
           <button
@@ -620,7 +638,7 @@ const MusicTrackCard = memo(function MusicTrackCard({
   equipped: boolean;
   canAfford: boolean;
   previewing: boolean;
-  onTogglePreview: () => void;
+  onTogglePreview: (id: string) => void;
   onStopPreview: () => void;
   onBuy: (kind: ShopItemKind, id: string, cost: number) => void;
   onEquip: (kind: ShopItemKind, id: string) => void;
@@ -629,7 +647,7 @@ const MusicTrackCard = memo(function MusicTrackCard({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-2xl border p-3 transition ${rarity.card} ${rarity.glow} bg-rpg-panel/40`}
+      className={`content-auto-card relative overflow-hidden rounded-2xl border p-3 transition ${rarity.card} ${rarity.glow} bg-rpg-panel/40`}
     >
       <div className="flex items-start gap-2">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -664,7 +682,7 @@ const MusicTrackCard = memo(function MusicTrackCard({
 
       <div className="mt-2 flex flex-wrap items-center gap-1">
         <button
-          onClick={onTogglePreview}
+          onClick={() => onTogglePreview(item.id)}
           className="flex min-h-[30px] items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2 text-[9px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20"
         >
           {previewing ? (
@@ -686,7 +704,7 @@ const MusicTrackCard = memo(function MusicTrackCard({
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="flex items-center gap-1 text-[10px] font-bold text-rpg-accent">
           <Coins className="h-3 w-3" />
-          {item.cost === 0 ? "Free" : item.cost.toLocaleString()}
+          {item.cost === 0 ? "Free" : NUMBER_FORMAT.format(item.cost)}
         </span>
         {owned ? (
           <button
@@ -741,6 +759,8 @@ export default function ShopModal({
   const [previewEdgeId, setPreviewEdgeId] = useState<string | null>(null);
   const [previewTitleId, setPreviewTitleId] = useState<string | null>(null);
   const [previewSigilId, setPreviewSigilId] = useState<string | null>(null);
+  const [themeModeFilter, setThemeModeFilter] =
+    useState<ThemeModeFilter>("all");
   const [previewingMusicId, setPreviewingMusicId] = useState<string | null>(
     null
   );
@@ -799,6 +819,16 @@ export default function ShopModal({
   useEffect(() => {
     if (!isOpen) stopMusicPreview();
   }, [isOpen, stopMusicPreview]);
+
+  // Warm the music engine while the user is browsing, so the first preview
+  // does not have to wait on a dynamic import.
+  useEffect(() => {
+    if (activeTab !== "music") return;
+    const handle = window.setTimeout(() => {
+      void loadMusicEngine();
+    }, 400);
+    return () => window.clearTimeout(handle);
+  }, [activeTab]);
 
   const framesRef = useRef<HTMLDivElement>(null);
   const edgesRef = useRef<HTMLDivElement>(null);
@@ -952,13 +982,11 @@ export default function ShopModal({
     });
 
   const themePreview = (
-    <div
-      className="flex items-center gap-4 rounded-xl border border-rpg-border bg-rpg-panel/50 p-3"
-      style={previewTheme.variables as CSSProperties}
-    >
+    <div className="flex items-center gap-3 rounded-xl border border-rpg-border bg-rpg-panel/50 p-3">
       <div
         className="relative w-[190px] shrink-0 rounded-2xl border p-3 max-md:hidden"
         style={{
+          ...(previewTheme.variables as CSSProperties),
           borderColor: "var(--color-rpg-accent)",
           background: "var(--color-rpg-panel)",
           boxShadow: "0 0 22px var(--color-rpg-accent-glow)",
@@ -993,7 +1021,7 @@ export default function ShopModal({
         </div>
         <div className="mt-2 flex items-center gap-2">
           <span
-            className="h-2.5 flex-1 rounded-full border border-white/10"
+            className="h-2.5 flex-1 rounded-full border border-rpg-border"
             style={{
               background: `linear-gradient(90deg, ${previewTheme.swatches[0]}, ${previewTheme.swatches[1]})`,
             }}
@@ -1002,7 +1030,7 @@ export default function ShopModal({
             <span
               key={color}
               title={color}
-              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/15"
+              className="h-2.5 w-2.5 shrink-0 rounded-full border border-rpg-border"
               style={{ backgroundColor: color }}
             />
           ))}
@@ -1138,7 +1166,7 @@ export default function ShopModal({
             variant="low-poly-facets"
             intensity="subtle"
             scale={1.2}
-            className="geo-strong -z-10"
+            className="geo-strong -z-10 max-md:hidden"
           />
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
@@ -1157,7 +1185,7 @@ export default function ShopModal({
           <div className="flex shrink-0 items-center gap-2">
             <span className="flex items-center gap-1.5 rounded-full border border-rpg-accent/40 bg-rpg-accent/10 px-3 py-1.5 text-[11px] font-bold text-rpg-accent">
               <Gem className="h-3.5 w-3.5" />
-              {spendableXp.toLocaleString()}
+              {NUMBER_FORMAT.format(spendableXp)}
             </span>
             {!embedded && (
               <button
@@ -1175,7 +1203,7 @@ export default function ShopModal({
           {TABS.map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => startTransition(() => setActiveTab(tab.id))}
               className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-[10px] font-bold transition ${
                 activeTab === tab.id
                   ? "bg-rpg-accent/15 text-rpg-accent"
@@ -1189,7 +1217,7 @@ export default function ShopModal({
         </div>
 
         {previewStage && (
-          <div className="shrink-0 border-b border-rpg-border bg-rpg-panel/70 px-4 py-3 sm:px-6 max-md:max-h-[110px] max-md:overflow-hidden">
+          <div className="shrink-0 border-b border-rpg-border bg-rpg-panel/70 px-4 py-3 sm:px-6">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                 Live Preview
@@ -1208,10 +1236,67 @@ export default function ShopModal({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+        <div className="forge-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">
           {activeTab === "themes" && (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {renderCards(SORTED_THEMES, "theme")}
+            <div className="space-y-5">
+              <div className="sticky top-0 z-20 -mx-4 flex flex-wrap items-center gap-1.5 border-b border-rpg-border bg-rpg-panel px-4 py-2 shadow-[0_10px_20px_-10px_rgba(0,0,0,0.45)] sm:-mx-5 sm:px-5">
+                {THEME_MODE_FILTERS.map((option) => {
+                  const count =
+                    option.id === "light"
+                      ? DAYLIGHT_THEMES.length
+                      : option.id === "dark"
+                        ? DARK_THEMES.length
+                        : DAYLIGHT_THEMES.length + DARK_THEMES.length;
+                  const active = themeModeFilter === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      onClick={() =>
+                        startTransition(() => setThemeModeFilter(option.id))
+                      }
+                      className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[9px] font-bold uppercase tracking-wider transition ${
+                        active
+                          ? "border-rpg-accent bg-rpg-accent text-rpg-bg shadow-sm"
+                          : "border-rpg-border bg-rpg-panel text-rpg-text-dimmed hover:border-rpg-border-hover hover:text-rpg-text"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          option.id === "light"
+                            ? "bg-amber-400"
+                            : option.id === "dark"
+                              ? "bg-indigo-400"
+                              : "bg-gradient-to-r from-amber-400 to-indigo-400"
+                        }`}
+                      />
+                      {option.label}
+                      <span className="opacity-70">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {(themeModeFilter === "all" || themeModeFilter === "light") && (
+                <div>
+                  <div className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                    <Sun className="h-3.5 w-3.5 text-rpg-accent" />
+                    Crafted Daylight
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {renderCards(DAYLIGHT_THEMES, "theme")}
+                  </div>
+                </div>
+              )}
+              {(themeModeFilter === "all" || themeModeFilter === "dark") && (
+                <div>
+                  <div className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                    <Moon className="h-3.5 w-3.5 text-rpg-accent" />
+                    Nightfall Collection
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {renderCards(DARK_THEMES, "theme")}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1362,8 +1447,8 @@ export default function ShopModal({
                     equipped={equipped}
                     canAfford={spendableXp >= item.cost}
                     previewing={previewingMusicId === item.id}
-                    onTogglePreview={() => toggleMusicPreview(item.id)}
-                    onStopPreview={() => stopMusicPreview()}
+                    onTogglePreview={toggleMusicPreview}
+                    onStopPreview={stopMusicPreview}
                     onBuy={onBuyItem}
                     onEquip={onEquipItem}
                   />
@@ -1396,7 +1481,7 @@ export default function ShopModal({
   if (embedded) return card;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-rpg-bg/75 p-4 backdrop-blur-sm max-md:p-0">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-rpg-bg/75 p-4 backdrop-blur-sm max-md:p-0 max-md:backdrop-blur-none">
       <div className="absolute inset-0" onClick={closeShop} />
       {card}
     </div>,

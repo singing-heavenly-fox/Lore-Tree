@@ -1,5 +1,5 @@
 // Phone-first skill feed with collapsible quest sections.
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -33,6 +33,8 @@ interface MobileQuestFeedProps {
 }
 
 type SectionId = "available" | "rusty" | "completed" | "locked";
+
+const NUMBER_FORMAT = new Intl.NumberFormat();
 
 interface SectionConfig {
   id: SectionId;
@@ -97,6 +99,9 @@ export default function MobileQuestFeed({
   quickReviewCount = 0,
 }: MobileQuestFeedProps) {
   const [query, setQuery] = useState("");
+  // Keep typing smooth: filtering runs against the deferred value, so a large
+  // tree never blocks the input on mobile.
+  const deferredQuery = useDeferredValue(query);
   const [expanded, setExpanded] = useState<Record<SectionId, boolean>>({
     available: true,
     rusty: false,
@@ -116,7 +121,7 @@ export default function MobileQuestFeed({
       completed: [],
       locked: [],
     };
-    const search = query.trim().toLowerCase();
+    const search = deferredQuery.trim().toLowerCase();
 
     for (const node of tree.nodes) {
       if (
@@ -129,13 +134,13 @@ export default function MobileQuestFeed({
     }
 
     return groups;
-  }, [tree.nodes, query]);
+  }, [tree.nodes, deferredQuery]);
 
   return (
-    <div className="mobile-readable mobile-touch relative flex h-full min-h-0 flex-col bg-rpg-bg">
+    <div className="mobile-readable mobile-touch relative flex h-full min-h-0 w-full min-w-0 flex-col bg-rpg-bg">
       <div className="shrink-0 space-y-2 border-b border-rpg-border bg-rpg-panel/80 px-3 py-2 backdrop-blur">
         <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
+          <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
             <button
               onClick={onShowMap}
               className="flex items-center gap-1 rounded-md px-3 py-1.5 text-[10px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
@@ -143,7 +148,7 @@ export default function MobileQuestFeed({
               <MapIcon className="h-3 w-3" />
               Map
             </button>
-            <span className="rounded-md bg-rpg-accent/15 px-3 py-1.5 text-[10px] font-bold text-rpg-accent">
+            <span className="flex items-center rounded-md bg-rpg-accent/15 px-3 py-1.5 text-[10px] font-bold text-rpg-accent">
               Feed
             </span>
           </div>
@@ -197,11 +202,11 @@ export default function MobileQuestFeed({
                 onClick={onClaimRealmBounty}
                 className="shrink-0 rounded-md border border-rpg-warning/50 bg-rpg-warning/15 px-2 py-1 text-[9px] font-bold text-rpg-warning shadow-[0_0_14px_var(--color-rpg-warning-glow)]"
               >
-                Claim +{realmBounty.toLocaleString()} XP
+                Claim +{NUMBER_FORMAT.format(realmBounty)} XP
               </button>
             ) : (
               <span className="shrink-0 text-[9px] font-bold text-rpg-text-dimmed">
-                +{realmBounty.toLocaleString()} XP
+                +{NUMBER_FORMAT.format(realmBounty)} XP
               </span>
             )}
           </div>
@@ -269,15 +274,15 @@ export default function MobileQuestFeed({
                         <button
                           key={node.id}
                           onClick={() => onOpenNode(node.id)}
-                          className={`content-auto-row flex min-h-[56px] w-full items-start gap-2 rounded-lg border p-2.5 text-left transition active:scale-[0.99] ${
+                          className={`content-auto-row flex min-h-[56px] w-full items-start gap-2 overflow-hidden rounded-lg border p-2.5 text-left transition active:scale-[0.99] ${
                             isActive
                               ? "border-rpg-accent bg-rpg-accent/10 ring-1 ring-rpg-accent/50"
                               : "border-rpg-border/70 bg-rpg-panel/40 hover:border-rpg-accent/40"
                           }`}
                         >
                           <span className="min-w-0 flex-1">
-                            <span className="flex items-center gap-1.5">
-                              <span className="truncate text-[11px] font-bold text-rpg-text">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="min-w-0 flex-1 truncate text-[11px] font-bold text-rpg-text">
                                 {node.title}
                               </span>
                               {isActive && (
@@ -291,7 +296,7 @@ export default function MobileQuestFeed({
                                 </span>
                               )}
                             </span>
-                            <span className="mt-1 block truncate text-[9px] text-rpg-text-dimmed">
+                            <span className="mt-1 block max-w-full truncate text-[9px] text-rpg-text-dimmed">
                               {prerequisiteLabel}
                             </span>
                           </span>

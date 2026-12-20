@@ -98,7 +98,15 @@ export default function AudioSpectrumBars({
           }
         }
 
-        apply(scales.map((value) => 0.18 + (value - 0.18) * amplitude));
+        // Write transforms directly instead of allocating a mapped array
+        // on every animation frame.
+        for (let index = 0; index < barCount; index += 1) {
+          const value = Math.min(
+            1,
+            Math.max(0.14, 0.18 + (scales[index] - 0.18) * amplitude)
+          );
+          elements[index].style.transform = `scaleY(${value.toFixed(3)})`;
+        }
       }
       frame = requestAnimationFrame(tick);
     };
