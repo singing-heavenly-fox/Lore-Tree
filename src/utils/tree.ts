@@ -1,6 +1,7 @@
 // Validate/normalize imported SkillTree JSON and derive progress from it
 import type {
   NodeStatus,
+  SkillChapter,
   SkillEdge,
   SkillNode,
   SkillTree,
@@ -206,6 +207,9 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
           }
         : {}),
       ...(rawNode.isBoss === true ? { isBoss: true } : {}),
+      ...(asString(rawNode.pinnedReferenceId).trim()
+        ? { pinnedReferenceId: asString(rawNode.pinnedReferenceId).trim() }
+        : {}),
       ...(position ? { position } : {}),
     });
   }
@@ -213,13 +217,23 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
   if (nodes.length === 0) return null;
 
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const normalizedNodes = nodes.map((node) => ({
-    ...node,
-    // Drop prerequisites that point at nodes which are not in this tree.
-    prerequisites: node.prerequisites.filter(
-      (prereq) => prereq !== node.id && nodeIds.has(prereq)
-    ),
-  }));
+  const normalizedNodes = nodes.map((node) => {
+    const { pinnedReferenceId, ...rest } = node;
+    const validPin =
+      pinnedReferenceId &&
+      pinnedReferenceId !== node.id &&
+      nodeIds.has(pinnedReferenceId)
+        ? pinnedReferenceId
+        : undefined;
+    return {
+      ...rest,
+      // Drop prerequisites that point at nodes which are not in this tree.
+      prerequisites: rest.prerequisites.filter(
+        (prereq) => prereq !== node.id && nodeIds.has(prereq)
+      ),
+      ...(validPin ? { pinnedReferenceId: validPin } : {}),
+    };
+  });
 
   const edges: SkillEdge[] = [];
   const edgeKeys = new Set<string>();
@@ -289,11 +303,46 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
     }
   }
 
+  const chapterIds = new Set<string>();
+  const chapters: SkillChapter[] = [];
+  if (Array.isArray(input.chapters)) {
+    input.chapters.forEach((rawChapter, index) => {
+      if (!isRecord(rawChapter)) return;
+      const title = asString(rawChapter.title).trim();
+      if (!title) return;
+
+      const baseId = asString(rawChapter.id).trim() || `chapter-${index + 1}`;
+      let chapterId = baseId;
+      let suffix = 2;
+      while (chapterIds.has(chapterId)) {
+        chapterId = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
+      chapterIds.add(chapterId);
+
+      const memberIds = [
+        ...new Set(
+          asStringArray(rawChapter.nodeIds).filter((nodeId) =>
+            nodeIds.has(nodeId)
+          )
+        ),
+      ];
+      const colorToken = asString(rawChapter.colorToken).trim();
+      chapters.push({
+        id: chapterId,
+        title,
+        ...(colorToken ? { colorToken } : {}),
+        nodeIds: memberIds,
+      });
+    });
+  }
+
   return {
     id,
     title,
     nodes: normalizedNodes,
     edges,
+    ...(chapters.length > 0 ? { chapters } : {}),
     ...(Object.keys(nodePositions).length > 0 ? { nodePositions } : {}),
     ...(typeof (input.prestigeLevel ?? input.prestige) === "number" &&
     Number.isFinite(input.prestigeLevel ?? input.prestige) &&

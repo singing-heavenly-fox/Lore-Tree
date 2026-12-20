@@ -1,4 +1,5 @@
-// Unlockable loopable study music catalog, ordered best-first for the HUD.
+// Unlockable loopable study music catalog.
+// Midnight Study is pinned first; the rest follow best-first for the HUD.
 export type MusicTrackRarity =
   | "common"
   | "uncommon"
@@ -19,76 +20,6 @@ export interface MusicTrackDefinition {
 
 export const MUSIC_TRACKS: MusicTrackDefinition[] = [
   {
-    id: "velvet-nocturne",
-    name: "Velvet Nocturne",
-    vibe: "72 BPM · Late-Night Jazz",
-    description:
-      "Smoky minor ninth chords, brushed drums and a velvet Rhodes lead for deep night focus.",
-    bpm: 72,
-    cost: 7000,
-    rarity: "mythic",
-  },
-  {
-    id: "astral-observatory",
-    name: "Astral Observatory",
-    vibe: "70 BPM · Cosmic Celesta",
-    description:
-      "Shimmering Major-9th celesta motifs, deep pad swells and stereo bell harmonics.",
-    bpm: 70,
-    cost: 4200,
-    rarity: "legendary",
-  },
-  {
-    id: "overworld-piano",
-    name: "Overworld Drift",
-    vibe: "64 BPM · Felt Piano",
-    description:
-      "Sparse felt-piano chords, fragile floating melodies and warm string swells.",
-    bpm: 64,
-    cost: 2800,
-    rarity: "epic",
-  },
-  {
-    id: "lumen-orchestra",
-    name: "Lumen Orchestra",
-    vibe: "66 BPM · Cinematic Strings",
-    description:
-      "Slow-blooming string pads, glass piano and a rising orchestral motif full of light.",
-    bpm: 66,
-    cost: 3200,
-    rarity: "epic",
-  },
-  {
-    id: "archmage-sanctum",
-    name: "Archmage's Sanctum",
-    vibe: "78 BPM · Dark Academia",
-    description:
-      "Minor felt-piano ostinato, bowed cello swells and subtle harp accents.",
-    bpm: 78,
-    cost: 5500,
-    rarity: "mythic",
-  },
-  {
-    id: "rainy-window",
-    name: "Rainy Window",
-    vibe: "76 BPM · Jazzhop",
-    description:
-      "Dusty seventh chords, soft rimshot groove and a lazy melody through the rain.",
-    bpm: 76,
-    cost: 1600,
-    rarity: "rare",
-  },
-  {
-    id: "kyoto-garden",
-    name: "Kyoto Courtyard",
-    vibe: "68 BPM · Koto & Kalimba",
-    description:
-      "Serene pentatonic koto phrases, warm kalimba harmonies and bamboo pulse.",
-    bpm: 68,
-    cost: 2000,
-    rarity: "rare",
-  },
-  {
     id: "midnight-lofi",
     name: "Midnight Study",
     vibe: "74 BPM · Lo-Fi Rhodes",
@@ -99,33 +30,113 @@ export const MUSIC_TRACKS: MusicTrackDefinition[] = [
     rarity: "common",
   },
   {
-    id: "solar-temple",
-    name: "Solar Temple",
-    vibe: "60 BPM · Sunlit Ambient",
+    id: "velvet-engine",
+    name: "Velvet Engine",
+    vibe: "84 BPM · Velvet Jazz Lounge",
     description:
-      "Open fifths, warm flute tones and a slow devotional pulse under golden light.",
-    bpm: 60,
-    cost: 3800,
+      "Lush five-note voicings, swung drums and a smoky Rhodes lead for late-night focus.",
+    bpm: 84,
+    cost: 7000,
+    rarity: "mythic",
+  },
+  {
+    id: "glass-current",
+    name: "Glass Current",
+    vibe: "164 BPM · Crystalline Flow",
+    description:
+      "Fast crystalline arpeggios, airy triangle pads and a flowing five-note current.",
+    bpm: 164,
+    cost: 5800,
     rarity: "legendary",
   },
   {
-    id: "neon-drift",
-    name: "Neon Raindrive",
-    vibe: "82 BPM · Dark Synthwave",
+    id: "clockwork-library",
+    name: "Clockwork Library",
+    vibe: "110 BPM · Mechanical Study",
     description:
-      "Low-passed analog bass, dreamy detuned pads and glassy arpeggio sparkles.",
-    bpm: 82,
-    cost: 1400,
+      "Odd-meter ticking, sine leads and a mechanical bass winding through dusty shelves.",
+    bpm: 110,
+    cost: 5200,
+    rarity: "legendary",
+  },
+  {
+    id: "obsidian-highway",
+    name: "Obsidian Highway",
+    vibe: "108 BPM · Dark Synth Drive",
+    description:
+      "Sawtooth everything: dark pads, gritty bass and a relentless highway pulse.",
+    bpm: 108,
+    cost: 4400,
+    rarity: "legendary",
+  },
+  {
+    id: "orbital-drift",
+    name: "Orbital Drift",
+    vibe: "120 BPM · Weightless Ambient",
+    description:
+      "Sine pad drift, glassy arpeggios and a patient bass that floats in zero gravity.",
+    bpm: 120,
+    cost: 3600,
+    rarity: "epic",
+  },
+  {
+    id: "silicon-teahouse",
+    name: "Silicon Teahouse",
+    vibe: "88 BPM · Chill Deep Work",
+    description:
+      "Sparse pentatonic lead, warm triangle bass and a slow swung groove for calm focus.",
+    bpm: 88,
+    cost: 3200,
+    rarity: "epic",
+  },
+  {
+    id: "bamboo-rain",
+    name: "Bamboo Rain",
+    vibe: "116 BPM · Rainy Bamboo Grove",
+    description:
+      "Pentatonic bell tones, soft bass and brushed swing like rain on bamboo.",
+    bpm: 116,
+    cost: 2800,
+    rarity: "epic",
+  },
+  {
+    id: "polyrhythm-garden",
+    name: "Polyrhythm Garden",
+    vibe: "98 BPM · Polyrhythmic Bloom",
+    description:
+      "Swung pentatonic flourishes, gentle bass and interlocking rhythms that grow on you.",
+    bpm: 98,
+    cost: 2400,
+    rarity: "epic",
+  },
+  {
+    id: "subway-at-3am",
+    name: "Subway at 3AM",
+    vibe: "122 BPM · Midnight Transit",
+    description:
+      "Sawtooth swells, a sparse Rhodes melody and a walking bass under empty platform lights.",
+    bpm: 122,
+    cost: 1900,
     rarity: "rare",
   },
   {
-    id: "cozy-tavern",
-    name: "Hearth & Lute",
-    vibe: "86 BPM · Cozy RPG Village",
+    id: "overclock",
+    name: "Overclock",
+    vibe: "134 BPM · Overclocked Synth",
     description:
-      "Plucked lute arpeggios, wooden bass and a breathy flute melody in G Major.",
-    bpm: 86,
-    cost: 800,
+      "Driving square pads, saw leads and a busy lo-fi kit that pushes your tempo.",
+    bpm: 134,
+    cost: 1600,
+    rarity: "rare",
+  },
+  {
+    id: "arcade-alchemist",
+    name: "Arcade Alchemist",
+    vibe: "126 BPM · Chiptune Arcade",
+    description:
+      "Square-wave leads, punchy bass and snare-driven arcade percussion for high-score focus.",
+    bpm: 126,
+    cost: 900,
     rarity: "uncommon",
   },
 ];

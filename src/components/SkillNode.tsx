@@ -19,6 +19,11 @@ interface SkillNodeProps {
     fogZone?: FogZone;
     traceRole?: TraceRole;
     dissolve?: boolean;
+    phaseFocused?: boolean;
+    phaseFocusColor?: string;
+    phaseTitle?: string;
+    phaseColor?: string;
+    phaseSymbol?: string;
     onContextMenu?: (
       event: ReactMouseEvent<HTMLDivElement>,
       nodeId: string
@@ -132,13 +137,22 @@ function SkillNode({ data }: SkillNodeProps) {
         event.stopPropagation();
         data.onContextMenu(event, node.id);
       }}
-      className={`group isolate w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-colors duration-200 ${
+      className={`mobile-readable group isolate w-[260px] select-none border p-5 relative overflow-hidden bg-rpg-panel ${borderClass} ${glowClass} ${s.cursor} ${frame.container} transition-colors duration-200 ${
         activeNode
           ? "outline outline-2 outline-offset-2 outline-[color:var(--color-rpg-accent)]"
           : ""
       }`}
     >
       <span aria-hidden="true" className="trace-ring" />
+      {data.phaseFocused && (
+        <span
+          aria-hidden="true"
+          className="phase-focus-ring"
+          style={{
+            boxShadow: `0 0 0 2px ${data.phaseFocusColor ?? "var(--accent-primary)"}, 0 0 18px color-mix(in srgb, ${data.phaseFocusColor ?? "var(--accent-primary)"} 35%, transparent)`,
+          }}
+        />
+      )}
       {fogZone !== "explored" && (
         <div
           aria-hidden="true"
@@ -294,19 +308,34 @@ function SkillNode({ data }: SkillNodeProps) {
             ? `${node.prerequisites.length} prerequisite${node.prerequisites.length > 1 ? "s" : ""}`
             : "No prerequisites"}
         </span>
-        {subQuests.length > 0 && (
-          <span
-            className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-bold border ${
-              allSubQuestsDone
-                ? "border-rpg-success/40 bg-rpg-success/10 text-rpg-success"
-                : "border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent"
-            }`}
-            title={`${doneSubQuests} of ${subQuests.length} sub-quests done`}
-          >
-            <ListChecks className="h-3 w-3" />
-            {doneSubQuests}/{subQuests.length}
-          </span>
-        )}
+        <span className="flex min-w-0 shrink-0 items-center gap-1">
+          {data.phaseTitle && (
+            <span
+              className="flex max-w-[96px] items-center gap-1 rounded border px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider"
+              style={{
+                borderColor: data.phaseColor,
+                color: data.phaseColor,
+              }}
+              title={`Phase: ${data.phaseTitle}`}
+            >
+              <span className="shrink-0">{data.phaseSymbol}</span>
+              <span className="truncate">{data.phaseTitle}</span>
+            </span>
+          )}
+          {subQuests.length > 0 && (
+            <span
+              className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-bold border ${
+                allSubQuestsDone
+                  ? "border-rpg-success/40 bg-rpg-success/10 text-rpg-success"
+                  : "border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent"
+              }`}
+              title={`${doneSubQuests} of ${subQuests.length} sub-quests done`}
+            >
+              <ListChecks className="h-3 w-3" />
+              {doneSubQuests}/{subQuests.length}
+            </span>
+          )}
+        </span>
       </div>
 
       <Handle

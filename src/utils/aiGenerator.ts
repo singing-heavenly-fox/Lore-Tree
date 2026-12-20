@@ -1,5 +1,5 @@
 // Multi-provider AI generation for trees, quizzes, and recall tools
-import type { SkillNode, SkillTree } from "../types/tree";
+import type { SkillChapter, SkillNode, SkillTree } from "../types/tree";
 import {
   MAX_TREE_NODES,
   hasSubstantialNotes,
@@ -14,6 +14,7 @@ import {
   parseYouTubeUrl,
 } from "./youtube";
 import { getActiveProvider, loadAIConfig, saveAIConfig } from "./storage";
+import { PHASE_COLOR_IDS } from "./phaseColors";
 import {
   AI_PROVIDER_PRESETS,
   type AIProviderId,
@@ -1895,4 +1896,142 @@ export async function generateFeynmanFeedback(
   });
 
   return normalizeFeynmanFeedback(parsed);
+}
+
+// ---------------------------------------------------------------------------
+// Phase recommendations
+// ---------------------------------------------------------------------------
+function normalizeSuggestedPhases(
+  value: unknown,
+  tree: SkillTree
+): SkillChapter[] {
+  if (!value || typeof value !== "object") return [];
+  const record = value as Record<string, unknown>;
+  const rawPhases = Array.isArray(record.phases)
+    ? record.phases
+    : Array.isArray(value)
+      ? value
+      : [];
+  const validNodeIds = new Set(tree.nodes.map((node) => node.id));
+  const assigned = new Set<string>();
+  const chapters: SkillChapter[] = [];
+
+  rawPhases.forEach((rawPhase, index) => {
+    if (!rawPhase || typeof rawPhase !== "object" || Array.isArray(rawPhase)) {
+      return;
+    }
+    const phase = rawPhase as Record<string, unknown>;
+    const title = typeof phase.title === "string" ? phase.title.trim() : "";
+    if (!title) return;
+
+    const nodeIds = Array.isArray(phase.nodeIds)
+      ? phase.nodeIds.filter(
+          (id): id is string =>
+            typeof id === "string" &&
+            validNodeIds.has(id) &&
+            !assigned.has(id)
+        )
+      : [];
+    if (nodeIds.length === 0) return;
+    for (const id of nodeIds) assigned.add(id);
+
+    const colorToken =
+      typeof phase.colorToken === "string" &&
+      PHASE_COLOR_IDS.includes(phase.colorToken)
+        ? phase.colorToken
+        : PHASE_COLOR_IDS[index % PHASE_COLOR_IDS.length];
+
+    chapters.push({
+      id: `ai-phase-${index + 1}-${Date.now().toString(36)}`,
+      title,
+      colorToken,
+      nodeIds,
+    });
+  });
+
+  return chapters;
+}
+
+function recommendPhasesLocally(tree: SkillTree): SkillChapter[] {
+  const nodeIds = new Set(tree.nodes.map((node) => node.id));
+  const parents = new Map<string, string[]>();
+  for (const node of tree.nodes) {
+    parents.set(
+      node.id,
+      node.prerequisites.filter((id) => nodeIds.has(id))
+    );
+  }
+
+  const depth = new Map<string, number>();
+  const visiting = new Set<string>();
+  const resolveDepth = (nodeId: string): number => {
+    const known = depth.get(nodeId);
+    if (known !== undefined) return known;
+    if (visiting.has(nodeId)) return 0;
+    visiting.add(nodeId);
+    const value = (parents.get(nodeId) ?? []).reduce(
+      (max, parentId) => Math.max(max, resolveDepth(parentId) + 1),
+      0
+    );
+    visiting.delete(nodeId);
+    depth.set(nodeId, value);
+    return value;
+  };
+  for (const node of tree.nodes) resolveDepth(node.id);
+
+  const byDepth = new Map<number, string[]>();
+  for (const node of tree.nodes) {
+    const level = depth.get(node.id) ?? 0;
+    const group = byDepth.get(level) ?? [];
+    group.push(node.id);
+    byDepth.set(level, group);
+  }
+
+  const levels = [...byDepth.keys()].sort((a, b) => a - b);
+  if (levels.length === 0) return [];
+  const bucketSize = Math.max(1, Math.ceil(levels.length / 6));
+  const chapters: SkillChapter[] = [];
+
+  for (let index = 0; index < levels.length; index += bucketSize) {
+    const bucketLevels = levels.slice(index, index + bucketSize);
+    const members = bucketLevels.flatMap((level) => byDepth.get(level) ?? []);
+    if (members.length === 0) continue;
+    const chapterIndex = chapters.length;
+    chapters.push({
+      id: `local-phase-${chapterIndex + 1}`,
+      title: `Phase ${chapterIndex + 1}`,
+      colorToken: PHASE_COLOR_IDS[chapterIndex % PHASE_COLOR_IDS.length],
+      nodeIds: members,
+    });
+  }
+
+  return chapters;
+}
+
+export async function generateRecommendedPhases(
+  tree: SkillTree
+): Promise<{ chapters: SkillChapter[]; usedAi: boolean }> {
+  const skills = tree.nodes.map((node) => ({
+    id: node.id,
+    title: node.title,
+    description: node.description,
+    prerequisites: node.prerequisites,
+  }));
+
+  try {
+    const response = await requestStructuredJson({
+      systemPrompt:
+        "You are a curriculum designer. Group the provided skills into 3-7 ordered learning phases. Respect prerequisites: a phase may only contain a skill after its prerequisites appear in an earlier or the same phase. Return JSON only: {\"phases\":[{\"title\":\"Phase 1: Foundations\",\"nodeIds\":[\"skill-id\"],\"colorToken\":\"accent\"}]}. Use only nodeIds from the input. Available colorToken values: " +
+        PHASE_COLOR_IDS.join(", ") +
+        ". Choose only the colors that genuinely help distinguish the phases; do not use every color just because it exists.",
+      userText: JSON.stringify({ treeTitle: tree.title, skills }),
+      temperature: 0.4,
+      maxOutputTokens: 2048,
+    });
+    const chapters = normalizeSuggestedPhases(response, tree);
+    if (chapters.length === 0) throw new Error("No phases returned.");
+    return { chapters, usedAi: true };
+  } catch {
+    return { chapters: recommendPhasesLocally(tree), usedAi: false };
+  }
 }

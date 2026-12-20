@@ -37,6 +37,28 @@ const DIAL_TICKS = Array.from({ length: 60 }, (_, index) => index);
 const DIAL_RADIUS = 58;
 const DIAL_CIRCUMFERENCE = 2 * Math.PI * DIAL_RADIUS;
 
+const DialTicks = memo(function DialTicks() {
+  return (
+    <g stroke="var(--color-rpg-text-dimmed)" strokeLinecap="round">
+      {DIAL_TICKS.map((tick) => {
+        const major = tick % 5 === 0;
+        return (
+          <line
+            key={tick}
+            x1="80"
+            y1="14"
+            x2="80"
+            y2={major ? 21 : 18}
+            strokeWidth={major ? 1.2 : 0.6}
+            opacity={major ? 0.8 : 0.4}
+            transform={`rotate(${tick * 6} 80 80)`}
+          />
+        );
+      })}
+    </g>
+  );
+});
+
 function FocusDial({
   remainingSeconds,
   progress,
@@ -64,23 +86,7 @@ function FocusDial({
           strokeWidth="1.5"
           opacity="0.55"
         />
-        <g stroke="var(--color-rpg-text-dimmed)" strokeLinecap="round">
-          {DIAL_TICKS.map((tick) => {
-            const major = tick % 5 === 0;
-            return (
-              <line
-                key={tick}
-                x1="80"
-                y1="14"
-                x2="80"
-                y2={major ? 21 : 18}
-                strokeWidth={major ? 1.2 : 0.6}
-                opacity={major ? 0.8 : 0.4}
-                transform={`rotate(${tick * 6} 80 80)`}
-              />
-            );
-          })}
-        </g>
+        <DialTicks />
         <circle
           cx="80"
           cy="80"

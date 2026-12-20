@@ -1700,13 +1700,6 @@ ol.md-list {
   mix-blend-mode: multiply;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .geo-anim,
-  .geo-facet {
-    animation: none !important;
-  }
-}
-
 /* ---------------------------------------------------------------------------
    Path trace + Fog of War
    --------------------------------------------------------------------------- */
@@ -1848,14 +1841,6 @@ ol.md-list {
   animation-play-state: paused !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .conduit-trace-flow,
-  .conduit-next-flow,
-  .fog-mist-layer {
-    animation: none !important;
-  }
-}
-
 /* Smooth, opacity-only trace ring (no box-shadow animation). */
 .trace-ring {
   position: absolute;
@@ -1865,6 +1850,14 @@ ol.md-list {
   opacity: 0;
   transition: opacity 220ms ease;
   box-shadow: 0 0 0 2px var(--trace-ring-color, var(--accent-primary));
+}
+
+.phase-focus-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
 }
 
 [data-trace="ancestor"] .trace-ring {
@@ -2073,5 +2066,92 @@ ol.md-list {
   .daily-login-xp,
   .daily-login-claim::after {
     animation: none !important;
+  }
+}
+
+/* Mobile bottom action sheet */
+@keyframes action-sheet-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.action-sheet-in {
+  animation: action-sheet-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes action-sheet-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.action-sheet-backdrop {
+  animation: action-sheet-backdrop-in 180ms ease-out both;
+}
+
+[data-fx="off"] .action-sheet-in,
+[data-fx="off"] .action-sheet-backdrop {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action-sheet-in,
+  .action-sheet-backdrop {
+    animation: none !important;
+  }
+}
+
+/* Mobile readability + touch ergonomics.
+   Scoped to panels that opt in with .mobile-readable / .mobile-touch. */
+@media (max-width: 767px) {
+  .mobile-readable .text-\[7px\],
+  .mobile-readable .text-\[8px\],
+  .mobile-readable .text-\[9px\],
+  .mobile-readable .text-\[10px\] {
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .mobile-touch button:not(.touch-compact),
+  .mobile-touch [role="button"]:not(.touch-compact) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* Off-screen list work skipping */
+.content-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 96px;
+}
+
+.content-auto-row {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 64px;
+}
+
+.content-auto-note {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 140px;
+}
+
+/* Touch scroll containment */
+.canvas-touch-surface {
+  overscroll-behavior: none;
+}
+
+@media (max-width: 767px) {
+  .sheet-scroll,
+  .sheet-scroll * {
+    overscroll-behavior-y: contain;
   }
 }

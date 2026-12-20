@@ -17,7 +17,7 @@ interface Arrangement {
     gain?: number;
   };
   arp?: { pattern: number[]; octave?: number; gain?: number };
-  percussion?: { step: number; kind: "kick" | "rim" | "hat" }[];
+  percussion?: { step: number; kind: "kick" | "rim" | "hat" | "snare" }[];
 }
 
 interface VoiceSet {
@@ -52,130 +52,30 @@ interface TrackConfig {
 
 const midiToFreq = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
 
+// Every scheduled source is tracked so switching/stopping music can silence
+// notes that are still ringing (long pad swells especially).
+const activeSources = new Set<AudioScheduledSourceNode>();
+
+function trackSource(node: AudioScheduledSourceNode): void {
+  activeSources.add(node);
+  node.addEventListener("ended", () => activeSources.delete(node));
+}
+
+function stopScheduledSources(delay = 0.08): void {
+  const context = getSharedAudioContext();
+  if (!context) return;
+  const when = context.currentTime + delay;
+  for (const source of activeSources) {
+    try {
+      source.stop(when);
+    } catch {
+      // Source already stopped; nothing to do.
+    }
+  }
+  activeSources.clear();
+}
+
 const TRACKS: Record<string, TrackConfig> = {
-  "velvet-nocturne": {
-    bpm: 72,
-    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
-    chords: [
-      [50, 53, 57, 60, 64],
-      [46, 50, 53, 56, 60],
-      [43, 46, 50, 53, 57],
-      [45, 57, 61, 64, 67],
-    ],
-    scale: [0, 2, 3, 5, 7, 8, 10],
-    padWave: "sine",
-    leadWave: "sine",
-    bassWave: "triangle",
-    padGain: 0.034,
-    leadGain: 0.045,
-    bassGain: 0.045,
-    percussion: "lofi",
-    melody: [0, 2, 4, 6, 4, 2, 0, -1, 5, 4, 2, 0, -1, 4, 2, 0],
-    arrangement: {
-      stepsPerBar: 12,
-      swing: 0.12,
-      pad: { style: "strum", gain: 0.03 },
-      bass: { pattern: [0, 4, 8], gain: 0.042 },
-      lead: { pattern: [0, -1, 2, -1, 4, -1, -1, 5, -1, 4, -1, -1], duration: 0.8 },
-      arp: { pattern: [3, 7, 11], octave: 2, gain: 0.016 },
-      percussion: [
-        { step: 0, kind: "kick" },
-        { step: 4, kind: "rim" },
-        { step: 10, kind: "rim" },
-      ],
-    },
-  },
-  "lumen-orchestra": {
-    bpm: 66,
-    voices: { pad: "strings", lead: "piano", bass: "cello" },
-    chords: [
-      [48, 52, 55, 59],
-      [45, 48, 52, 55],
-      [41, 45, 48, 52],
-      [43, 47, 50, 55],
-    ],
-    scale: [0, 2, 4, 5, 7, 9, 11],
-    padWave: "triangle",
-    leadWave: "sine",
-    bassWave: "sine",
-    padGain: 0.04,
-    leadGain: 0.04,
-    bassGain: 0.03,
-    percussion: "none",
-    melody: [0, 2, 4, 7, 4, 2, 5, 4, 2, 0, 4, 7, 9, 7, 4, 2],
-    arrangement: {
-      stepsPerBar: 16,
-      pad: { style: "swell", gain: 0.034 },
-      bass: { pattern: [0], gain: 0.028 },
-      lead: { pattern: [-1, -1, 0, -1, -1, -1, 4, -1, -1, -1, 7, -1, -1, -1, 4, -1], duration: 1.8 },
-      arp: { pattern: [0, 8], octave: 2, gain: 0.014 },
-    },
-  },
-  "rainy-window": {
-    bpm: 76,
-    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
-    chords: [
-      [41, 45, 48, 52],
-      [40, 44, 47, 52],
-      [38, 41, 45, 50],
-      [36, 40, 43, 48],
-    ],
-    scale: [0, 2, 4, 5, 7, 9, 11],
-    padWave: "sine",
-    leadWave: "sine",
-    bassWave: "triangle",
-    padGain: 0.03,
-    leadGain: 0.042,
-    bassGain: 0.04,
-    percussion: "lofi",
-    melody: [0, 2, 4, 2, 5, 4, 2, 0, 4, 2, 0, -1, 2, 4, 5, 4],
-    arrangement: {
-      stepsPerBar: 16,
-      swing: 0.18,
-      pad: { style: "block", gain: 0.026 },
-      bass: { pattern: [0, 4, 8, 12], gain: 0.038 },
-      lead: { pattern: [0, -1, 2, -1, 4, -1, 2, -1, 5, -1, 4, -1, 2, -1, 0, -1], duration: 0.65 },
-      arp: { pattern: [3, 7, 11, 15], octave: 2, gain: 0.014 },
-      percussion: [
-        { step: 0, kind: "kick" },
-        { step: 8, kind: "kick" },
-        { step: 4, kind: "rim" },
-        { step: 12, kind: "rim" },
-        { step: 6, kind: "hat" },
-        { step: 14, kind: "hat" },
-      ],
-    },
-  },
-  "solar-temple": {
-    bpm: 60,
-    voices: { pad: "choir", lead: "flute", bass: "sub" },
-    chords: [
-      [50, 57, 62],
-      [47, 54, 59],
-      [43, 50, 55],
-      [45, 52, 57],
-    ],
-    scale: [0, 2, 4, 7, 9],
-    padWave: "sine",
-    leadWave: "triangle",
-    bassWave: "triangle",
-    padGain: 0.032,
-    leadGain: 0.038,
-    bassGain: 0.035,
-    percussion: "wood",
-    melody: [0, 2, 4, 2, 5, 4, 2, 0, 4, 5, 7, 5, 4, 2, 0, -1],
-    arrangement: {
-      stepsPerBar: 8,
-      pad: { style: "swell", gain: 0.03 },
-      bass: { pattern: [0], gain: 0.03 },
-      lead: { pattern: [-1, 0, -1, -1, -1, 2, -1, -1], duration: 1.6 },
-      arp: { pattern: [2, 6], octave: 2, gain: 0.014 },
-      percussion: [
-        { step: 0, kind: "rim" },
-        { step: 4, kind: "rim" },
-      ],
-    },
-  },
   "midnight-lofi": {
     bpm: 74,
     chords: [
@@ -194,182 +94,428 @@ const TRACKS: Record<string, TrackConfig> = {
     percussion: "lofi",
     melody: [0, 2, 4, -1, 2, 5, -1, 4, 6, 4, 2, -1, 0, 2, -1, -1],
   },
-  "cozy-tavern": {
-    bpm: 86,
-    voices: { pad: "warm", lead: "pluck", bass: "wood" },
+  "velvet-engine": {
+    bpm: 84,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
     chords: [
-      [55, 59, 62],
-      [48, 52, 55],
-      [50, 54, 57],
-      [52, 55, 59],
+      [55, 58, 62, 65, 69],
+      [48, 52, 55, 58, 62],
+      [45, 48, 52, 55, 62],
+      [50, 53, 57, 60, 64],
     ],
-    scale: [0, 2, 4, 5, 7, 9, 11],
+    scale: [0, 2, 3, 5, 7, 9, 10],
     padWave: "sine",
-    leadWave: "triangle",
-    bassWave: "triangle",
-    padGain: 0.028,
-    leadGain: 0.045,
-    bassGain: 0.05,
-    percussion: "wood",
-    melody: [0, 2, 4, 2, 5, 4, 2, 0, 4, 2, 0, -1, 2, 4, 5, 4],
-    arrangement: {
-      stepsPerBar: 12,
-      pad: { style: "strum", gain: 0.026 },
-      bass: { pattern: [0, 6], gain: 0.045 },
-      lead: { pattern: [0, -1, 2, -1, 4, -1, -1, 2, -1, 0, -1, -1], duration: 0.9 },
-      arp: { pattern: [2, 4, 8, 10], octave: 1, gain: 0.022 },
-      percussion: [
-        { step: 0, kind: "rim" },
-        { step: 6, kind: "rim" },
-        { step: 3, kind: "hat" },
-        { step: 9, kind: "hat" },
-      ],
-    },
-  },
-  "neon-drift": {
-    bpm: 82,
-    voices: { pad: "glass", lead: "glass", bass: "analog" },
-    chords: [
-      [57, 60, 64],
-      [53, 57, 60],
-      [48, 52, 55],
-      [55, 59, 62],
-    ],
-    scale: [0, 2, 3, 5, 7, 8, 10],
-    padWave: "sawtooth",
     leadWave: "sine",
-    bassWave: "sawtooth",
-    padGain: 0.018,
-    leadGain: 0.035,
-    bassGain: 0.04,
-    percussion: "synth",
-    melody: [0, 2, 4, 7, 4, 2, 5, 4, 2, 0, -1, 4, 7, 9, 7, 4],
+    bassWave: "triangle",
+    padGain: 0.034,
+    leadGain: 0.042,
+    bassGain: 0.048,
+    percussion: "lofi",
+    melody: [-1, 4, 6, 0, -1, 1, -1, 2, -1, 1, 0, 6, 4, -1, -1, -1],
     arrangement: {
       stepsPerBar: 16,
-      pad: { style: "block", gain: 0.016 },
-      bass: { pattern: [0, 2, 4, 6, 8, 10, 12, 14], gain: 0.038 },
-      lead: { pattern: [0, -1, -1, 2, -1, 4, -1, -1, 5, -1, 4, -1, 2, -1, -1, -1], duration: 0.55 },
-      arp: { pattern: [1, 3, 5, 7, 9, 11, 13, 15], octave: 2, gain: 0.016 },
+      swing: 0.15,
+      pad: { style: "strum", gain: 0.03 },
+      bass: { pattern: [0, 3, 5, 7, 10, 12, 14], gain: 0.046 },
+      lead: { pattern: [-1, 4, 6, 0, -1, 1, -1, 2, -1, 1, 0, 6, 4, -1, -1, -1], duration: 0.65 },
+      arp: { pattern: [0, 6], octave: 1, gain: 0.018 },
       percussion: [
         { step: 0, kind: "kick" },
-        { step: 8, kind: "kick" },
-        { step: 4, kind: "rim" },
-        { step: 12, kind: "rim" },
         { step: 2, kind: "hat" },
+        { step: 4, kind: "snare" },
         { step: 6, kind: "hat" },
-        { step: 10, kind: "hat" },
+        { step: 7, kind: "kick" },
+        { step: 9, kind: "rim" },
+        { step: 10, kind: "kick" },
+        { step: 12, kind: "snare" },
         { step: 14, kind: "hat" },
       ],
     },
   },
-  "kyoto-garden": {
-    bpm: 68,
-    voices: { pad: "glass", lead: "koto", bass: "wood" },
+  "glass-current": {
+    bpm: 164,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
     chords: [
-      [50, 57, 62],
-      [53, 60, 65],
-      [55, 62, 67],
-      [57, 64, 69],
-    ],
-    scale: [0, 2, 4, 7, 9],
-    padWave: "sine",
-    leadWave: "triangle",
-    bassWave: "triangle",
-    padGain: 0.026,
-    leadGain: 0.04,
-    bassGain: 0.04,
-    percussion: "wood",
-    melody: [0, 2, 4, 2, 5, 4, 2, 0, 4, 2, 0, -1, 2, 4, 5, 4],
-    arrangement: {
-      stepsPerBar: 16,
-      pad: { style: "swell", gain: 0.024 },
-      bass: { pattern: [0], gain: 0.032 },
-      lead: { pattern: [0, -1, -1, 2, -1, -1, 4, -1, -1, -1, 2, -1, 5, -1, -1, -1], duration: 1.1 },
-      arp: { pattern: [1, 5, 9, 13], octave: 2, gain: 0.018 },
-      percussion: [
-        { step: 0, kind: "rim" },
-        { step: 4, kind: "rim" },
-        { step: 8, kind: "rim" },
-        { step: 12, kind: "rim" },
-      ],
-    },
-  },
-  "overworld-piano": {
-    bpm: 64,
-    voices: { pad: "strings", lead: "piano", bass: "sub" },
-    chords: [
-      [48, 52, 55, 59],
-      [45, 48, 52, 55],
-      [41, 45, 48, 52],
-      [43, 47, 50, 55],
-    ],
-    scale: [0, 2, 4, 5, 7, 9, 11],
-    padWave: "sine",
-    leadWave: "sine",
-    bassWave: "sine",
-    padGain: 0.03,
-    leadGain: 0.04,
-    bassGain: 0.035,
-    percussion: "none",
-    melody: [-1, -1, 0, -1, 2, -1, 4, -1, -1, 2, -1, 0, -1, -1, 4, -1],
-    arrangement: {
-      stepsPerBar: 16,
-      pad: { style: "swell", gain: 0.028 },
-      bass: { pattern: [0, 8], gain: 0.03 },
-      lead: { pattern: [-1, -1, 0, -1, -1, 2, -1, -1, -1, 4, -1, -1, 2, -1, -1, -1], duration: 1.4 },
-      arp: { pattern: [1, 4, 7, 10, 13], octave: 1, gain: 0.016 },
-    },
-  },
-  "astral-observatory": {
-    bpm: 70,
-    voices: { pad: "glass", lead: "celesta", bass: "sub" },
-    chords: [
+      [52, 55, 59, 62, 66],
       [48, 52, 55, 59, 62],
-      [52, 55, 59, 62],
-      [53, 57, 60, 64],
-      [55, 59, 62, 64],
-    ],
-    scale: [0, 2, 4, 5, 7, 9, 11],
-    padWave: "sine",
-    leadWave: "sine",
-    bassWave: "sine",
-    padGain: 0.03,
-    leadGain: 0.035,
-    bassGain: 0.03,
-    percussion: "none",
-    melody: [0, 4, 7, 11, 14, 11, 7, 4, 2, 5, 9, 12, 9, 5, 2, -1],
-    arrangement: {
-      stepsPerBar: 16,
-      pad: { style: "swell", gain: 0.03 },
-      bass: { pattern: [0], gain: 0.025 },
-      lead: { pattern: [0, -1, -1, -1, 4, -1, -1, -1, 7, -1, -1, -1, 4, -1, -1, -1], duration: 1.6 },
-      arp: { pattern: [2, 6, 10, 14], octave: 2, gain: 0.018 },
-    },
-  },
-  "archmage-sanctum": {
-    bpm: 78,
-    voices: { pad: "warm", lead: "piano", bass: "cello" },
-    chords: [
-      [45, 48, 52, 57],
-      [41, 45, 48, 53],
-      [50, 53, 57, 62],
-      [40, 44, 47, 52],
+      [45, 52, 55, 59, 60],
+      [47, 54, 57, 62, 64],
     ],
     scale: [0, 2, 3, 5, 7, 8, 10],
     padWave: "triangle",
     leadWave: "sine",
-    bassWave: "triangle",
+    bassWave: "sine",
     padGain: 0.03,
-    leadGain: 0.045,
-    bassGain: 0.045,
-    percussion: "none",
-    melody: [0, 2, 3, 4, 3, 2, 0, -1, 4, 3, 2, 0, 2, 3, -1, -1],
+    leadGain: 0.042,
+    bassGain: 0.05,
+    percussion: "lofi",
+    melody: [4, -1, -1, 2, -1, 1, -1, 0, -1, -1, 6, -1, 0, -1, 2, -1],
     arrangement: {
       stepsPerBar: 16,
-      pad: { style: "block", gain: 0.028 },
-      bass: { pattern: [0, 8], gain: 0.04 },
-      lead: { pattern: [0, 2, 3, 4, 3, 2, 0, -1, 0, 2, 3, 4, 3, 2, -1, -1], duration: 0.7 },
-      arp: { pattern: [4, 12], octave: 2, gain: 0.014 },
+      swing: 0,
+      pad: { style: "strum", gain: 0.028 },
+      bass: { pattern: [0, 10], gain: 0.048 },
+      lead: { pattern: [4, -1, -1, 2, -1, 1, -1, 0, -1, -1, 6, -1, 0, -1, 2, -1], duration: 0.6 },
+      arp: { pattern: [0, 2, 4, 6, 8, 10, 12, 14], octave: 2, gain: 0.015 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 4, kind: "snare" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "hat" },
+        { step: 10, kind: "kick" },
+        { step: 12, kind: "snare" },
+        { step: 14, kind: "hat" },
+      ],
+    },
+  },
+  "clockwork-library": {
+    bpm: 110,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [50, 53, 57, 62],
+      [46, 50, 53, 57],
+      [43, 46, 50, 53],
+      [45, 49, 52, 55],
+    ],
+    scale: [0, 2, 3, 5, 7, 8, 11],
+    padWave: "sine",
+    leadWave: "sine",
+    bassWave: "triangle",
+    padGain: 0.03,
+    leadGain: 0.042,
+    bassGain: 0.046,
+    percussion: "lofi",
+    melody: [4, -1, -1, 2, -1, 1, -1, 0, -1, 2, 4, -1, 6, 4, 2, 0],
+    arrangement: {
+      stepsPerBar: 10,
+      swing: 0,
+      pad: { style: "strum", gain: 0.028 },
+      bass: { pattern: [0, 6], gain: 0.044 },
+      lead: { pattern: [4, -1, -1, 2, -1, 1, -1, 0, -1, -1], duration: 0.65 },
+      arp: { pattern: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], octave: 1, gain: 0.015 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 3, kind: "rim" },
+        { step: 4, kind: "hat" },
+        { step: 6, kind: "kick" },
+        { step: 8, kind: "rim" },
+        { step: 9, kind: "hat" },
+      ],
+    },
+  },
+  "obsidian-highway": {
+    bpm: 108,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [53, 56, 60, 67],
+      [49, 53, 56, 63],
+      [44, 48, 51, 55],
+      [51, 55, 58, 65],
+    ],
+    scale: [0, 2, 3, 5, 7, 8, 10],
+    padWave: "sawtooth",
+    leadWave: "sawtooth",
+    bassWave: "sawtooth",
+    padGain: 0.02,
+    leadGain: 0.03,
+    bassGain: 0.036,
+    percussion: "lofi",
+    melody: [4, -1, -1, 3, 2, -1, 1, -1, 0, -1, -1, 1, 2, -1, 6, -1],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0,
+      pad: { style: "strum", gain: 0.018 },
+      bass: { pattern: [0, 2, 4, 6, 8, 10, 12, 14], gain: 0.034 },
+      lead: { pattern: [4, -1, -1, 3, 2, -1, 1, -1, 0, -1, -1, 1, 2, -1, 6, -1], duration: 0.7 },
+      arp: { pattern: [0, 2, 4, 6, 8, 10, 12, 14], octave: 1, gain: 0.014 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 4, kind: "kick" },
+        { step: 4, kind: "snare" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "kick" },
+        { step: 10, kind: "hat" },
+        { step: 12, kind: "kick" },
+        { step: 12, kind: "snare" },
+        { step: 14, kind: "kick" },
+        { step: 14, kind: "hat" },
+      ],
+    },
+  },
+  "orbital-drift": {
+    bpm: 120,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [47, 54, 57, 62, 64],
+      [43, 50, 54, 59, 62],
+      [40, 47, 50, 55, 59],
+      [45, 52, 56, 61, 64],
+    ],
+    scale: [0, 2, 3, 5, 7, 9, 10],
+    padWave: "sine",
+    leadWave: "sine",
+    bassWave: "sawtooth",
+    padGain: 0.032,
+    leadGain: 0.038,
+    bassGain: 0.036,
+    percussion: "lofi",
+    melody: [4, -1, -1, 2, -1, -1, 3, -1, 0, -1, -1, 2, -1, -1, 4, -1],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0,
+      pad: { style: "strum", gain: 0.03 },
+      bass: { pattern: [0, 4, 10, 14], gain: 0.034 },
+      lead: { pattern: [4, -1, -1, 2, -1, -1, 3, -1, 0, -1, -1, 2, -1, -1, 4, -1], duration: 0.85 },
+      arp: { pattern: [0, 2, 4, 6, 8, 10, 12, 14], octave: 1, gain: 0.017 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 4, kind: "kick" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "kick" },
+        { step: 10, kind: "hat" },
+        { step: 12, kind: "kick" },
+        { step: 12, kind: "rim" },
+        { step: 14, kind: "hat" },
+        { step: 15, kind: "hat" },
+      ],
+    },
+  },
+  "silicon-teahouse": {
+    bpm: 88,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [52, 55, 59, 66],
+      [48, 55, 59, 64],
+      [47, 54, 59, 64],
+      [52, 55, 59, 64],
+    ],
+    scale: [0, 2, 3, 7, 8],
+    padWave: "sine",
+    leadWave: "triangle",
+    bassWave: "triangle",
+    padGain: 0.03,
+    leadGain: 0.042,
+    bassGain: 0.046,
+    percussion: "lofi",
+    melody: [0, -1, 1, 2, -1, 3, -1, 2, 1, -1, 0, -1, -1, -1, 3, -1],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0.11,
+      pad: { style: "strum", gain: 0.028 },
+      bass: { pattern: [0, 3, 5, 7, 10, 12], gain: 0.044 },
+      lead: { pattern: [0, -1, 1, 2, -1, 3, -1, 2, 1, -1, 0, -1, -1, -1, 3, -1], duration: 0.45 },
+      arp: { pattern: [2, 6, 10, 14], octave: 2, gain: 0.015 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 3, kind: "kick" },
+        { step: 4, kind: "rim" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "hat" },
+        { step: 10, kind: "kick" },
+        { step: 12, kind: "snare" },
+        { step: 14, kind: "hat" },
+        { step: 15, kind: "rim" },
+      ],
+    },
+  },
+  "bamboo-rain": {
+    bpm: 116,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [54, 57, 61, 64],
+      [50, 54, 57, 61],
+      [52, 57, 59, 64],
+      [49, 52, 57, 59],
+    ],
+    scale: [0, 3, 5, 7, 10],
+    padWave: "sine",
+    leadWave: "triangle",
+    bassWave: "sine",
+    padGain: 0.028,
+    leadGain: 0.042,
+    bassGain: 0.05,
+    percussion: "lofi",
+    melody: [0, -1, 1, 2, -1, 3, -1, 1, -1, 2, -1, 0, -1, 4, -1, -1],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0.09,
+      pad: { style: "strum", gain: 0.026 },
+      bass: { pattern: [0, 3, 6, 10], gain: 0.048 },
+      lead: { pattern: [0, -1, 1, 2, -1, 3, -1, 1, -1, 2, -1, 0, -1, 4, -1, -1], duration: 0.4 },
+      arp: { pattern: [1, 3, 5, 7, 9, 11, 13], octave: 2, gain: 0.015 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "rim" },
+        { step: 3, kind: "hat" },
+        { step: 4, kind: "kick" },
+        { step: 5, kind: "rim" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "kick" },
+        { step: 9, kind: "rim" },
+        { step: 11, kind: "hat" },
+        { step: 12, kind: "kick" },
+        { step: 13, kind: "rim" },
+        { step: 14, kind: "hat" },
+      ],
+    },
+  },
+  "polyrhythm-garden": {
+    bpm: 98,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [45, 52, 57, 59, 61],
+      [47, 54, 57, 63, 64],
+      [42, 49, 52, 57, 59],
+      [40, 47, 52, 56, 59],
+    ],
+    scale: [0, 2, 4, 6, 7, 9, 11],
+    padWave: "sine",
+    leadWave: "triangle",
+    bassWave: "triangle",
+    padGain: 0.032,
+    leadGain: 0.04,
+    bassGain: 0.046,
+    percussion: "lofi",
+    melody: [4, -1, 0, 1, -1, 2, -1, 4, 3, -1, 2, -1, 1, -1, 0, -1],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0.04,
+      pad: { style: "strum", gain: 0.03 },
+      bass: { pattern: [0, 6, 12], gain: 0.044 },
+      lead: { pattern: [4, -1, 0, 1, -1, 2, -1, 4, 3, -1, 2, -1, 1, -1, 0, -1], duration: 0.55 },
+      arp: { pattern: [0, 3, 6, 9, 12, 15], octave: 2, gain: 0.016 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 4, kind: "rim" },
+        { step: 7, kind: "kick" },
+        { step: 9, kind: "hat" },
+        { step: 10, kind: "kick" },
+        { step: 12, kind: "rim" },
+        { step: 14, kind: "hat" },
+      ],
+    },
+  },
+  "subway-at-3am": {
+    bpm: 122,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [48, 51, 55, 58],
+      [44, 48, 51, 55],
+      [41, 44, 48, 51],
+      [43, 46, 50, 53],
+    ],
+    scale: [0, 2, 3, 5, 7, 8, 10],
+    padWave: "sawtooth",
+    leadWave: "sine",
+    bassWave: "triangle",
+    padGain: 0.022,
+    leadGain: 0.036,
+    bassGain: 0.048,
+    percussion: "lofi",
+    melody: [-1, -1, 4, -1, -1, 2, -1, -1, -1, -1, 1, -1, 0, -1, -1, -1],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0,
+      pad: { style: "strum", gain: 0.02 },
+      bass: { pattern: [0, 2, 5, 6, 8, 10, 12, 14], gain: 0.046 },
+      lead: { pattern: [-1, -1, 4, -1, -1, 2, -1, -1, -1, -1, 1, -1, 0, -1, -1, -1], duration: 0.7 },
+      arp: { pattern: [2, 9], octave: 1, gain: 0.018 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 3, kind: "rim" },
+        { step: 4, kind: "kick" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "kick" },
+        { step: 9, kind: "rim" },
+        { step: 10, kind: "hat" },
+        { step: 12, kind: "kick" },
+        { step: 14, kind: "hat" },
+        { step: 15, kind: "rim" },
+      ],
+    },
+  },
+  "overclock": {
+    bpm: 134,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [52, 55, 59, 64],
+      [52, 53, 59, 62],
+      [53, 57, 60, 64],
+      [47, 51, 54, 59],
+    ],
+    scale: [0, 1, 3, 5, 7, 8, 10],
+    padWave: "square",
+    leadWave: "sawtooth",
+    bassWave: "sawtooth",
+    padGain: 0.022,
+    leadGain: 0.032,
+    bassGain: 0.036,
+    percussion: "lofi",
+    melody: [0, -1, 2, -1, 4, -1, 5, 4, -1, 3, 2, -1, 1, -1, 0, -1],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0,
+      pad: { style: "strum", gain: 0.02 },
+      bass: { pattern: [0, 3, 5, 7, 10, 13, 14], gain: 0.034 },
+      lead: { pattern: [0, -1, 2, -1, 4, -1, 5, 4, -1, 3, 2, -1, 1, -1, 0, -1], duration: 0.45 },
+      arp: { pattern: [0, 2, 4, 6, 8, 10, 12, 14], octave: 2, gain: 0.014 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 3, kind: "kick" },
+        { step: 4, kind: "snare" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "hat" },
+        { step: 10, kind: "kick" },
+        { step: 12, kind: "snare" },
+        { step: 13, kind: "kick" },
+        { step: 14, kind: "hat" },
+      ],
+    },
+  },
+  "arcade-alchemist": {
+    bpm: 126,
+    voices: { pad: "warm", lead: "rhodes", bass: "wood" },
+    chords: [
+      [45, 52, 57, 60],
+      [41, 48, 53, 57],
+      [50, 53, 57, 62],
+      [52, 56, 59, 64],
+    ],
+    scale: [0, 2, 3, 5, 7, 8, 10],
+    padWave: "square",
+    leadWave: "square",
+    bassWave: "triangle",
+    padGain: 0.018,
+    leadGain: 0.028,
+    bassGain: 0.045,
+    percussion: "lofi",
+    melody: [0, -1, 2, 4, -1, 3, 2, 1, 0, -1, 5, 0, -1, 2, 1, 0],
+    arrangement: {
+      stepsPerBar: 16,
+      swing: 0,
+      pad: { style: "strum", gain: 0.016 },
+      bass: { pattern: [0, 4, 10, 12], gain: 0.042 },
+      lead: { pattern: [0, -1, 2, 4, -1, 3, 2, 1, 0, -1, 5, 0, -1, 2, 1, 0], duration: 0.4 },
+      arp: { pattern: [0, 2, 4, 6, 8, 10, 12, 14], octave: 1, gain: 0.014 },
+      percussion: [
+        { step: 0, kind: "kick" },
+        { step: 2, kind: "hat" },
+        { step: 4, kind: "snare" },
+        { step: 6, kind: "hat" },
+        { step: 8, kind: "kick" },
+        { step: 9, kind: "hat" },
+        { step: 10, kind: "kick" },
+        { step: 12, kind: "snare" },
+        { step: 14, kind: "hat" },
+      ],
     },
   },
 };
@@ -388,6 +534,60 @@ let activeTrack: string | null = null;
 let musicPlaying = false;
 let musicVolume = 0.45;
 let config: TrackConfig = TRACKS[DEFAULT_MUSIC_TRACK_ID];
+let mixScale = 1;
+
+// The hand-mixed tracks have very different perceived loudness. Estimate each
+// track's average mix energy and lift quiet ones toward a shared reference
+// (never attenuate, so the loudest tracks stay untouched).
+const LOUDNESS_REFERENCE = 0.22;
+
+function estimateLoudness(track: TrackConfig): number {
+  const arrangement = track.arrangement;
+  if (!arrangement) {
+    const duty =
+      track.melody.filter((degree) => degree >= 0).length /
+      Math.max(1, track.melody.length);
+    return track.padGain + track.bassGain * 1.2 + track.leadGain * duty + 0.025;
+  }
+
+  const steps = Math.max(1, arrangement.stepsPerBar);
+  let energy = arrangement.pad ? (arrangement.pad.gain ?? track.padGain) : 0;
+  if (arrangement.bass) {
+    energy +=
+      (arrangement.bass.gain ?? track.bassGain) *
+      (arrangement.bass.pattern.length / steps);
+  }
+  if (arrangement.lead) {
+    const hits = arrangement.lead.pattern.filter((degree) => degree >= 0).length;
+    energy +=
+      (arrangement.lead.gain ?? track.leadGain) *
+      (hits / Math.max(1, arrangement.lead.pattern.length));
+  }
+  if (arrangement.arp) {
+    energy +=
+      (arrangement.arp.gain ?? track.leadGain * 0.5) *
+      (arrangement.arp.pattern.length / steps);
+  }
+  for (const hit of arrangement.percussion ?? []) {
+    const peak =
+      hit.kind === "kick"
+        ? 0.12
+        : hit.kind === "snare"
+          ? 0.05
+          : hit.kind === "rim"
+            ? 0.03
+            : 0.012;
+    energy += (peak * 0.6) / steps;
+  }
+  return energy;
+}
+
+function trackMixScale(track: TrackConfig): number {
+  // Tracks without an arrangement (Midnight Study) already define the target.
+  if (!track.arrangement) return 1;
+  const scale = LOUDNESS_REFERENCE / Math.max(0.0001, estimateLoudness(track));
+  return Math.min(2.2, Math.max(1, scale));
+}
 
 function createImpulse(context: AudioContext): AudioBuffer {
   const length = Math.floor(context.sampleRate * 2.4);
@@ -471,6 +671,7 @@ function playVoice(
     modulator.frequency.value = options.frequency * options.fmRatio;
     modGain.gain.value = options.frequency * options.fmIndex;
     modulator.connect(modGain).connect(oscillator.frequency);
+    trackSource(modulator);
     modulator.start(options.time);
     modulator.stop(options.time + options.duration + 0.1);
   }
@@ -493,6 +694,7 @@ function playVoice(
   send.gain.value = 0.2;
   panner.connect(send).connect(graph.reverbSend);
 
+  trackSource(oscillator);
   oscillator.start(options.time);
   oscillator.stop(options.time + Math.max(0.1, options.duration) + 0.08);
 }
@@ -751,11 +953,29 @@ function playInstrument(
   });
 }
 
+let snareNoise: AudioBuffer | null = null;
+
+function getSnareNoise(context: AudioContext): AudioBuffer {
+  if (snareNoise && snareNoise.sampleRate === context.sampleRate) {
+    return snareNoise;
+  }
+  const length = Math.floor(context.sampleRate * 0.18);
+  const buffer = context.createBuffer(1, length, context.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let index = 0; index < length; index += 1) {
+    data[index] =
+      (Math.random() * 2 - 1) * Math.pow(1 - index / length, 2.2);
+  }
+  snareNoise = buffer;
+  return buffer;
+}
+
 function schedulePercussion(
   context: AudioContext,
   graph: MusicGraph,
   time: number,
-  kind: "kick" | "rim" | "hat"
+  kind: "kick" | "rim" | "hat" | "snare",
+  level = 1
 ): void {
   if (kind === "kick") {
     const oscillator = context.createOscillator();
@@ -763,11 +983,40 @@ function schedulePercussion(
     oscillator.type = "sine";
     oscillator.frequency.setValueAtTime(95, time);
     oscillator.frequency.exponentialRampToValueAtTime(42, time + 0.14);
-    gain.gain.setValueAtTime(0.12, time);
+    gain.gain.setValueAtTime(0.12 * level, time);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.2);
     oscillator.connect(gain).connect(graph.input);
+    trackSource(oscillator);
     oscillator.start(time);
     oscillator.stop(time + 0.22);
+    return;
+  }
+
+  if (kind === "snare") {
+    const noise = context.createBufferSource();
+    noise.buffer = getSnareNoise(context);
+    const noiseFilter = context.createBiquadFilter();
+    noiseFilter.type = "highpass";
+    noiseFilter.frequency.value = 1400;
+    const noiseGain = context.createGain();
+    noiseGain.gain.setValueAtTime(0.05 * level, time);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.16);
+    noise.connect(noiseFilter).connect(noiseGain).connect(graph.input);
+    trackSource(noise);
+    noise.start(time);
+    noise.stop(time + 0.2);
+
+    const body = context.createOscillator();
+    const bodyGain = context.createGain();
+    body.type = "triangle";
+    body.frequency.setValueAtTime(220, time);
+    body.frequency.exponentialRampToValueAtTime(140, time + 0.08);
+    bodyGain.gain.setValueAtTime(0.035 * level, time);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.1);
+    body.connect(bodyGain).connect(graph.input);
+    trackSource(body);
+    body.start(time);
+    body.stop(time + 0.12);
     return;
   }
 
@@ -775,9 +1024,10 @@ function schedulePercussion(
   const gain = context.createGain();
   oscillator.type = kind === "rim" ? "triangle" : "sine";
   oscillator.frequency.value = kind === "rim" ? 1100 : 6200;
-  gain.gain.setValueAtTime(kind === "rim" ? 0.03 : 0.012, time);
+  gain.gain.setValueAtTime((kind === "rim" ? 0.03 : 0.012) * level, time);
   gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.06);
   oscillator.connect(gain).connect(graph.input);
+  trackSource(oscillator);
   oscillator.start(time);
   oscillator.stop(time + 0.08);
 }
@@ -811,7 +1061,7 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
           midi,
           time + (style === "strum" ? index * 0.035 : 0),
           style === "swell" ? beat * 8 : style === "strum" ? beat * 2 : beat * 4,
-          (arrangement.pad?.gain ?? config.padGain) /
+          ((arrangement.pad?.gain ?? config.padGain) * mixScale) /
             Math.max(1, chord.length * 0.55),
           (index / Math.max(1, chord.length - 1)) * 1.2 - 0.6
         );
@@ -828,7 +1078,7 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
         chord[0] - 12 + (bassIndex % 2 === 1 ? 7 : 0),
         time,
         beat * 0.8,
-        arrangement.bass.gain ?? config.bassGain
+        (arrangement.bass.gain ?? config.bassGain) * mixScale
       );
     }
 
@@ -847,7 +1097,7 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
             12 * (arrangement.lead.octave ?? 0),
           time,
           beat * (arrangement.lead.duration ?? 0.65),
-          arrangement.lead.gain ?? config.leadGain,
+          (arrangement.lead.gain ?? config.leadGain) * mixScale,
           Math.sin(position * 0.7) * 0.35
         );
       }
@@ -863,14 +1113,14 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
         chord[arpIndex % chord.length] + 12 * (arrangement.arp.octave ?? 2),
         time,
         beat * 0.35,
-        arrangement.arp.gain ?? config.leadGain * 0.5,
+        (arrangement.arp.gain ?? config.leadGain * 0.5) * mixScale,
         arpIndex % 2 === 0 ? -0.45 : 0.45
       );
     }
 
     for (const hit of arrangement.percussion ?? []) {
       if (hit.step === position) {
-        schedulePercussion(context, graph, time, hit.kind);
+        schedulePercussion(context, graph, time, hit.kind, mixScale);
       }
     }
     return;
@@ -886,7 +1136,7 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
         time: beatTime,
         duration: (60 / config.bpm) * 4,
         type: config.padWave,
-        gain: config.padGain / Math.max(1, chord.length * 0.55),
+        gain: (config.padGain * mixScale) / Math.max(1, chord.length * 0.55),
         pan: (index / Math.max(1, chord.length - 1)) * 1.2 - 0.6,
         filter: 1400,
       });
@@ -897,7 +1147,7 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
       time: beatTime,
       duration: (60 / config.bpm) * 1.8,
       type: config.bassWave,
-      gain: config.bassGain,
+      gain: config.bassGain * mixScale,
       filter: 520,
     });
   }
@@ -908,7 +1158,7 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
       time: beatTime,
       duration: (60 / config.bpm) * 0.8,
       type: config.bassWave,
-      gain: config.bassGain * 0.7,
+      gain: config.bassGain * 0.7 * mixScale,
       filter: 520,
     });
   }
@@ -923,7 +1173,7 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
       time: beatTime,
       duration: (60 / config.bpm) * 0.65,
       type: config.leadWave,
-      gain: config.leadGain,
+      gain: config.leadGain * mixScale,
       pan: Math.sin(step * 0.7) * 0.35,
       filter: 3800,
       fmRatio: config.leadWave === "sine" ? 2 : undefined,
@@ -933,16 +1183,16 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
 
   if (config.percussion !== "none") {
     if (barStep === 0 || barStep === 8) {
-      schedulePercussion(context, graph, beatTime, "kick");
+      schedulePercussion(context, graph, beatTime, "kick", mixScale);
     }
     if (barStep === 4 || barStep === 12) {
-      schedulePercussion(context, graph, beatTime, "rim");
+      schedulePercussion(context, graph, beatTime, "rim", mixScale);
     }
     if (
       (config.percussion === "lofi" || config.percussion === "synth") &&
       barStep % 2 === 1
     ) {
-      schedulePercussion(context, graph, beatTime, "hat");
+      schedulePercussion(context, graph, beatTime, "hat", mixScale);
     }
   }
 }
@@ -991,13 +1241,17 @@ export function startMusic(trackId: string, volume = musicVolume): void {
 
   const now = context.currentTime;
   if (musicPlaying) {
-    graph.input.gain.cancelScheduledValues(now);
-    graph.input.gain.setTargetAtTime(0.0001, now, 0.2);
     haltScheduler();
+    // Kill notes still ringing from the previous track before the new one
+    // starts, otherwise long pad swells bleed over the new mix.
+    stopScheduledSources(0.05);
+    graph.input.gain.cancelScheduledValues(now);
+    graph.input.gain.setTargetAtTime(0.0001, now, 0.05);
   }
 
   activeTrack = nextTrack;
   config = TRACKS[nextTrack] ?? TRACKS[DEFAULT_MUSIC_TRACK_ID];
+  mixScale = trackMixScale(config);
   step = 0;
   loopCount = 0;
   musicPlaying = true;
@@ -1017,8 +1271,11 @@ export function stopMusic(): void {
   const context = getSharedAudioContext();
   if (!context || !musicGraph) return;
   const now = context.currentTime;
+  // Stop every scheduled note (not just the master fade) so nothing keeps
+  // playing after the track is dismissed.
+  stopScheduledSources(0.08);
   musicGraph.input.gain.cancelScheduledValues(now);
-  musicGraph.input.gain.setTargetAtTime(0.0001, now, 0.22);
+  musicGraph.input.gain.setTargetAtTime(0.0001, now, 0.06);
 }
 
 export function setMusicVolume(volume: number): void {

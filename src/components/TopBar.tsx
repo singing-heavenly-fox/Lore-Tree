@@ -271,10 +271,10 @@ function TopBar({
   );
 
   return (
-    <div className="sticky top-0 z-40 border-b border-rpg-border bg-rpg-panel/80 backdrop-blur-md">
+    <div className="sticky top-0 z-40 border-b border-rpg-border bg-rpg-panel/80 backdrop-blur-md max-md:pt-[env(safe-area-inset-top)]">
       <div className="flex min-h-[52px] flex-nowrap items-center gap-2 px-2 py-1 md:min-h-16 md:flex-wrap md:gap-3 md:px-3 md:py-2">
         {/* Left: navigation */}
-        <div className="flex min-w-0 shrink-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent shadow-[0_0_18px_var(--color-rpg-accent-glow)]">
             <TreePine className="h-5 w-5" />
           </div>
@@ -294,7 +294,7 @@ function TopBar({
               onClick={() => setSwitcherOpen((open) => !open)}
               className="flex min-w-0 items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 px-2.5 py-1.5 text-xs font-medium text-rpg-text transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover"
             >
-              <span className="block max-w-[150px] truncate md:max-w-[200px]">
+              <span className="block max-w-[30vw] truncate md:max-w-[200px]">
                 {activeTree?.title ?? "No tree loaded"}
               </span>
               <ChevronDown

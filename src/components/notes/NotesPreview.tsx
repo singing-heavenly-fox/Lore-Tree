@@ -6,14 +6,17 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { Highlighter, Palette, X } from "lucide-react";
-import { renderMarkdown } from "../../utils/markdown";
+import { renderMarkdownCached } from "../../utils/markdown";
 import { NOTES_COLOR_PALETTE } from "../../utils/notes";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 
 interface NotesPreviewProps {
   value: string;
   onChange?: (next: string) => void;
   onTimestampClick?: (seconds: number) => void;
   className?: string;
+  cacheKey?: string;
+  debounceMs?: number;
 }
 
 interface SelectionBar {
@@ -29,10 +32,16 @@ export default function NotesPreview({
   onChange,
   onTimestampClick,
   className = "",
+  cacheKey = "preview",
+  debounceMs = 0,
 }: NotesPreviewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [selectionBar, setSelectionBar] = useState<SelectionBar | null>(null);
-  const rendered = useMemo(() => renderMarkdown(value), [value]);
+  const previewValue = useDebouncedValue(value, debounceMs);
+  const rendered = useMemo(
+    () => renderMarkdownCached(cacheKey, previewValue),
+    [cacheKey, previewValue]
+  );
 
   const toggleTask = (taskIndex: number) => {
     if (!onChange) return;

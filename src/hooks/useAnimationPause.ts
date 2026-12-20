@@ -12,6 +12,8 @@ export interface AnimationPauseState {
   hidden: boolean;
   /** True while a blocking modal/drawer is open. */
   blocked: boolean;
+  /** True when the OS asks for reduced motion. */
+  reducedMotion: boolean;
 }
 
 interface UseAnimationPauseOptions {
@@ -28,6 +30,12 @@ export function useAnimationPause({
   const [hidden, setHidden] = useState(
     () => typeof document !== "undefined" && document.hidden
   );
+  const [reducedMotion, setReducedMotion] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 
   useEffect(() => {
     const handleVisibility = () => setHidden(document.hidden);
@@ -36,14 +44,26 @@ export function useAnimationPause({
       document.removeEventListener("visibilitychange", handleVisibility);
   }, []);
 
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const handleChange = () => setReducedMotion(query.matches);
+    query.addEventListener?.("change", handleChange);
+    return () => query.removeEventListener?.("change", handleChange);
+  }, []);
+
   const paused = !enabled || hidden || blocked;
 
   useEffect(() => {
     const root = document.documentElement;
     if (paused) root.setAttribute("data-fx-paused", "true");
     else root.removeAttribute("data-fx-paused");
-    return () => root.removeAttribute("data-fx-paused");
-  }, [paused]);
+    root.setAttribute("data-reduced-motion", String(reducedMotion));
+    return () => {
+      root.removeAttribute("data-fx-paused");
+      root.removeAttribute("data-reduced-motion");
+    };
+  }, [paused, reducedMotion]);
 
-  return { paused, hidden, blocked };
+  return { paused, hidden, blocked, reducedMotion };
 }

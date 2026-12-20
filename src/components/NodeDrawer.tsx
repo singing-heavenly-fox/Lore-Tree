@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -11,10 +12,12 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   Brain,
   Check,
   CheckCircle,
   ChevronDown,
+  ChevronUp,
   Crosshair,
   Crown,
   ExternalLink,
@@ -72,6 +75,7 @@ interface NodeDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveNotes: (notes: string) => void;
+  onSavePinnedReference?: (nodeId: string, referenceId: string | null) => void;
   onAddLink: (link: string) => void;
   onRemoveLink: (link: string) => void;
   onAddSubQuest: (text: string) => void;
@@ -314,6 +318,7 @@ export default function NodeDrawer({
   isOpen,
   onClose,
   onSaveNotes,
+  onSavePinnedReference,
   onAddLink,
   onRemoveLink,
   onAddSubQuest,
@@ -361,6 +366,12 @@ export default function NodeDrawer({
   const notesSaveTimerRef = useRef<number | null>(null);
   const lastSavedNotesRef = useRef(node?.notes ?? "");
   const [notesHelpOpen, setNotesHelpOpen] = useState(false);
+  const [referenceNodeId, setReferenceNodeId] = useState<string | null>(
+    node?.pinnedReferenceId ?? null
+  );
+  const [referencePickerOpen, setReferencePickerOpen] = useState(false);
+  const [referenceCollapsed, setReferenceCollapsed] = useState(false);
+  const [referenceQuery, setReferenceQuery] = useState("");
   const [notesHelpAnchor, setNotesHelpAnchor] = useState<DOMRect | null>(
     null
   );
@@ -876,9 +887,35 @@ export default function NodeDrawer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose, nestedModalOpen, isMinimized]);
 
+  const prerequisiteIds = useMemo(
+    () => new Set(node?.prerequisites ?? []),
+    [node?.prerequisites]
+  );
+  const referenceCandidates = useMemo(() => {
+    if (!node) return [];
+    const query = referenceQuery.trim().toLowerCase();
+    return tree.nodes
+      .filter((item) => item.id !== node.id)
+      .filter(
+        (item) =>
+          !query ||
+          item.title.toLowerCase().includes(query) ||
+          item.description.toLowerCase().includes(query)
+      )
+      .sort(
+        (a, b) =>
+          Number(prerequisiteIds.has(b.id)) -
+            Number(prerequisiteIds.has(a.id)) ||
+          a.title.localeCompare(b.title)
+      );
+  }, [tree.nodes, node, prerequisiteIds, referenceQuery]);
+
   if (!isOpen || !node) return null;
 
   const notesValue = notesDraft ?? node.notes;
+  const referenceNode = referenceNodeId
+    ? (tree.nodes.find((item) => item.id === referenceNodeId) ?? null)
+    : null;
 
   const flushNotes = () => {
     if (notesSaveTimerRef.current !== null) {
@@ -1013,7 +1050,7 @@ export default function NodeDrawer({
         onClick={isMinimized ? undefined : onClose}
       />
 
-      <div className="relative isolate box-border flex h-[88vh] max-h-[880px] w-full min-w-0 max-w-6xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 md:h-[88vh] md:max-h-[860px] md:w-[90vw] md:max-w-[1360px]">
+      <div className="relative isolate box-border flex h-[88vh] max-h-[880px] w-full min-w-0 max-w-6xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 md:h-[88vh] md:max-h-[860px] md:w-[90vw] md:max-w-[1360px] sheet-scroll">
         <GeometricPatternLayer
           variant="low-poly-facets"
           intensity="subtle"
@@ -1939,8 +1976,8 @@ export default function NodeDrawer({
                   : ""
               }`}
             >
-            <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
-              <div className="flex items-center gap-2">
+            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <span className="text-xs font-bold text-rpg-text-dimmed uppercase tracking-wider">
                   Notes
                 </span>
@@ -1991,7 +2028,20 @@ export default function NodeDrawer({
                   )}
                 </div>
               </div>
-              <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/50 p-0.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setReferencePickerOpen((open) => !open)}
+                  className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                    referenceNode
+                      ? "border-rpg-accent/50 bg-rpg-accent/10 text-rpg-accent"
+                      : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
+                  }`}
+                  title="Pin another skill's notes as a reference"
+                >
+                  <BookOpen className="h-3 w-3" />
+                  Pin Ref
+                </button>
+                <div className="flex items-center rounded-lg border border-rpg-border bg-rpg-panel/50 p-0.5">
                 <button
                   onClick={() => {
                     flushNotes();
@@ -2016,7 +2066,116 @@ export default function NodeDrawer({
                   Write
                 </button>
               </div>
+              </div>
             </div>
+
+            {(referenceNode || referencePickerOpen) && (
+              <div className="mb-2 shrink-0 overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/40">
+                <div className="flex items-center gap-1.5 px-2.5 py-1.5">
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-rpg-accent" />
+                  <button
+                    onClick={() => setReferenceCollapsed((value) => !value)}
+                    className="min-w-0 flex-1 truncate text-left text-[10px] font-bold text-rpg-text"
+                  >
+                    {referenceNode
+                      ? `Reference · ${referenceNode.title}`
+                      : "Choose a reference skill"}
+                  </button>
+                  {referenceNode && (
+                    <>
+                      <button
+                        onClick={() => setReferencePickerOpen((open) => !open)}
+                        title="Swap reference"
+                        aria-label="Swap reference"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-accent"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                      <button
+                        onClick={() => setReferenceCollapsed((value) => !value)}
+                        title={referenceCollapsed ? "Expand" : "Collapse"}
+                        aria-label={referenceCollapsed ? "Expand reference" : "Collapse reference"}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+                      >
+                        {referenceCollapsed ? (
+                          <ChevronDown className="h-3 w-3" />
+                        ) : (
+                          <ChevronUp className="h-3 w-3" />
+                        )}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setReferenceNodeId(null);
+                          setReferencePickerOpen(false);
+                          onSavePinnedReference?.(node.id, null);
+                        }}
+                        title="Close reference"
+                        aria-label="Close reference"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rpg-text-dimmed hover:bg-red/10 hover:text-red-400"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {referencePickerOpen && (
+                  <div className="border-t border-rpg-border p-2">
+                    <input
+                      value={referenceQuery}
+                      onChange={(event) => setReferenceQuery(event.target.value)}
+                      placeholder="Search skills…"
+                      className="w-full rounded-lg border border-rpg-border bg-rpg-panel/60 px-2 py-1.5 text-[10px] text-rpg-text placeholder:text-rpg-text-dimmed focus:border-rpg-accent/60 focus:outline-none"
+                    />
+                    <div className="mt-1 max-h-40 overflow-y-auto">
+                      {referenceCandidates.length === 0 ? (
+                        <p className="px-2 py-2 text-[10px] text-rpg-text-dimmed">
+                          No matching skills.
+                        </p>
+                      ) : (
+                        referenceCandidates.map((candidate) => (
+                          <button
+                            key={candidate.id}
+                            onClick={() => {
+                              setReferenceNodeId(candidate.id);
+                              setReferencePickerOpen(false);
+                              setReferenceCollapsed(false);
+                              onSavePinnedReference?.(node.id, candidate.id);
+                            }}
+                            className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                          >
+                            <span className="min-w-0 flex-1 truncate">
+                              {candidate.title}
+                            </span>
+                            {prerequisiteIds.has(candidate.id) && (
+                              <span className="shrink-0 rounded border border-rpg-accent/30 bg-rpg-accent/10 px-1 py-0.5 text-[8px] uppercase tracking-wider text-rpg-accent">
+                                prereq
+                              </span>
+                            )}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {referenceNode && !referenceCollapsed && (
+                  <div className="max-h-48 overflow-y-auto border-t border-rpg-border p-3">
+                    {(referenceNode.notes ?? "").trim() ? (
+                      <NotesPreview
+                        value={referenceNode.notes}
+                        cacheKey={`ref:${referenceNode.id}`}
+                        className="break-words [overflow-wrap:anywhere]"
+                      />
+                    ) : (
+                      <p className="text-[10px] italic text-rpg-text-dimmed">
+                        This skill has no notes yet.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {hasUnclosedCodeFence(notesValue) && (
               <div className="mb-2 shrink-0 flex items-start gap-2 px-3 py-2 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 text-[10px] text-rpg-warning">
@@ -2065,6 +2224,8 @@ export default function NodeDrawer({
                     value={notesValue}
                     onChange={handleNotesChange}
                     onTimestampClick={hasVideo ? seekTo : undefined}
+                    cacheKey={node.id}
+                    debounceMs={150}
                     className="flex-1 min-h-0 overflow-y-auto break-words p-4 [overflow-wrap:anywhere]"
                   />
                 ) : (

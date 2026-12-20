@@ -49,8 +49,8 @@ function ensureSharedMasterBus(context: AudioContext): {
   if (!sharedMasterBus) {
     const input = context.createGain();
     const analyser = context.createAnalyser();
-    analyser.fftSize = 64;
-    analyser.smoothingTimeConstant = 0.82;
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.8;
     input.connect(analyser);
     analyser.connect(context.destination);
     sharedMasterBus = { input, analyser };

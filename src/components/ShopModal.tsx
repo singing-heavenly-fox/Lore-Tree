@@ -609,6 +609,9 @@ const MusicTrackCard = memo(function MusicTrackCard({
   owned,
   equipped,
   canAfford,
+  previewing,
+  onTogglePreview,
+  onStopPreview,
   onBuy,
   onEquip,
 }: {
@@ -616,69 +619,13 @@ const MusicTrackCard = memo(function MusicTrackCard({
   owned: boolean;
   equipped: boolean;
   canAfford: boolean;
+  previewing: boolean;
+  onTogglePreview: () => void;
+  onStopPreview: () => void;
   onBuy: (kind: ShopItemKind, id: string, cost: number) => void;
   onEquip: (kind: ShopItemKind, id: string) => void;
 }) {
-  const [previewing, setPreviewing] = useState(false);
-  const timerRef = useRef<number | null>(null);
-  const previewingRef = useRef(false);
-  const previousRef = useRef<{ track: string | null; wasPlaying: boolean }>({
-    track: null,
-    wasPlaying: false,
-  });
   const rarity = RARITY_STYLES[item.rarity] ?? RARITY_STYLES.common;
-
-  const stopPreview = useCallback(() => {
-    if (!previewingRef.current) return;
-    previewingRef.current = false;
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    const previous = previousRef.current;
-    if (musicEnginePromise) {
-      void musicEnginePromise.then((engine) => {
-        engine.stopMusic();
-        if (previous.wasPlaying && previous.track) {
-          engine.startMusic(previous.track, 0.45);
-        }
-      });
-    }
-    setPreviewing(false);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      if (previewingRef.current && musicEnginePromise) {
-        const previous = previousRef.current;
-        void musicEnginePromise.then((engine) => {
-          engine.stopMusic();
-          if (previous.wasPlaying && previous.track) {
-            engine.startMusic(previous.track, 0.45);
-          }
-        });
-      }
-    },
-    []
-  );
-
-  const preview = () => {
-    if (previewingRef.current) {
-      stopPreview();
-      return;
-    }
-    previewingRef.current = true;
-    setPreviewing(true);
-    void loadMusicEngine().then((engine) => {
-      previousRef.current = {
-        track: engine.getActiveMusicTrack(),
-        wasPlaying: engine.isMusicPlaying(),
-      };
-      engine.startMusic(item.id, 0.55);
-    });
-    timerRef.current = window.setTimeout(stopPreview, 12000);
-  };
 
   return (
     <div
@@ -717,7 +664,7 @@ const MusicTrackCard = memo(function MusicTrackCard({
 
       <div className="mt-2 flex flex-wrap items-center gap-1">
         <button
-          onClick={preview}
+          onClick={onTogglePreview}
           className="flex min-h-[30px] items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2 text-[9px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20"
         >
           {previewing ? (
@@ -744,7 +691,7 @@ const MusicTrackCard = memo(function MusicTrackCard({
         {owned ? (
           <button
             onClick={() => {
-              stopPreview();
+              onStopPreview();
               onEquip("music-track", item.id);
             }}
             disabled={equipped}
@@ -760,7 +707,7 @@ const MusicTrackCard = memo(function MusicTrackCard({
         ) : (
           <button
             onClick={() => {
-              stopPreview();
+              onStopPreview();
               onBuy("music-track", item.id, item.cost);
             }}
             disabled={!canAfford}
@@ -794,6 +741,64 @@ export default function ShopModal({
   const [previewEdgeId, setPreviewEdgeId] = useState<string | null>(null);
   const [previewTitleId, setPreviewTitleId] = useState<string | null>(null);
   const [previewSigilId, setPreviewSigilId] = useState<string | null>(null);
+  const [previewingMusicId, setPreviewingMusicId] = useState<string | null>(
+    null
+  );
+  const previewingMusicRef = useRef<string | null>(null);
+  const musicPreviewTimer = useRef<number | null>(null);
+  const musicPreviewPrevious = useRef<{
+    track: string | null;
+    wasPlaying: boolean;
+  }>({ track: null, wasPlaying: false });
+
+  // One preview at a time: starting another stops the first, so previews can
+  // never stack or keep playing after their timer ends.
+  const stopMusicPreview = useCallback((restore = true) => {
+    if (previewingMusicRef.current === null) return;
+    previewingMusicRef.current = null;
+    setPreviewingMusicId(null);
+    if (musicPreviewTimer.current !== null) {
+      window.clearTimeout(musicPreviewTimer.current);
+      musicPreviewTimer.current = null;
+    }
+    const previous = musicPreviewPrevious.current;
+    musicPreviewPrevious.current = { track: null, wasPlaying: false };
+    void loadMusicEngine().then((engine) => {
+      if (restore && previous.wasPlaying && previous.track) {
+        engine.startMusic(previous.track, 0.45);
+      } else {
+        engine.stopMusic();
+      }
+    });
+  }, []);
+
+  const toggleMusicPreview = useCallback(
+    (id: string) => {
+      if (previewingMusicRef.current === id) {
+        stopMusicPreview();
+        return;
+      }
+      if (previewingMusicRef.current !== null) stopMusicPreview(false);
+      previewingMusicRef.current = id;
+      setPreviewingMusicId(id);
+      void loadMusicEngine().then((engine) => {
+        musicPreviewPrevious.current = {
+          track: engine.getActiveMusicTrack(),
+          wasPlaying: engine.isMusicPlaying(),
+        };
+        engine.startMusic(id, 0.55);
+      });
+      musicPreviewTimer.current = window.setTimeout(
+        () => stopMusicPreview(),
+        12000
+      );
+    },
+    [stopMusicPreview]
+  );
+
+  useEffect(() => {
+    if (!isOpen) stopMusicPreview();
+  }, [isOpen, stopMusicPreview]);
 
   const framesRef = useRef<HTMLDivElement>(null);
   const edgesRef = useRef<HTMLDivElement>(null);
@@ -819,6 +824,7 @@ export default function ShopModal({
   if (!isOpen) return null;
 
   const closeShop = () => {
+    stopMusicPreview();
     resetPreview();
     onClose();
   };
@@ -1126,7 +1132,7 @@ export default function ShopModal({
   }
 
   const card = (
-      <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
+      <div className={embedded ? "mobile-readable mobile-touch sheet-scroll flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "mobile-readable mobile-touch sheet-scroll relative flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
         <div className="relative isolate flex shrink-0 items-center justify-between gap-3 overflow-hidden border-b border-rpg-border px-4 py-3 sm:px-6">
           <GeometricPatternLayer
             variant="low-poly-facets"
@@ -1355,6 +1361,9 @@ export default function ShopModal({
                     owned={owned}
                     equipped={equipped}
                     canAfford={spendableXp >= item.cost}
+                    previewing={previewingMusicId === item.id}
+                    onTogglePreview={() => toggleMusicPreview(item.id)}
+                    onStopPreview={() => stopMusicPreview()}
                     onBuy={onBuyItem}
                     onEquip={onEquipItem}
                   />

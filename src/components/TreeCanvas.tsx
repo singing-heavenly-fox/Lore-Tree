@@ -20,6 +20,7 @@ import {
   Panel,
   Background,
   BackgroundVariant,
+  SelectionMode,
   getBezierPath,
   getSmoothStepPath,
   getStraightPath,
@@ -32,6 +33,7 @@ import {
 } from "@xyflow/react";
 import {
   BookOpen,
+  CheckCircle2,
   Check,
   ChevronDown,
   ChevronUp,
@@ -39,7 +41,9 @@ import {
   ChevronsUp,
   Crosshair,
   ExternalLink,
+  Flame,
   History,
+  Layers,
   LayoutGrid,
   Map as MapIcon,
   Maximize2,
@@ -50,6 +54,7 @@ import {
   Search,
   SlidersHorizontal,
   Star,
+  Trash2,
   Undo2,
   Redo2,
   X,
@@ -63,7 +68,9 @@ import SkillNodeComponent, {
 } from "./SkillNode";
 import PortalPopover from "./notes/PortalPopover";
 import SoundscapeControl from "./SoundscapeControl";
-import type { SkillTree } from "../types/tree";
+import NodeActionSheet from "./NodeActionSheet";
+import ChapterEditorModal from "./ChapterEditorModal";
+import type { SkillChapter, SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
 import { getEdgeStyle } from "../utils/cosmetics";
 import { getTheme } from "../utils/themes";
@@ -82,6 +89,7 @@ import {
   type VisualPrefs,
 } from "../utils/visualPrefs";
 import { computePathTrace, edgeTraceId } from "../utils/graphTrace";
+import { getPhaseColor, getPhaseSymbol } from "../utils/phaseColors";
 import type { SoundscapePrefs } from "../utils/soundFx";
 import { MUSIC_TRACKS } from "../data/musicTracks";
 
@@ -94,6 +102,11 @@ type NodeData = {
   fogZone: FogZone;
   traceRole: TraceRole;
   dissolve: boolean;
+  phaseFocused?: boolean;
+  phaseFocusColor?: string;
+  phaseTitle?: string;
+  phaseColor?: string;
+  phaseSymbol?: string;
   onContextMenu?: (
     event: ReactMouseEvent<HTMLDivElement>,
     nodeId: string
@@ -134,6 +147,21 @@ interface TreeCanvasProps {
   onUndo?: () => void;
   onRedo?: () => void;
   onLaunchGauntlet?: () => void;
+  onToggleComplete?: (nodeId: string) => void;
+  onToggleRusty?: (nodeId: string) => void;
+  onAddChildSkill?: (nodeId: string) => void;
+  onDeleteSkill?: (nodeId: string) => void;
+  onBulkAction?: (
+    action: "complete" | "rusty" | "align-row" | "align-col" | "delete",
+    nodeIds: string[]
+  ) => void;
+  onSaveChapter?: (chapter: SkillChapter) => void;
+  onDeleteChapter?: (chapterId: string) => void;
+  onSuggestPhases?: () => Promise<{
+    chapters: SkillChapter[];
+    usedAi: boolean;
+  }>;
+  onReplaceChapters?: (chapters: SkillChapter[]) => void;
   soundscapePrefs?: SoundscapePrefs;
   onChangeSoundscapePrefs?: (next: SoundscapePrefs) => void;
   soundscapeActive?: boolean;
@@ -173,6 +201,8 @@ type NodeFilter =
   | "mastered"
   | "has-notes";
 
+type PhaseFilter = "all" | "unassigned" | `phase:${string}`;
+
 const FILTERS: { id: NodeFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "available", label: "Available" },
@@ -188,19 +218,140 @@ const CANVAS_TEXTURES: { id: CanvasTexture; label: string }[] = [
   { id: "minimal", label: "Minimal" },
 ];
 
+function PhaseMenu({
+  chapters,
+  value,
+  onSelect,
+  onManage,
+  className = "",
+}: {
+  chapters: SkillChapter[];
+  value: PhaseFilter;
+  onSelect: (next: PhaseFilter) => void;
+  onManage: () => void;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const active = value.startsWith("phase:")
+    ? chapters.find((chapter) => chapter.id === value.slice(6))
+    : undefined;
+  const label =
+    value === "unassigned"
+      ? "Unassigned"
+      : (active?.title ?? "All phases");
+
+  const choose = (next: PhaseFilter) => {
+    onSelect(next);
+    setOpen(false);
+  };
+
+  return (
+    <div className={`relative ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((previous) => !previous)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/70 px-2.5 py-2 text-[10px] font-bold text-rpg-text-dimmed transition hover:border-rpg-accent/40 hover:text-rpg-text"
+      >
+        <Layers className="h-3.5 w-3.5 shrink-0 text-rpg-accent" />
+        <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+        <ChevronDown
+          className={`h-3 w-3 shrink-0 transition-transform duration-150 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div
+            role="listbox"
+            aria-label="Phase selector"
+            className="dropdown-pop absolute left-0 top-full z-50 mt-1 max-h-[280px] w-[220px] overflow-y-auto rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => choose("all")}
+              className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[10px] font-bold transition-colors ${
+                value === "all"
+                  ? "bg-rpg-accent/15 text-rpg-accent"
+                  : "text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+              }`}
+            >
+              All phases
+              {value === "all" && <Check className="h-3 w-3" />}
+            </button>
+
+            {chapters.map((chapter) => (
+              <button
+                key={chapter.id}
+                type="button"
+                onClick={() => choose(`phase:${chapter.id}`)}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[10px] font-bold transition-colors ${
+                  value === `phase:${chapter.id}`
+                    ? "bg-rpg-accent/15 text-rpg-accent"
+                    : "text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+                }`}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: getPhaseColor(chapter.colorToken) }}
+                />
+                <span className="min-w-0 flex-1 truncate">{chapter.title}</span>
+                <span className="shrink-0 text-[8px] opacity-60">
+                  {chapter.nodeIds.length}
+                </span>
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => choose("unassigned")}
+              className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[10px] font-bold transition-colors ${
+                value === "unassigned"
+                  ? "bg-rpg-accent/15 text-rpg-accent"
+                  : "text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+              }`}
+            >
+              Unassigned
+              {value === "unassigned" && <Check className="h-3 w-3" />}
+            </button>
+
+            <div className="my-1 h-px bg-rpg-border" />
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onManage();
+              }}
+              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[10px] font-bold text-rpg-text-dimmed transition-colors hover:bg-rpg-panel-hover hover:text-rpg-text"
+            >
+              <Plus className="h-3 w-3" />
+              Manage phases…
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 function FilterDropdown({
   value,
+  options,
   onChange,
   className = "",
   menuClassName = "",
 }: {
   value: NodeFilter;
+  options: { id: NodeFilter; label: string }[];
   onChange: (next: NodeFilter) => void;
   className?: string;
   menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const current = FILTERS.find((filter) => filter.id === value) ?? FILTERS[0];
+  const current = options.find((filter) => filter.id === value) ?? options[0];
 
   useEffect(() => {
     if (!open) return;
@@ -237,9 +388,9 @@ function FilterDropdown({
           <div
             role="listbox"
             aria-label="Filter skills"
-            className={`dropdown-pop absolute left-0 top-full z-50 mt-1 min-w-[168px] rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl ${menuClassName}`}
+            className={`dropdown-pop absolute left-0 top-full z-50 mt-1 max-h-[280px] min-w-[168px] overflow-y-auto rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl ${menuClassName}`}
           >
-            {FILTERS.map((filter) => (
+            {options.map((filter) => (
               <button
                 key={filter.id}
                 type="button"
@@ -642,6 +793,15 @@ function TreeCanvasInner({
   onUndo,
   onRedo,
   onLaunchGauntlet,
+  onToggleComplete,
+  onToggleRusty,
+  onAddChildSkill,
+  onDeleteSkill,
+  onBulkAction,
+  onSaveChapter,
+  onDeleteChapter,
+  onSuggestPhases,
+  onReplaceChapters,
   soundscapePrefs,
   onChangeSoundscapePrefs,
   soundscapeActive = false,
@@ -669,6 +829,19 @@ function TreeCanvasInner({
   );
   const hoverTraceTimerRef = useRef<number | null>(null);
   const hoverCandidateRef = useRef<string | null>(null);
+  const [pinnedTraceNodeId, setPinnedTraceNodeId] = useState<string | null>(
+    null
+  );
+  const [actionSheetNodeId, setActionSheetNodeId] = useState<string | null>(
+    null
+  );
+  const longPressRef = useRef<{
+    nodeId: string;
+    x: number;
+    y: number;
+    timer: number;
+  } | null>(null);
+  const suppressNodeClickRef = useRef<string | null>(null);
   const [dissolveNodeIds, setDissolveNodeIds] = useState<Set<string>>(
     () => new Set()
   );
@@ -704,12 +877,37 @@ function TreeCanvasInner({
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [mapToolsOpen, setMapToolsOpen] = useState(false);
   const [nodesLocked, setNodesLocked] = useState(false);
+  const [shiftHeld, setShiftHeld] = useState(false);
+  const [chapterEditor, setChapterEditor] = useState<{
+    chapterId?: string;
+    selectedNodeIds: string[];
+  } | null>(null);
+  const [activePhaseFilter, setActivePhaseFilter] =
+    useState<PhaseFilter>("all");
   const mobileSearchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     NODE_DATA_CACHE.clear();
     EDGE_DATA_CACHE.clear();
   }, [tree.id]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Shift") setShiftHeld(true);
+    };
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Shift") setShiftHeld(false);
+    };
+    const handleBlur = () => setShiftHeld(false);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, []);
 
   useEffect(() => {
     if (mobileSearchOpen) mobileSearchRef.current?.focus();
@@ -892,6 +1090,58 @@ function TreeCanvasInner({
     };
   }, [handleTraceLeave]);
 
+  const cancelLongPress = useCallback(() => {
+    const current = longPressRef.current;
+    if (!current) return;
+    window.clearTimeout(current.timer);
+    longPressRef.current = null;
+  }, []);
+
+  const handleCanvasPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!isMobile || event.pointerType === "mouse") return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".react-flow__handle")) return;
+      const nodeElement = target?.closest(
+        ".react-flow__node"
+      ) as HTMLElement | null;
+      const nodeId = nodeElement?.getAttribute("data-id");
+      if (!nodeId) return;
+
+      cancelLongPress();
+      const timer = window.setTimeout(() => {
+        longPressRef.current = null;
+        suppressNodeClickRef.current = nodeId;
+        navigator.vibrate?.(15);
+        setActionSheetNodeId(nodeId);
+      }, 450);
+      longPressRef.current = {
+        nodeId,
+        x: event.clientX,
+        y: event.clientY,
+        timer,
+      };
+    },
+    [isMobile, cancelLongPress]
+  );
+
+  const handleCanvasPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const current = longPressRef.current;
+      if (!current) return;
+      if (
+        Math.hypot(event.clientX - current.x, event.clientY - current.y) > 8
+      ) {
+        cancelLongPress();
+      }
+    },
+    [cancelLongPress]
+  );
+
+  const handleCanvasPointerUp = useCallback(() => {
+    cancelLongPress();
+  }, [cancelLongPress]);
+
   useEffect(
     () => () => {
       if (hoverTraceTimerRef.current !== null) {
@@ -899,6 +1149,9 @@ function TreeCanvasInner({
       }
       if (dissolveTimerRef.current !== null) {
         window.clearTimeout(dissolveTimerRef.current);
+      }
+      if (longPressRef.current !== null) {
+        window.clearTimeout(longPressRef.current.timer);
       }
     },
     []
@@ -1019,10 +1272,28 @@ function TreeCanvasInner({
     [tree.edges, onConnectNodes]
   );
 
+  const filterOptions = FILTERS;
+
   const matchingNodeIds = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     // Common case: no search and no filter. Skip building a set entirely.
-    if (!query && activeFilter === "all") return null;
+    if (!query && activeFilter === "all" && activePhaseFilter === "all") {
+      return null;
+    }
+
+    const chapters = tree.chapters ?? [];
+    const chapterById = new Map(
+      chapters.map((chapter) => [chapter.id, chapter])
+    );
+    const assignedNodeIds = new Set(
+      chapters.flatMap((chapter) => chapter.nodeIds)
+    );
+    const activePhase = activePhaseFilter.startsWith("phase:")
+      ? chapterById.get(activePhaseFilter.slice(6))
+      : undefined;
+    const activePhaseNodeIds = activePhase
+      ? new Set(activePhase.nodeIds)
+      : null;
 
     return new Set(
       tree.nodes
@@ -1038,7 +1309,15 @@ function TreeCanvasInner({
                     ? node.mastered === true
                     : (node.notes ?? "").trim().length > 0;
 
-          if (!filterMatches) return false;
+          const phaseMatches =
+            activePhaseFilter === "all"
+              ? true
+              : activePhaseFilter === "unassigned"
+                ? !assignedNodeIds.has(node.id)
+                : !activePhaseNodeIds ||
+                  activePhaseNodeIds.has(node.id);
+
+          if (!filterMatches || !phaseMatches) return false;
           if (!query) return true;
 
           const searchable = [
@@ -1054,14 +1333,22 @@ function TreeCanvasInner({
         })
         .map((node) => node.id)
     );
-  }, [tree.nodes, activeFilter, searchQuery]);
+  }, [
+    tree.nodes,
+    tree.chapters,
+    activeFilter,
+    activePhaseFilter,
+    searchQuery,
+  ]);
 
   const statusById = useMemo(
     () => new Map(tree.nodes.map((node) => [node.id, node.status])),
     [tree.nodes]
   );
 
-  const traceTargetId = pathTraceEnabled ? hoveredTraceNodeId : null;
+  const traceTargetId = pathTraceEnabled
+    ? (hoveredTraceNodeId ?? pinnedTraceNodeId)
+    : null;
 
   const pathTrace = useMemo(
     () =>
@@ -1189,6 +1476,42 @@ function TreeCanvasInner({
     [traceActive, traceNodeIds, traceTargetId]
   );
 
+  const phaseFocusChapter = useMemo(() => {
+    const id = activePhaseFilter.startsWith("phase:")
+      ? activePhaseFilter.slice(6)
+      : null;
+    if (!id) return null;
+    return (
+      (tree.chapters ?? []).find((chapter) => chapter.id === id) ?? null
+    );
+  }, [activePhaseFilter, tree.chapters]);
+
+  const phaseFocusNodeIds = useMemo(
+    () => new Set(phaseFocusChapter?.nodeIds ?? []),
+    [phaseFocusChapter]
+  );
+  const phaseFocusColor = phaseFocusChapter
+    ? getPhaseColor(phaseFocusChapter.colorToken)
+    : undefined;
+
+  const phaseInfoByNode = useMemo(() => {
+    const map = new Map<
+      string,
+      { title: string; color: string; symbol: string }
+    >();
+    (tree.chapters ?? []).forEach((chapter, index) => {
+      const info = {
+        title: chapter.title,
+        color: getPhaseColor(chapter.colorToken),
+        symbol: getPhaseSymbol(index),
+      };
+      for (const nodeId of chapter.nodeIds) {
+        if (!map.has(nodeId)) map.set(nodeId, info);
+      }
+    });
+    return map;
+  }, [tree.chapters]);
+
   const desiredNodes: Node<NodeData>[] = useMemo(() => {
     const dataFor = (node: SkillTree["nodes"][number]): NodeData => {
       const activeNode = activeNodeId === node.id;
@@ -1197,6 +1520,8 @@ function TreeCanvasInner({
       const fogZone = fogZones.get(node.id) ?? "explored";
       const traceRole = traceRoleFor(node.id);
       const dissolve = dissolveNodeIds.has(node.id);
+      const phaseFocused = phaseFocusNodeIds.has(node.id);
+      const phaseInfo = phaseInfoByNode.get(node.id);
 
       // Only fields SkillNode actually renders are part of the signature, so
       // editing notes or links never re-renders unrelated node cards.
@@ -1218,7 +1543,11 @@ function TreeCanvasInner({
         minimizedForNode ? 1 : 0
       }::${contextEnabled ? 1 : 0}::${isMobile ? 1 : 0}::${fogZone}::${
         traceRole ?? ""
-      }::${dissolve ? 1 : 0}`;
+      }::${dissolve ? 1 : 0}::${phaseFocused ? 1 : 0}::${
+        phaseFocused ? (phaseFocusColor ?? "") : ""
+      }::${phaseInfo?.title ?? ""}::${phaseInfo?.color ?? ""}::${
+        phaseInfo?.symbol ?? ""
+      }`;
 
       const cached = NODE_DATA_CACHE.get(node.id);
       if (cached && cached.key === cacheKey) return cached.data;
@@ -1232,6 +1561,11 @@ function TreeCanvasInner({
         fogZone,
         traceRole,
         dissolve,
+        phaseFocused,
+        phaseFocusColor: phaseFocused ? phaseFocusColor : undefined,
+        phaseTitle: phaseInfo?.title,
+        phaseColor: phaseInfo?.color,
+        phaseSymbol: phaseInfo?.symbol,
         onContextMenu: contextEnabled ? onNodeContextMenu : undefined,
       };
       NODE_DATA_CACHE.set(node.id, { key: cacheKey, data });
@@ -1244,6 +1578,14 @@ function TreeCanvasInner({
         !traceNodeIds.has(node.id) &&
         node.id !== traceTargetId &&
         !traceNextUnlockIds.has(node.id);
+      const phaseDimmed =
+        phaseFocusNodeIds.size > 0 && !phaseFocusNodeIds.has(node.id);
+
+      let nodeStyle = NODE_STYLE_VISIBLE;
+      if (traceDimmed || phaseDimmed) nodeStyle = NODE_STYLE_TRACE_DIMMED;
+      if (matchingNodeIds && !matchingNodeIds.has(node.id)) {
+        nodeStyle = NODE_STYLE_DIMMED;
+      }
 
       return {
         id: node.id,
@@ -1252,11 +1594,7 @@ function TreeCanvasInner({
         data: dataFor(node),
         className:
           highlightedNodeId === node.id ? "node-focus-pulse" : undefined,
-        style: matchingNodeIds && !matchingNodeIds.has(node.id)
-          ? NODE_STYLE_DIMMED
-          : traceDimmed
-            ? NODE_STYLE_TRACE_DIMMED
-            : NODE_STYLE_VISIBLE,
+        style: nodeStyle,
       };
     });
   }, [
@@ -1277,10 +1615,18 @@ function TreeCanvasInner({
     traceNodeIds,
     traceNextUnlockIds,
     traceTargetId,
+    phaseFocusNodeIds,
+    phaseFocusColor,
+    phaseInfoByNode,
   ]);
 
   const [rfNodes, setRfNodes, onNodesChange] =
     useNodesState<Node<NodeData>>(desiredNodes);
+
+  const selectedNodeIds = useMemo(
+    () => rfNodes.filter((node) => node.selected).map((node) => node.id),
+    [rfNodes]
+  );
 
   useEffect(() => {
     // Never overwrite live drag positions with the parent tree snapshot.
@@ -1440,6 +1786,10 @@ function TreeCanvasInner({
 
   const handleNodeClick = useCallback(
     (_event: ReactMouseEvent, node: Node<NodeData>) => {
+      if (suppressNodeClickRef.current === node.id) {
+        suppressNodeClickRef.current = null;
+        return;
+      }
       setHoveredTraceNodeId(null);
       onNodeClick(node.id);
     },
@@ -1452,6 +1802,7 @@ function TreeCanvasInner({
   const handlePaneClick = useCallback(() => {
     setSelectedEdgeId(null);
     setHoveredTraceNodeId(null);
+    setPinnedTraceNodeId(null);
     onCanvasInteract?.();
   }, [onCanvasInteract]);
 
@@ -1559,8 +1910,12 @@ function TreeCanvasInner({
     );
   }, [focusRequest, nodePositions, setCenter]);
 
+  const actionSheetNode = actionSheetNodeId
+    ? (tree.nodes.find((node) => node.id === actionSheetNodeId) ?? null)
+    : null;
+
   return (
-    <div className="relative h-full w-full overflow-hidden bg-rpg-bg">
+    <div className="canvas-touch-surface relative h-full w-full overflow-hidden bg-rpg-bg">
       <CanvasAtmosphere
         themeId={activeTheme}
         patternId={activePattern}
@@ -1620,6 +1975,11 @@ function TreeCanvasInner({
         className="relative z-10 h-full w-full"
         onPointerOver={handleCanvasPointerOver}
         onPointerOut={handleCanvasPointerOut}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerUp}
+        onPointerLeave={cancelLongPress}
       >
         <ReactFlow
           nodes={rfNodes}
@@ -1643,9 +2003,15 @@ function TreeCanvasInner({
           nodesDraggable={!nodesLocked}
           fitView
           panOnScroll
+          panOnDrag={isMobile ? true : !shiftHeld}
+          selectionOnDrag={!isMobile && shiftHeld}
+          selectionMode={SelectionMode.Partial}
+          multiSelectionKeyCode="Shift"
+          zoomOnPinch={isMobile ? true : undefined}
+          zoomOnDoubleClick={isMobile ? false : undefined}
           onlyRenderVisibleElements
-          minZoom={0.5}
-          maxZoom={2}
+          minZoom={isMobile ? 0.25 : 0.5}
+          maxZoom={isMobile ? 1.8 : 2}
           style={{ background: "transparent" }}
         >
           <Panel
@@ -1690,6 +2056,7 @@ function TreeCanvasInner({
               <div className="flex items-center gap-1">
                 <FilterDropdown
                   value={activeFilter}
+                  options={filterOptions}
                   onChange={setActiveFilter}
                 />
                 {activeFilter === "rusty" &&
@@ -1703,6 +2070,14 @@ function TreeCanvasInner({
                       Reforge Gauntlet ({rustyNodeCount})
                     </button>
                   )}
+                <PhaseMenu
+                  chapters={tree.chapters ?? []}
+                  value={activePhaseFilter}
+                  onSelect={setActivePhaseFilter}
+                  onManage={() =>
+                    setChapterEditor({ selectedNodeIds: [] })
+                  }
+                />
               </div>
 
               <div className="flex items-center gap-2 sm:ml-auto">
@@ -1942,7 +2317,7 @@ function TreeCanvasInner({
               <div
                 className={`transition-all duration-200 ${
                   mobileFilterOpen
-                    ? "mt-1 max-h-44 overflow-visible"
+                    ? "mt-1 max-h-[45dvh] overflow-y-auto"
                     : "max-h-0 overflow-hidden"
                 }`}
               >
@@ -1950,7 +2325,7 @@ function TreeCanvasInner({
                   Filter
                 </div>
                 <div className="mt-1 grid grid-cols-2 gap-1">
-                  {FILTERS.map((filter) => (
+                  {filterOptions.map((filter) => (
                     <button
                       key={filter.id}
                       onClick={() => setActiveFilter(filter.id)}
@@ -1989,6 +2364,7 @@ function TreeCanvasInner({
               bgColor="transparent"
             />
           )}
+
           {!isMobile && <Controls showZoom={true} />}
           <Panel position="bottom-center" className="!m-3">
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -2293,7 +2669,7 @@ function TreeCanvasInner({
                         outlineNodes.map((node) => (
                           <div
                             key={node.id}
-                            className="group flex items-center gap-1 rounded-md hover:bg-rpg-panel-hover"
+                            className="content-auto-row group flex items-center gap-1 rounded-md hover:bg-rpg-panel-hover"
                           >
                             <button
                               onClick={() => focusOutlineNode(node.id)}
@@ -2525,7 +2901,7 @@ function TreeCanvasInner({
                 className="pointer-events-auto fixed inset-0 z-40"
                 onClick={() => setMapToolsOpen(false)}
               />
-              <div className="pointer-events-auto absolute bottom-full left-0 z-[65] mb-2 w-[264px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-rpg-border bg-rpg-panel p-2 shadow-2xl">
+              <div className="mobile-readable pointer-events-auto absolute bottom-full left-0 z-[65] mb-2 w-[264px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-rpg-border bg-rpg-panel p-2 shadow-2xl">
                 <div className="text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                   Quick Jump
                 </div>
@@ -2652,6 +3028,19 @@ function TreeCanvasInner({
                 </div>
 
                 <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Phases
+                </div>
+                <PhaseMenu
+                  chapters={tree.chapters ?? []}
+                  value={activePhaseFilter}
+                  onSelect={setActivePhaseFilter}
+                  onManage={() =>
+                    setChapterEditor({ selectedNodeIds: [] })
+                  }
+                  className="mt-1"
+                />
+
+                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                   Trace &amp; Fog
                 </div>
                 <div className="mt-1 grid grid-cols-2 gap-1">
@@ -2693,6 +3082,119 @@ function TreeCanvasInner({
       >
         <Plus className="h-5 w-5" />
       </button>
+
+      {actionSheetNode && (
+        <NodeActionSheet
+          node={actionSheetNode}
+          completed={actionSheetNode.status === "Completed"}
+          rusty={isNodeRusty(actionSheetNode)}
+          locked={actionSheetNode.status === "Locked"}
+          onClose={() => setActionSheetNodeId(null)}
+          onOpen={() => {
+            setActionSheetNodeId(null);
+            onNodeOpen(actionSheetNode.id);
+          }}
+          onToggleComplete={() => {
+            setActionSheetNodeId(null);
+            onToggleComplete?.(actionSheetNode.id);
+          }}
+          onTrace={() => {
+            setActionSheetNodeId(null);
+            setHoveredTraceNodeId(null);
+            if (!pathTraceEnabled) {
+              updateVisualPrefs({ pathTrace: true });
+            }
+            setPinnedTraceNodeId(actionSheetNode.id);
+          }}
+          onToggleRusty={() => {
+            setActionSheetNodeId(null);
+            onToggleRusty?.(actionSheetNode.id);
+          }}
+          onAddChild={() => {
+            setActionSheetNodeId(null);
+            onAddChildSkill?.(actionSheetNode.id);
+          }}
+          onDelete={() => {
+            setActionSheetNodeId(null);
+            onDeleteSkill?.(actionSheetNode.id);
+          }}
+        />
+      )}
+
+      {!isMobile && selectedNodeIds.length >= 2 && (
+        <div className="absolute bottom-20 left-1/2 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-xl border border-rpg-border bg-rpg-panel p-1.5 shadow-2xl">
+          <span className="px-1.5 text-[9px] font-bold text-rpg-text-dimmed">
+            {selectedNodeIds.length} selected
+          </span>
+          <button
+            onClick={() => onBulkAction?.("complete", selectedNodeIds)}
+            className="flex items-center gap-1 rounded-md border border-rpg-success/40 bg-rpg-success/10 px-2 py-1.5 text-[9px] font-bold text-rpg-success hover:bg-rpg-success/20"
+          >
+            <CheckCircle2 className="h-3 w-3" />
+            Complete All
+          </button>
+          <button
+            onClick={() => onBulkAction?.("rusty", selectedNodeIds)}
+            className="flex items-center gap-1 rounded-md border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1.5 text-[9px] font-bold text-rpg-warning hover:bg-rpg-warning/20"
+          >
+            <Flame className="h-3 w-3" />
+            Mark Rusty
+          </button>
+          <button
+            onClick={() =>
+              setChapterEditor({ selectedNodeIds })
+            }
+            className="flex items-center gap-1 rounded-md border border-rpg-accent/40 bg-rpg-accent/10 px-2 py-1.5 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/20"
+          >
+            <Layers className="h-3 w-3" />
+            Assign to Phase
+          </button>
+          <button
+            onClick={() => onBulkAction?.("align-row", selectedNodeIds)}
+            className="flex items-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed hover:text-rpg-text"
+          >
+            <LayoutGrid className="h-3 w-3" />
+            Align Row
+          </button>
+          <button
+            onClick={() => onBulkAction?.("align-col", selectedNodeIds)}
+            className="flex items-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed hover:text-rpg-text"
+          >
+            <LayoutGrid className="h-3 w-3 rotate-90" />
+            Align Column
+          </button>
+          <button
+            onClick={() => onBulkAction?.("delete", selectedNodeIds)}
+            className="flex items-center gap-1 rounded-md border border-red/35 bg-red/5 px-2 py-1.5 text-[9px] font-bold text-red-400 hover:bg-red/10"
+          >
+            <Trash2 className="h-3 w-3" />
+            Delete Selected
+          </button>
+        </div>
+      )}
+
+      {chapterEditor && (
+        <ChapterEditorModal
+          chapters={tree.chapters ?? []}
+          nodes={tree.nodes}
+          initialChapterId={chapterEditor.chapterId}
+          selectedNodeIds={chapterEditor.selectedNodeIds}
+          onSave={(chapter) => {
+            onSaveChapter?.(chapter);
+            setChapterEditor(null);
+          }}
+          onDelete={(chapterId) => {
+            onDeleteChapter?.(chapterId);
+            setChapterEditor(null);
+          }}
+          onSuggestPhases={onSuggestPhases}
+          onReplaceChapters={(chapters) => {
+            onReplaceChapters?.(chapters);
+            setChapterEditor(null);
+          }}
+          onClose={() => setChapterEditor(null)}
+        />
+      )}
 
       {toast && (
         <div className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-lg border border-rpg-warning/40 bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-warning shadow-2xl">

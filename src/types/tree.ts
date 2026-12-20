@@ -31,6 +31,7 @@ export interface SkillNode {
   reviewStage?: number;
   isBoss?: boolean;
   position?: { x: number; y: number };
+  pinnedReferenceId?: string;
 }
 
 export interface SkillEdge {
@@ -38,11 +39,19 @@ export interface SkillEdge {
   target: string;
 }
 
+export interface SkillChapter {
+  id: string;
+  title: string;
+  colorToken?: string;
+  nodeIds: string[];
+}
+
 export interface SkillTree {
   id: string;
   title: string;
   nodes: SkillNode[];
   edges: SkillEdge[];
+  chapters?: SkillChapter[];
   prestigeLevel?: number;
   mapPosition?: { x: number; y: number };
   nodePositions?: Record<string, { x: number; y: number }>;

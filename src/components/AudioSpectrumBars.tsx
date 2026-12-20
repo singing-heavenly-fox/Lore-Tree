@@ -24,72 +24,90 @@ export default function AudioSpectrumBars({
     const elements = container
       ? (Array.from(container.children) as HTMLElement[])
       : [];
+    const barCount = elements.length;
 
-    const reset = () => {
-      for (const element of elements) {
-        element.style.transform = "scaleY(0.18)";
+    const apply = (scales: number[]) => {
+      for (let index = 0; index < barCount; index += 1) {
+        const value = Math.min(1, Math.max(0.14, scales[index] ?? 0.18));
+        elements[index].style.transform = `scaleY(${value.toFixed(3)})`;
       }
     };
 
-    if (!active || !fxEnabled) {
-      reset();
+    if (!active || barCount === 0) {
+      apply(elements.map(() => 0.18));
       return;
     }
 
     const analyser = getSharedAnalyser();
-    if (!analyser) {
-      reset();
-      return;
-    }
-
-    const data = new Uint8Array(analyser.frequencyBinCount);
+    const data = analyser
+      ? new Uint8Array(analyser.frequencyBinCount)
+      : null;
+    const motionQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    const scales = new Array<number>(barCount).fill(0.18);
     let frame = 0;
     let lastDraw = 0;
+    let idlePhase = 0;
 
     const tick = (time: number) => {
       frame = 0;
-      if (document.hidden) return;
       if (time - lastDraw >= FRAME_INTERVAL_MS) {
         lastDraw = time;
-        analyser.getByteFrequencyData(data);
-        for (let index = 0; index < elements.length; index += 1) {
-          const start = 1 + index * 3;
-          const end = start + 4;
-          let sum = 0;
-          let count = 0;
-          for (let bin = start; bin < end && bin < data.length; bin += 1) {
-            sum += data[bin];
-            count += 1;
+        // Never stop the meter for FX/reduced-motion settings; just calm it.
+        const amplitude =
+          (fxEnabled ? 1 : 0.55) * (motionQuery?.matches ? 0.6 : 1);
+
+        let peak = 0;
+        if (analyser && data) {
+          analyser.getByteFrequencyData(data);
+          const binCount = data.length;
+          // Spread the bars across the low/mid bins with a log-ish curve.
+          // Study music is bass-heavy, so sampling only the high bins left
+          // the meter looking frozen.
+          const usable = Math.max(barCount, Math.floor(binCount * 0.45));
+          const span = Math.pow(2, barCount) - 1;
+          for (let index = 0; index < barCount; index += 1) {
+            const low = Math.floor(
+              ((Math.pow(2, index) - 1) / span) * usable
+            );
+            const high = Math.max(
+              low + 1,
+              Math.floor(((Math.pow(2, index + 1) - 1) / span) * usable)
+            );
+            let sum = 0;
+            let count = 0;
+            for (let bin = low; bin < high && bin < binCount; bin += 1) {
+              sum += data[bin];
+              count += 1;
+            }
+            const value = count > 0 ? sum / count : 0;
+            peak = Math.max(peak, value);
+            scales[index] = Math.max(0.18, Math.min(1, value / 150));
           }
-          const value = count > 0 ? sum / count : 0;
-          const scale = Math.min(1, Math.max(0.18, value / 190));
-          elements[index].style.transform = `scaleY(${scale.toFixed(3)})`;
         }
+
+        // No live signal: breathe gently so the meter never looks frozen
+        // while audio is supposedly active.
+        if (peak < 4) {
+          idlePhase += 0.16;
+          for (let index = 0; index < barCount; index += 1) {
+            scales[index] =
+              0.24 + 0.2 * (0.5 + 0.5 * Math.sin(idlePhase + index * 0.85));
+          }
+        }
+
+        apply(scales.map((value) => 0.18 + (value - 0.18) * amplitude));
       }
       frame = requestAnimationFrame(tick);
     };
 
-    const start = () => {
-      if (frame === 0) frame = requestAnimationFrame(tick);
-    };
-    const stop = () => {
-      if (frame !== 0) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      }
-    };
-    const handleVisibility = () => {
-      if (document.hidden) stop();
-      else start();
-    };
-
-    start();
-    document.addEventListener("visibilitychange", handleVisibility);
+    frame = requestAnimationFrame(tick);
 
     return () => {
-      stop();
-      document.removeEventListener("visibilitychange", handleVisibility);
-      reset();
+      if (frame !== 0) cancelAnimationFrame(frame);
+      apply(elements.map(() => 0.18));
     };
   }, [active, fxEnabled, bars]);
 

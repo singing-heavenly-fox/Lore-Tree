@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ListChecks,
   Lock,
   Map as MapIcon,
@@ -11,6 +12,7 @@ import {
   Search,
   Sparkles,
   Trophy,
+  Zap,
 } from "lucide-react";
 import type { SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
@@ -20,6 +22,8 @@ interface MobileQuestFeedProps {
   onOpenNode: (nodeId: string) => void;
   onNewTree: () => void;
   onShowMap: () => void;
+  onQuickReview?: () => void;
+  quickReviewCount?: number;
   realmBounty: number;
   realmBountyClaimed: boolean;
   realmComplete: boolean;
@@ -89,6 +93,8 @@ export default function MobileQuestFeed({
   onClaimRealmBounty,
   activeNodeId = null,
   activeNodeMinimized = false,
+  onQuickReview,
+  quickReviewCount = 0,
 }: MobileQuestFeedProps) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<SectionId, boolean>>({
@@ -126,7 +132,7 @@ export default function MobileQuestFeed({
   }, [tree.nodes, query]);
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-rpg-bg">
+    <div className="mobile-readable mobile-touch relative flex h-full min-h-0 flex-col bg-rpg-bg">
       <div className="shrink-0 space-y-2 border-b border-rpg-border bg-rpg-panel/80 px-3 py-2 backdrop-blur">
         <div className="flex items-center gap-2">
           <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
@@ -145,6 +151,26 @@ export default function MobileQuestFeed({
             {tree.nodes.length} skills
           </span>
         </div>
+
+        {onQuickReview && (
+          <button
+            onClick={onQuickReview}
+            className="flex w-full items-center gap-2 rounded-xl border border-rpg-accent/40 bg-rpg-accent/10 px-3 py-2 text-left transition hover:bg-rpg-accent/20"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/15 text-rpg-accent">
+              <Zap className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-bold text-rpg-text">
+                Quick Review
+              </span>
+              <span className="block truncate text-[10px] text-rpg-text-dimmed">
+                {quickReviewCount} pending · due leaves + rusty skills
+              </span>
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-rpg-accent" />
+          </button>
+        )}
 
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-rpg-text-dimmed" />
@@ -243,7 +269,7 @@ export default function MobileQuestFeed({
                         <button
                           key={node.id}
                           onClick={() => onOpenNode(node.id)}
-                          className={`flex min-h-[56px] w-full items-start gap-2 rounded-lg border p-2.5 text-left transition active:scale-[0.99] ${
+                          className={`content-auto-row flex min-h-[56px] w-full items-start gap-2 rounded-lg border p-2.5 text-left transition active:scale-[0.99] ${
                             isActive
                               ? "border-rpg-accent bg-rpg-accent/10 ring-1 ring-rpg-accent/50"
                               : "border-rpg-border/70 bg-rpg-panel/40 hover:border-rpg-accent/40"

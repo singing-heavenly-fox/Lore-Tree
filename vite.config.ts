@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { VitePWA } from "vite-plugin-pwa";
 
 const execFileAsync = promisify(execFile);
 
@@ -1003,6 +1004,89 @@ function youtubeMetaPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), youtubeMetaPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    youtubeMetaPlugin(),
+    VitePWA({
+      registerType: "autoUpdate",
+      injectRegister: "auto",
+      includeAssets: [
+        "favicon.svg",
+        "favicon-32.png",
+        "apple-touch-icon.png",
+        "icons.svg",
+      ],
+      manifest: {
+        id: "/",
+        name: "LoreTree",
+        short_name: "LoreTree",
+        description:
+          "A local-first, RPG-inspired skill-tree study app.",
+        start_url: "/",
+        scope: "/",
+        display: "standalone",
+        orientation: "any",
+        theme_color: "#0b0f19",
+        background_color: "#0b0f19",
+        icons: [
+          {
+            src: "/icon-192.png",
+            sizes: "192x192",
+            type: "image/png",
+            purpose: "any",
+          },
+          {
+            src: "/icon-512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "any",
+          },
+          {
+            src: "/icon-maskable-512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "maskable",
+          },
+          {
+            src: "/favicon.svg",
+            sizes: "any",
+            type: "image/svg+xml",
+            purpose: "any",
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: [
+          "**/*.{js,mjs,css,html,svg,png,ico,json,webmanifest,woff,woff2,ttf}",
+        ],
+        navigateFallback: "/index.html",
+        navigateFallbackDenylist: [/^\/api\//],
+        cleanupOutdatedCaches: true,
+        // External AI and YouTube responses are deliberately never cached.
+        runtimeCaching: [],
+      },
+      devOptions: { enabled: false },
+    }),
+  ],
+  build: {
+    rolldownOptions: {
+      output: {
+        manualChunks: (moduleId: string) => {
+          if (!moduleId.includes("node_modules")) return undefined;
+          if (moduleId.includes("@xyflow")) return "vendor-reactflow";
+          if (
+            moduleId.includes("@dagrejs") ||
+            moduleId.includes("node_modules/dagre")
+          ) {
+            return "vendor-layout";
+          }
+          if (moduleId.includes("lucide-react")) return "vendor-icons";
+          if (moduleId.includes("pdfjs-dist")) return "vendor-pdf";
+          return undefined;
+        },
+      },
+    },
+  },
   devtools: false,
 });

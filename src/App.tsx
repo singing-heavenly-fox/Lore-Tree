@@ -86,9 +86,7 @@ import { showFocusNotification } from "./utils/notifications";
 import { useAnimationPause } from "./hooks/useAnimationPause";
 import type { GenerationStats } from "./utils/aiGenerator";
 import type { ShopItemKind } from "./data/shopCatalog";
-import TreeCanvas from "./components/TreeCanvas";
-import TopBar from "./components/TopBar";
-import OpeningAnimation from "./components/OpeningAnimation";
+import TopBar from "./components/TopBar";import OpeningAnimation from "./components/OpeningAnimation";
 import ErrorBoundary from "./components/ErrorBoundary";
 import DailyLoginModal from "./components/DailyLoginModal";
 import { useIsMobile } from "./utils/useMediaQuery";
@@ -117,6 +115,7 @@ import {
 // Modals and the world map are only needed on demand, so keep them out of the
 // initial bundle.
 const NodeDrawer = lazy(() => import("./components/NodeDrawer"));
+const TreeCanvas = lazy(() => import("./components/TreeCanvas"));
 const MobileQuestFeed = lazy(
   () => import("./components/MobileQuestFeed")
 );
@@ -132,10 +131,19 @@ const GuidebookModal = lazy(() => import("./components/GuidebookModal"));
 const ReforgeGauntletModal = lazy(
   () => import("./components/ReforgeGauntletModal")
 );
+const QuickReviewModal = lazy(
+  () => import("./components/QuickReviewModal")
+);
 const RealmConqueredModal = lazy(
   () => import("./components/RealmConqueredModal")
 );
-import type { SkillEdge, SkillNode, SkillTree, UserProgress } from "./types/tree";
+import type {
+  SkillChapter,
+  SkillEdge,
+  SkillNode,
+  SkillTree,
+  UserProgress,
+} from "./types/tree";
 
 // Music is loaded on demand so the engine never ships in the initial bundle.
 let musicEnginePromise: Promise<typeof import("./utils/musicEngine")> | null =
@@ -154,7 +162,9 @@ const INITIAL_PROGRESS: UserProgress = {
 interface CanvasSnapshot {
   nodes: SkillNode[];
   edges: SkillEdge[];
+  chapters?: SkillChapter[];
   nodePositions?: Record<string, { x: number; y: number }>;
+  progress?: UserProgress;
 }
 
 interface CanvasHistoryEntry {
@@ -225,6 +235,22 @@ function ModalLoadingFallback({ label = "Opening…" }: { label?: string }) {
       <div className="flex items-center gap-2 rounded-xl border border-rpg-border bg-rpg-panel/95 px-4 py-3 text-[11px] font-bold text-rpg-text-dimmed shadow-2xl">
         <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-rpg-accent/30 border-t-rpg-accent motion-reduce:animate-none" />
         {label}
+      </div>
+    </div>
+  );
+}
+
+function CanvasSkeleton() {
+  return (
+    <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-rpg-bg">
+      <div className="absolute inset-0 opacity-40 [background-image:radial-gradient(var(--color-rpg-border)_1px,transparent_1px)] [background-size:24px_24px]" />
+      <div className="relative flex flex-col items-center gap-3 rounded-2xl border border-rpg-border bg-rpg-panel/85 px-6 py-5 shadow-xl">
+        <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+          <TreePine className="h-6 w-6" strokeWidth={1.7} />
+          <span className="absolute inset-0 rounded-2xl border border-rpg-accent/30 motion-safe:animate-ping" />
+        </div>
+        <p className="text-xs font-bold text-rpg-text">Preparing your canvas…</p>
+        <p className="text-[10px] text-rpg-text-dimmed">Loading the skill map</p>
       </div>
     </div>
   );
@@ -332,6 +358,7 @@ export default function App() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [guidebookOpen, setGuidebookOpen] = useState(false);
   const [gauntletOpen, setGauntletOpen] = useState(false);
+  const [quickReviewOpen, setQuickReviewOpen] = useState(false);
   const [dailyLoginOpen, setDailyLoginOpen] = useState(false);
   const [demoActive, setDemoActive] = useState(() => isDemoActive());
   const [demoBannerVisible, setDemoBannerVisible] = useState(() =>
@@ -415,13 +442,8 @@ export default function App() {
   const pendingWorkspaceRef = useRef<PersistedWorkspace | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const skipLocalMirrorRef = useRef(false);
+  const progressByTreeRef = useRef<ProgressMap>({});
   const canvasHistoryRef = useRef<Map<string, CanvasHistoryStack>>(new Map());
-  const focusSessionRef = useRef<{
-    treeId: string;
-    nodeId: string;
-    loggedMs: number;
-    running: boolean;
-  } | null>(null);
   const [historyAvailability, setHistoryAvailability] = useState<
     Record<string, { canUndo: boolean; canRedo: boolean }>
   >({});
@@ -439,14 +461,6 @@ export default function App() {
     library.trees[0] ??
     sampleTree;
 
-  const treeTitles = useMemo(
-    () =>
-      Object.fromEntries(
-        library.trees.map((tree) => [tree.id, tree.title])
-      ),
-    [library.trees]
-  );
-
   const dueLeafCount = useMemo(
     () =>
       activeTree.nodes.reduce(
@@ -458,12 +472,28 @@ export default function App() {
     [activeTree.nodes]
   );
 
+  const [progressByTree, setProgressByTree] = useState<ProgressMap>(() =>
+    loadProgressMap(activeTree.id)
+  );
+
   const snapshotActiveTree = useCallback(
-    (): CanvasSnapshot => ({
+    (includeProgress = false): CanvasSnapshot => ({
       nodes: activeTree.nodes.map((node) => ({ ...node })),
       edges: activeTree.edges.map((edge) => ({ ...edge })),
+      chapters: activeTree.chapters
+        ? activeTree.chapters.map((chapter) => ({
+            ...chapter,
+            nodeIds: [...chapter.nodeIds],
+          }))
+        : undefined,
       ...(activeTree.nodePositions
         ? { nodePositions: { ...activeTree.nodePositions } }
+        : {}),
+      ...(includeProgress
+        ? {
+            progress:
+              progressByTreeRef.current[activeTree.id] ?? INITIAL_PROGRESS,
+          }
         : {}),
     }),
     [activeTree]
@@ -481,12 +511,15 @@ export default function App() {
   }, []);
 
   const recordCanvasHistory = useCallback(
-    (label: string) => {
+    (label: string, includeProgress = false) => {
       const stack = canvasHistoryRef.current.get(activeTree.id) ?? {
         past: [],
         future: [],
       };
-      stack.past.push({ snapshot: snapshotActiveTree(), label });
+      stack.past.push({
+        snapshot: snapshotActiveTree(includeProgress),
+        label,
+      });
       if (stack.past.length > MAX_CANVAS_HISTORY) stack.past.shift();
       stack.future = [];
       canvasHistoryRef.current.set(activeTree.id, stack);
@@ -505,6 +538,12 @@ export default function App() {
                 ...treeItem,
                 nodes: snapshot.nodes.map((node) => ({ ...node })),
                 edges: snapshot.edges.map((edge) => ({ ...edge })),
+                chapters: snapshot.chapters
+                  ? snapshot.chapters.map((chapter) => ({
+                      ...chapter,
+                      nodeIds: [...chapter.nodeIds],
+                    }))
+                  : undefined,
                 nodePositions: snapshot.nodePositions
                   ? { ...snapshot.nodePositions }
                   : undefined,
@@ -512,6 +551,13 @@ export default function App() {
             : treeItem
         ),
       }));
+      if (snapshot.progress) {
+        const restoredProgress = snapshot.progress;
+        setProgressByTree((previous) => ({
+          ...previous,
+          [treeId]: restoredProgress,
+        }));
+      }
       setOpenNodes([]);
       setDrawerNodeId(null);
       setSkillEditor(null);
@@ -526,7 +572,7 @@ export default function App() {
     const entry = stack?.past.pop();
     if (!stack || !entry) return;
     stack.future.push({
-      snapshot: snapshotActiveTree(),
+      snapshot: snapshotActiveTree(entry.snapshot.progress !== undefined),
       label: entry.label,
     });
     canvasHistoryRef.current.set(activeTree.id, stack);
@@ -544,7 +590,10 @@ export default function App() {
     const stack = canvasHistoryRef.current.get(activeTree.id);
     const entry = stack?.future.pop();
     if (!stack || !entry) return;
-    stack.past.push({ snapshot: snapshotActiveTree(), label: entry.label });
+    stack.past.push({
+      snapshot: snapshotActiveTree(entry.snapshot.progress !== undefined),
+      label: entry.label,
+    });
     if (stack.past.length > MAX_CANVAS_HISTORY) stack.past.shift();
     canvasHistoryRef.current.set(activeTree.id, stack);
     applyCanvasSnapshot(activeTree.id, entry.snapshot);
@@ -587,12 +636,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [redoCanvas, undoCanvas]);
 
-  const [progressByTree, setProgressByTree] = useState<ProgressMap>(() =>
-    loadProgressMap(activeTree.id)
-  );
   const [resourceUrls, setResourceUrls] = useState<Record<string, string>>(
     () => seedResourceUrls(library.trees, loadResourceUrls())
   );
+
+  useEffect(() => {
+    progressByTreeRef.current = progressByTree;
+  }, [progressByTree]);
 
   const applyWorkspace = useCallback((workspace: PersistedWorkspace) => {
     const nextLibrary =
@@ -684,6 +734,7 @@ export default function App() {
       void import("./components/SkillEditorModal");
       void import("./components/RealmConqueredModal");
       void import("./components/ReforgeGauntletModal");
+      void import("./components/QuickReviewModal");
       void import("./components/MobileQuestFeed");
     }, 1200);
     return () => window.clearTimeout(timer);
@@ -819,6 +870,12 @@ export default function App() {
     const root = document.documentElement;
     root.dataset.theme = theme.id;
     root.dataset.themeMode = getThemeMode(theme);
+    const themeColor = theme.variables["--color-rpg-bg"];
+    if (themeColor) {
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.setAttribute("content", themeColor);
+    }
     for (const [name, value] of Object.entries(theme.variables)) {
       root.style.setProperty(name, value);
     }
@@ -1123,14 +1180,6 @@ export default function App() {
         timeSpentMs: (previous.timeSpentMs ?? 0) + delta,
       }));
       logStudyTime(activeTree.id, delta);
-      const session = focusSessionRef.current;
-      if (
-        session &&
-        session.treeId === activeTree.id &&
-        session.running
-      ) {
-        session.loggedMs += delta;
-      }
     };
 
     const tick = () => {
@@ -1144,8 +1193,14 @@ export default function App() {
 
     const interval = window.setInterval(tick, 1000);
     const handleVisibility = () => {
-      tick();
-      if (document.visibilityState === "hidden") flush();
+      const now = Date.now();
+      if (document.visibilityState === "hidden") {
+        flush();
+        last = now;
+        return;
+      }
+      // Returning to the tab must never count the hidden gap.
+      last = now;
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
@@ -1318,8 +1373,15 @@ export default function App() {
       title: activeTree.title,
       nodes: nodesWithStatus,
       edges: activeTree.edges,
+      chapters: activeTree.chapters,
     }),
-    [activeTree.id, activeTree.title, activeTree.edges, nodesWithStatus]
+    [
+      activeTree.id,
+      activeTree.title,
+      activeTree.edges,
+      activeTree.chapters,
+      nodesWithStatus,
+    ]
   );
 
   // Re-run Dagre only when the tree structure changes (not on progress changes)
@@ -1464,6 +1526,14 @@ export default function App() {
       });
     },
     [activeTree.nodes, updateProgress]
+  );
+
+  const handleToggleCompleteNode = useCallback(
+    (nodeId: string) => {
+      if (completedSet.has(nodeId)) handleUncompleteNode(nodeId);
+      else handleMarkComplete(nodeId);
+    },
+    [completedSet, handleMarkComplete, handleUncompleteNode]
   );
 
   const handleQuizPassed = useCallback(
@@ -1762,6 +1832,25 @@ export default function App() {
     [updateProgress]
   );
 
+  const handleSavePinnedReference = useCallback(
+    (nodeId: string, referenceId: string | null) => {
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                ...(referenceId
+                  ? { pinnedReferenceId: referenceId }
+                  : { pinnedReferenceId: undefined }),
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
   const handleAddLink = useCallback(
     (nodeId: string, link: string) => {
       updateProgress((previous) => ({
@@ -2033,22 +2122,6 @@ export default function App() {
         focusMinutes: quest.focusMinutes + safeMinutes,
       }));
 
-      // Credit only the part of the session that the visible-tab wall clock
-      // did not already log (for example time spent in another tab).
-      const session = focusSessionRef.current;
-      const alreadyLogged =
-        session &&
-        session.treeId === treeId &&
-        session.nodeId === nodeId
-          ? session.loggedMs
-          : 0;
-      const remainingMs = Math.max(
-        0,
-        safeMinutes * 60000 - alreadyLogged
-      );
-      if (remainingMs > 0) logStudyTime(treeId, remainingMs);
-      focusSessionRef.current = null;
-
       const targetTree = library.trees.find((item) => item.id === treeId);
       const targetNode = targetTree?.nodes.find((item) => item.id === nodeId);
       showFocusNotification(
@@ -2057,19 +2130,13 @@ export default function App() {
       );
       playTimerDone();
     },
-    [library.trees, logStudyTime, updateDailyQuest]
+    [library.trees, updateDailyQuest]
   );
 
   const handleFocusTimerStart = useCallback(
     (nodeId: string, minutes: number) => {
       const safeMinutes = Math.max(1, Math.floor(minutes));
       const now = Date.now();
-      focusSessionRef.current = {
-        treeId: activeTree.id,
-        nodeId,
-        loggedMs: 0,
-        running: true,
-      };
       setFocusTimer({
         nodeId,
         treeId: activeTree.id,
@@ -2085,7 +2152,6 @@ export default function App() {
   );
 
   const handleFocusTimerPause = useCallback(() => {
-    if (focusSessionRef.current) focusSessionRef.current.running = false;
     setFocusTimer((previous) => {
       if (!previous || !previous.isRunning) return previous;
       const now = Date.now();
@@ -2105,7 +2171,6 @@ export default function App() {
   }, []);
 
   const handleFocusTimerResume = useCallback(() => {
-    if (focusSessionRef.current) focusSessionRef.current.running = true;
     setFocusTimer((previous) =>
       previous
         ? syncFocusTimer({
@@ -2118,7 +2183,6 @@ export default function App() {
   }, []);
 
   const handleFocusTimerReset = useCallback(() => {
-    focusSessionRef.current = null;
     setFocusTimer(null);
   }, []);
 
@@ -2560,7 +2624,7 @@ export default function App() {
   );
 
   const performDeleteNode = useCallback((nodeId: string) => {
-    recordCanvasHistory("skill deleted");
+    recordCanvasHistory("skill deleted", true);
     updateActiveTree((tree) => ({
       ...tree,
       nodes: tree.nodes
@@ -3661,6 +3725,10 @@ export default function App() {
   const handleOpenChangelog = useCallback(() => setChangelogOpen(true), []);
   const handleOpenGuidebook = useCallback(() => setGuidebookOpen(true), []);
   const handleLaunchGauntlet = useCallback(() => setGauntletOpen(true), []);
+  const handleLaunchQuickReview = useCallback(
+    () => setQuickReviewOpen(true),
+    []
+  );
 
   const handleClaimDailyLogin = useCallback(() => {
     setDailyLoginOpen(false);
@@ -3698,6 +3766,39 @@ export default function App() {
     () => handlePrestigeTree(activeTree.id),
     [activeTree.id, handlePrestigeTree]
   );
+
+  const handleToggleRustyNode = useCallback(
+    (nodeId: string) => {
+      const target = tree.nodes.find((node) => node.id === nodeId);
+      if (!target) return;
+      const rusty = isNodeRusty(target);
+
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((node) =>
+          node.id !== nodeId
+            ? node
+            : rusty
+              ? {
+                  ...node,
+                  lastReviewedAt: Date.now(),
+                  reviewStage: Math.min(3, (node.reviewStage ?? 0) + 1),
+                }
+              : {
+                  ...node,
+                  lastReviewedAt: Date.now() - 9 * 24 * 60 * 60 * 1000,
+                  reviewStage: 0,
+                }
+        ),
+      }));
+      setAppToast({
+        tone: "info",
+        message: rusty ? "Review refreshed." : "Marked rusty for review.",
+      });
+    },
+    [tree.nodes, updateActiveTree]
+  );
+
   const handleGauntletComplete = useCallback(
     (passedNodeIds: string[]) => {
       setGauntletOpen(false);
@@ -3732,6 +3833,256 @@ export default function App() {
     },
     [updateActiveTree, updateDailyQuest]
   );
+
+  const handleQuickReviewGrade = useCallback(
+    (
+      nodeId: string,
+      cardId: string,
+      updates: {
+        intervalDays: number;
+        easeFactor: number;
+        repetitions: number;
+        nextReviewAt: number;
+      }
+    ) => {
+      handleUpdateRecallCard(nodeId, cardId, updates);
+    },
+    [handleUpdateRecallCard]
+  );
+
+  const handleQuickReviewRestore = useCallback(
+    (nodeId: string) => {
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                mastered: true,
+                lastReviewedAt: Date.now(),
+                reviewStage: Math.min(3, (node.reviewStage ?? 0) + 1),
+              }
+            : node
+        ),
+      }));
+    },
+    [updateActiveTree]
+  );
+
+  const handleQuickReviewFinish = useCallback(
+    (bonusXp: number) => {
+      setQuickReviewOpen(false);
+      if (bonusXp <= 0) return;
+      setProfile((previous) => addXpToProfile(previous, bonusXp));
+      setAppToast({
+        tone: "info",
+        message: `Quick Review complete · +${bonusXp} XP`,
+      });
+    },
+    []
+  );
+
+  const handleBulkCanvasAction = useCallback(
+    (
+      action: "complete" | "rusty" | "align-row" | "align-col" | "delete",
+      nodeIds: string[]
+    ) => {
+      const ids = new Set(
+        nodeIds.filter((id) => activeTree.nodes.some((node) => node.id === id))
+      );
+      if (ids.size === 0) return;
+
+      if (action === "complete") {
+        recordCanvasHistory("bulk complete", true);
+        const eligible = [...ids].filter((id) => {
+          if (completedSet.has(id)) return false;
+          const node = activeTree.nodes.find((item) => item.id === id);
+          return (
+            Boolean(node) &&
+            node!.prerequisites.every((prerequisite) =>
+              completedSet.has(prerequisite)
+            )
+          );
+        });
+        for (const id of eligible) handleMarkComplete(id);
+        return;
+      }
+
+      if (action === "rusty") {
+        recordCanvasHistory("bulk rusty");
+        updateActiveTree((current) => ({
+          ...current,
+          nodes: current.nodes.map((node) =>
+            ids.has(node.id)
+              ? {
+                  ...node,
+                  lastReviewedAt: Date.now() - 9 * 24 * 60 * 60 * 1000,
+                  reviewStage: 0,
+                }
+              : node
+          ),
+        }));
+        return;
+      }
+
+      if (action === "align-row" || action === "align-col") {
+        recordCanvasHistory(
+          action === "align-row" ? "align row" : "align column"
+        );
+        updateActiveTree((current) => {
+          const selected = current.nodes.filter(
+            (node) => ids.has(node.id) && node.position
+          );
+          if (selected.length < 2) return current;
+          const anchor = Math.round(
+            selected.reduce(
+              (sum, node) =>
+                sum +
+                (action === "align-row"
+                  ? (node.position?.y ?? 0)
+                  : (node.position?.x ?? 0)),
+              0
+            ) / selected.length
+          );
+          return {
+            ...current,
+            nodes: current.nodes.map((node) =>
+              ids.has(node.id) && node.position
+                ? {
+                    ...node,
+                    position:
+                      action === "align-row"
+                        ? { ...node.position, y: anchor }
+                        : { ...node.position, x: anchor },
+                  }
+                : node
+            ),
+          };
+        });
+        return;
+      }
+
+      if (
+        !window.confirm(
+          `Delete ${ids.size} selected skill(s)? Their notes and progress will also be removed from this tree.`
+        )
+      ) {
+        return;
+      }
+      recordCanvasHistory("bulk delete", true);
+      updateActiveTree((current) => ({
+        ...current,
+        nodes: current.nodes
+          .filter((node) => !ids.has(node.id))
+          .map((node) => ({
+            ...node,
+            prerequisites: node.prerequisites.filter(
+              (prerequisite) => !ids.has(prerequisite)
+            ),
+          })),
+        edges: current.edges.filter(
+          (edge) => !ids.has(edge.source) && !ids.has(edge.target)
+        ),
+        chapters: current.chapters?.map((chapter) => ({
+          ...chapter,
+          nodeIds: chapter.nodeIds.filter((id) => !ids.has(id)),
+        })),
+      }));
+      setProgressByTree((previous) => {
+        const current = previous[activeTree.id];
+        if (!current) return previous;
+        const notes = { ...current.notes };
+        const links = { ...current.links };
+        for (const id of ids) {
+          delete notes[id];
+          delete links[id];
+        }
+        return {
+          ...previous,
+          [activeTree.id]: {
+            ...current,
+            completed: current.completed.filter((id) => !ids.has(id)),
+            notes,
+            links,
+          },
+        };
+      });
+      setResourceUrls((previous) => {
+        const next = { ...previous };
+        for (const id of ids) delete next[`${activeTree.id}:${id}`];
+        return next;
+      });
+      setOpenNodes((previous) =>
+        previous.filter((entry) => !ids.has(entry.nodeId))
+      );
+      setDrawerNodeId((previous) =>
+        previous && ids.has(previous) ? null : previous
+      );
+    },
+    [
+      activeTree,
+      completedSet,
+      handleMarkComplete,
+      recordCanvasHistory,
+      updateActiveTree,
+    ]
+  );
+
+  const handleSaveChapter = useCallback(
+    (chapter: SkillChapter) => {
+      recordCanvasHistory("phase updated");
+      updateActiveTree((current) => {
+        const chapters = (current.chapters ?? []).map((existing) =>
+          existing.id === chapter.id
+            ? existing
+            : {
+                ...existing,
+                nodeIds: existing.nodeIds.filter(
+                  (id) => !chapter.nodeIds.includes(id)
+                ),
+              }
+        );
+        const index = chapters.findIndex(
+          (existing) => existing.id === chapter.id
+        );
+        if (index >= 0) chapters[index] = chapter;
+        else chapters.push(chapter);
+        return { ...current, chapters };
+      });
+    },
+    [recordCanvasHistory, updateActiveTree]
+  );
+
+  const handleDeleteChapter = useCallback(
+    (chapterId: string) => {
+      recordCanvasHistory("phase deleted");
+      updateActiveTree((current) => ({
+        ...current,
+        chapters: (current.chapters ?? []).filter(
+          (chapter) => chapter.id !== chapterId
+        ),
+      }));
+    },
+    [recordCanvasHistory, updateActiveTree]
+  );
+
+  const handleSuggestPhases = useCallback(async () => {
+    const { generateRecommendedPhases } = await import("./utils/aiGenerator");
+    return generateRecommendedPhases(activeTree);
+  }, [activeTree]);
+
+  const handleReplaceChapters = useCallback(
+    (chapters: SkillChapter[]) => {
+      recordCanvasHistory("phases generated");
+      updateActiveTree((current) => ({ ...current, chapters }));
+      setAppToast({
+        tone: "info",
+        message: `Applied ${chapters.length} phase(s).`,
+      });
+    },
+    [recordCanvasHistory, updateActiveTree]
+  );
+
   const handleClaimActiveRealmBounty = useCallback(() => {
     claimRealmBounty(activeTree.id, activeTree.title, activeTree.nodes.length);
   }, [
@@ -3750,6 +4101,7 @@ export default function App() {
     changelogOpen ||
     guidebookOpen ||
     gauntletOpen ||
+    quickReviewOpen ||
     dailyLoginOpen ||
     drawerNodeId !== null ||
     quizNodeId !== null ||
@@ -3764,7 +4116,7 @@ export default function App() {
 
   if (!isHydrated) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-rpg-bg text-rpg-text">
+      <div className="flex h-[100dvh] w-screen items-center justify-center bg-rpg-bg text-rpg-text md:h-screen">
         <div className="flex flex-col items-center gap-3 px-6 text-center">
           <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
             <TreePine className="h-7 w-7" strokeWidth={1.7} />
@@ -3780,7 +4132,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden">
+    <div className="h-[100dvh] w-screen bg-rpg-bg text-rpg-text flex flex-col overflow-hidden md:h-screen">
       {showOpening && <OpeningAnimation onComplete={handleOpeningComplete} />}
       <TopBar
         trees={library.trees}
@@ -3838,6 +4190,7 @@ export default function App() {
                 onDeleteRecallCard={handleDeleteRecallCard}
                 onClearNodeCards={handleClearNodeCards}
                 onLaunchGauntlet={handleLaunchGauntlet}
+                onQuickReview={handleLaunchQuickReview}
               />
             </Suspense>
           </ErrorBoundary>
@@ -3866,7 +4219,6 @@ export default function App() {
                 isOpen
                 onClose={() => setActiveMobileTab("skills")}
                 profile={profile}
-                treeTitles={treeTitles}
                 onOpenShop={handleOpenShopView}
                 onRestoreBackup={handleRestoreBackup}
                 onHardReset={handleHardReset}
@@ -3913,12 +4265,15 @@ export default function App() {
                   onClaimRealmBounty={handleClaimActiveRealmBounty}
                   activeNodeId={activeNodeId}
                   activeNodeMinimized={activeNodeMinimized}
+                  onQuickReview={handleLaunchQuickReview}
+                  quickReviewCount={dueLeafCount + rustyCount}
                 />
               </Suspense>
             </ErrorBoundary>
           ) : (
             <>
               <ErrorBoundary compact label="The skill canvas">
+              <Suspense fallback={<CanvasSkeleton />}>
               <TreeCanvas
                 tree={tree}
                 nodePositions={nodePositions}
@@ -3945,6 +4300,15 @@ export default function App() {
                 onNodeContextMenu={handleNodeContextMenu}
                 onCanvasInteract={handleCanvasInteract}
                 onLaunchGauntlet={handleLaunchGauntlet}
+                onToggleComplete={handleToggleCompleteNode}
+                onToggleRusty={handleToggleRustyNode}
+                onAddChildSkill={handleAddChildSkill}
+                onDeleteSkill={handleDeleteNode}
+                onBulkAction={handleBulkCanvasAction}
+                onSaveChapter={handleSaveChapter}
+                onDeleteChapter={handleDeleteChapter}
+                onSuggestPhases={handleSuggestPhases}
+                onReplaceChapters={handleReplaceChapters}
                 canUndo={historyAvailability[activeTree.id]?.canUndo ?? false}
                 canRedo={historyAvailability[activeTree.id]?.canRedo ?? false}
                 onUndo={undoCanvas}
@@ -3966,6 +4330,7 @@ export default function App() {
                   progress.completed[progress.completed.length - 1] ?? null
                 }
               />
+              </Suspense>
               </ErrorBoundary>
               <button
                 onClick={handleAddSkill}
@@ -4421,6 +4786,7 @@ export default function App() {
               onSaveNotes={(notes) => {
                 if (drawerNodeId) handleSaveNotes(drawerNodeId, notes);
               }}
+              onSavePinnedReference={handleSavePinnedReference}
               onAddLink={(link) => {
                 if (drawerNodeId) handleAddLink(drawerNodeId, link);
               }}
@@ -4606,6 +4972,7 @@ export default function App() {
           onDeleteRecallCard={handleDeleteRecallCard}
           onClearNodeCards={handleClearNodeCards}
           onLaunchGauntlet={handleLaunchGauntlet}
+          onQuickReview={handleLaunchQuickReview}
         />
       )}
 
@@ -4628,7 +4995,6 @@ export default function App() {
             isOpen={profileOpen}
             onClose={() => setProfileOpen(false)}
             profile={profile}
-            treeTitles={treeTitles}
             onOpenShop={() => {
               setProfileOpen(false);
               setShopOpen(true);
@@ -4677,6 +5043,16 @@ export default function App() {
             nodes={rustyNodes}
             onClose={() => setGauntletOpen(false)}
             onComplete={handleGauntletComplete}
+          />
+        )}
+
+        {quickReviewOpen && (
+          <QuickReviewModal
+            tree={tree}
+            onClose={() => setQuickReviewOpen(false)}
+            onGradeLeaf={handleQuickReviewGrade}
+            onRestoreRusty={handleQuickReviewRestore}
+            onFinish={handleQuickReviewFinish}
           />
         )}
 

@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronRight,
   Download,
   ExternalLink,
   FileText,
@@ -18,6 +19,7 @@ import {
   Timer,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import type { SkillTree } from "../types/tree";
 import { isNodeRusty, getDecayForecast } from "../utils/review";
@@ -89,6 +91,7 @@ interface LorebookModalProps {
   onDeleteRecallCard: (nodeId: string, cardId: string) => void;
   onClearNodeCards: (nodeId: string) => void;
   onLaunchGauntlet?: () => void;
+  onQuickReview?: () => void;
 }
 
 function buildDeck(tree: SkillTree, filter: CramFilter): CramCard[] {
@@ -184,6 +187,7 @@ export default function LorebookModal({
   onDeleteRecallCard,
   onClearNodeCards,
   onLaunchGauntlet,
+  onQuickReview,
 }: LorebookModalProps) {
   const [activeTab, setActiveTab] = useState<LorebookTab>("notes");
 
@@ -674,7 +678,7 @@ export default function LorebookModal({
   }
 
   const card = (
-      <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
+      <div className={embedded ? "mobile-readable sheet-scroll flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "mobile-readable sheet-scroll relative w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-w-none max-md:rounded-none max-md:border-0"}>
         <div className="relative isolate flex shrink-0 items-center justify-between gap-3 overflow-hidden border-b border-rpg-border px-4 py-3 sm:px-6">
           <GeometricPatternLayer
             variant="low-poly-facets"
@@ -738,6 +742,26 @@ export default function LorebookModal({
             )}
           </div>
         </div>
+
+        {onQuickReview && (
+          <button
+            onClick={onQuickReview}
+            className="flex shrink-0 items-center gap-2 border-b border-rpg-border bg-rpg-accent/5 px-4 py-2 text-left transition hover:bg-rpg-accent/10 sm:px-6 md:hidden"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent">
+              <Zap className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-bold text-rpg-text">
+                Quick Review
+              </span>
+              <span className="block truncate text-[10px] text-rpg-text-dimmed">
+                {dueLeafCount + rustyCount} pending · due leaves + rusty skills
+              </span>
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-rpg-accent" />
+          </button>
+        )}
 
         {activeTab === "notes" ? (
           <div className="flex flex-1 min-h-0 flex-col">
@@ -862,7 +886,7 @@ export default function LorebookModal({
                       .map((node) => (
                         <article
                           key={node.id}
-                          className="rounded-xl border border-rpg-border bg-rpg-panel/40 p-4"
+                          className="content-auto-note rounded-xl border border-rpg-border bg-rpg-panel/40 p-4"
                         >
                           <h4 className="text-xs font-bold text-rpg-accent mb-2">
                             {node.title}
@@ -1039,6 +1063,8 @@ export default function LorebookModal({
                             onTimestampClick={(seconds) =>
                               onJumpToTimestamp(selectedNode.id, seconds)
                             }
+                            cacheKey={selectedNode.id}
+                            debounceMs={150}
                             className="min-h-[320px] p-4"
                           />
                         ) : (

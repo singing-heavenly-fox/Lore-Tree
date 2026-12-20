@@ -11,7 +11,6 @@ import {
 
 interface ActivityHeatmapProps {
   profile: Profile;
-  treeTitles?: Record<string, string>;
 }
 
 const WEEKS = 16;
@@ -60,10 +59,7 @@ function formatDay(key: string): string {
   });
 }
 
-export default function ActivityHeatmap({
-  profile,
-  treeTitles = {},
-}: ActivityHeatmapProps) {
+export default function ActivityHeatmap({ profile }: ActivityHeatmapProps) {
   const dailyActivity = useMemo(
     () => profile.dailyActivity ?? {},
     [profile.dailyActivity]
@@ -117,9 +113,6 @@ export default function ActivityHeatmap({
 
   const selectedLog = selectedDay ? studyLog[selectedDay] : undefined;
   const selectedXp = selectedDay ? (dailyActivity[selectedDay] ?? 0) : 0;
-  const selectedTrees = Object.entries(selectedLog?.treeMinutes ?? {})
-    .sort(([, a], [, b]) => b - a)
-    .slice(0, 4);
 
   return (
     <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
@@ -178,20 +171,11 @@ export default function ActivityHeatmap({
                 value <= 0 ? 0 : Math.min(4, Math.ceil((value / maxValue) * 4));
               const log = studyLog[key];
               const xp = dailyActivity[key] ?? 0;
-              const treeSummary = Object.entries(log?.treeMinutes ?? {})
-                .sort(([, a], [, b]) => b - a)
-                .slice(0, 2)
-                .map(
-                  ([treeId, minutes]) =>
-                    `${treeTitles[treeId] ?? treeId} ${Math.round(minutes)}m`
-                )
-                .join(" · ");
               const tooltip = [
                 formatDay(key),
                 `${Math.round(log?.minutes ?? 0)}m studied`,
                 `${log?.skills ?? 0} skill${(log?.skills ?? 0) === 1 ? "" : "s"}`,
                 log?.reviews ? `${log.reviews} reviews` : "",
-                treeSummary,
                 !log && xp ? `${xp} XP` : "",
               ]
                 .filter(Boolean)
@@ -208,7 +192,7 @@ export default function ActivityHeatmap({
                       previous === key ? null : key
                     )
                   }
-                  className={`h-3 w-3 rounded-[3px] transition-transform hover:scale-125 ${
+                  className={`touch-compact h-3 w-3 rounded-[3px] transition-transform hover:scale-125 ${
                     selectedDay === key
                       ? "outline outline-1 outline-offset-1 outline-[color:var(--accent-primary)]"
                       : ""
@@ -233,16 +217,6 @@ export default function ActivityHeatmap({
               ? ` · ${selectedLog.reviews} reviews`
               : ""}
             {!selectedLog && selectedXp ? ` · ${selectedXp} XP` : ""}
-            {selectedTrees.length > 0 && (
-              <span className="mt-1 block text-[10px] text-rpg-text-dimmed">
-                {selectedTrees
-                  .map(
-                    ([treeId, minutes]) =>
-                      `${treeTitles[treeId] ?? treeId} ${Math.round(minutes)}m`
-                  )
-                  .join(" · ")}
-              </span>
-            )}
           </span>
         ) : (
           <span>Tap or hover a day for details.</span>

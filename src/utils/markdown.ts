@@ -488,3 +488,25 @@ export function stripNoteFormatting(source: string): string {
     .replace(/^\s*>\s?/gm, "")
     .trim();
 }
+
+// Bounded cache so unchanged notes are never re-parsed when a panel reopens.
+const MARKDOWN_CACHE_LIMIT = 40;
+const markdownCache = new Map<string, string>();
+
+export function renderMarkdownCached(scope: string, source: string): string {
+  const key = `${scope}\u0000${source}`;
+  const cached = markdownCache.get(key);
+  if (cached !== undefined) {
+    markdownCache.delete(key);
+    markdownCache.set(key, cached);
+    return cached;
+  }
+
+  const html = renderMarkdown(source);
+  markdownCache.set(key, html);
+  if (markdownCache.size > MARKDOWN_CACHE_LIMIT) {
+    const oldest = markdownCache.keys().next().value;
+    if (oldest !== undefined) markdownCache.delete(oldest);
+  }
+  return html;
+}

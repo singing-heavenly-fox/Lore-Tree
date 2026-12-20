@@ -6,20 +6,31 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
 
 export async function extractPdfText(file: File): Promise<string> {
   const data = new Uint8Array(await file.arrayBuffer());
-  const pdf = await pdfjs.getDocument({ data }).promise;
+  const loadingTask = pdfjs.getDocument({ data });
   const pages: string[] = [];
 
-  for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-    const page = await pdf.getPage(pageNumber);
-    const content = await page.getTextContent();
-    const text = content.items
-      .map((item) => ("str" in item ? item.str : ""))
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
+  try {
+    const pdf = await loadingTask.promise;
 
-    if (text) pages.push(text);
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+      try {
+        const content = await page.getTextContent();
+        const text = content.items
+          .map((item) => ("str" in item ? item.str : ""))
+          .join(" ")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        if (text) pages.push(text);
+      } finally {
+        page.cleanup();
+      }
+    }
+
+    return pages.join("\n\n").trim();
+  } finally {
+    // Releases worker/document buffers even when extraction throws.
+    await loadingTask.destroy();
   }
-
-  return pages.join("\n\n").trim();
 }

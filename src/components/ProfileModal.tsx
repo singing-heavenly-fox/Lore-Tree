@@ -39,7 +39,6 @@ interface ProfileModalProps {
   dailyChestReady: boolean;
   onClaimDailyChest: () => void;
   onClaimDailyLogin: () => void;
-  treeTitles?: Record<string, string>;
 }
 
 function QuestRow({
@@ -94,7 +93,6 @@ export default function ProfileModal({
   dailyChestReady,
   onClaimDailyChest,
   onClaimDailyLogin,
-  treeTitles,
 }: ProfileModalProps) {
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const [restoreStatus, setRestoreStatus] = useState<{
@@ -142,7 +140,7 @@ export default function ProfileModal({
   };
 
   const card = (
-      <div className={embedded ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "relative w-full max-w-3xl h-[86vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0"}>
+      <div className={embedded ? "mobile-readable mobile-touch flex h-full min-h-0 w-full flex-col overflow-hidden bg-rpg-panel" : "mobile-readable mobile-touch relative w-full max-w-3xl h-[86vh] max-h-[880px] flex flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel shadow-2xl max-md:h-[100dvh] max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0"}>
         <div className="relative isolate flex shrink-0 items-center justify-between gap-3 overflow-hidden border-b border-rpg-border px-4 py-3 sm:px-6">
           <GeometricPatternLayer
             variant="low-poly-facets"
@@ -319,7 +317,7 @@ export default function ProfileModal({
             </button>
           </div>
 
-          <ActivityHeatmap profile={profile} treeTitles={treeTitles} />
+          <ActivityHeatmap profile={profile} />
 
           <DailyLoginCard profile={profile} onClaim={onClaimDailyLogin} />
 
