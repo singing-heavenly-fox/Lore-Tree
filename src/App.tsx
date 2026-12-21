@@ -4367,14 +4367,6 @@ export default function App() {
               />
               </Suspense>
               </ErrorBoundary>
-              <button
-                onClick={handleAddSkill}
-                className="absolute left-3 top-28 z-10 hidden items-center gap-1.5 rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 px-3 py-2 text-[11px] font-semibold text-rpg-accent shadow-lg backdrop-blur transition hover:border-rpg-accent/60 hover:bg-rpg-accent/15 md:flex"
-              >
-                <Plus className="h-4 w-4" />
-                Add Skill
-              </button>
-
             </>
           )}
         </div>

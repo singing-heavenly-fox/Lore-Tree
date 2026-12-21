@@ -224,14 +224,25 @@ function PhaseMenu({
   onSelect,
   onManage,
   className = "",
+  onOpenChange,
 }: {
   chapters: SkillChapter[];
   value: PhaseFilter;
   onSelect: (next: PhaseFilter) => void;
   onManage: () => void;
   className?: string;
+  onOpenChange?: (open: boolean, height: number) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!onOpenChange) return;
+    onOpenChange(
+      open,
+      open ? (menuRef.current?.getBoundingClientRect().height ?? 0) : 0
+    );
+  }, [open, onOpenChange]);
   const active = value.startsWith("phase:")
     ? chapters.find((chapter) => chapter.id === value.slice(6))
     : undefined;
@@ -267,6 +278,7 @@ function PhaseMenu({
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div
+            ref={menuRef}
             role="listbox"
             aria-label="Phase selector"
             className="dropdown-pop absolute left-0 top-full z-50 mt-1 max-h-[280px] w-[220px] overflow-y-auto rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl"
@@ -343,14 +355,17 @@ function FilterDropdown({
   onChange,
   className = "",
   menuClassName = "",
+  onOpenChange,
 }: {
   value: NodeFilter;
   options: { id: NodeFilter; label: string }[];
   onChange: (next: NodeFilter) => void;
   className?: string;
   menuClassName?: string;
+  onOpenChange?: (open: boolean, height: number) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const current = options.find((filter) => filter.id === value) ?? options[0];
 
   useEffect(() => {
@@ -361,6 +376,14 @@ function FilterDropdown({
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
   }, [open]);
+
+  useEffect(() => {
+    if (!onOpenChange) return;
+    onOpenChange(
+      open,
+      open ? (menuRef.current?.getBoundingClientRect().height ?? 0) : 0
+    );
+  }, [open, onOpenChange]);
 
   return (
     <div className={`relative ${className}`}>
@@ -386,6 +409,7 @@ function FilterDropdown({
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div
+            ref={menuRef}
             role="listbox"
             aria-label="Filter skills"
             className={`dropdown-pop absolute left-0 top-full z-50 mt-1 max-h-[280px] min-w-[168px] overflow-y-auto rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl ${menuClassName}`}
@@ -876,6 +900,16 @@ function TreeCanvasInner({
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [mapToolsOpen, setMapToolsOpen] = useState(false);
+  const [mapToolsTab, setMapToolsTab] = useState<"navigate" | "display">(
+    "navigate"
+  );
+  const [openMenuHeight, setOpenMenuHeight] = useState(0);
+  const handleMenuOpenChange = useCallback(
+    (open: boolean, height: number) => {
+      setOpenMenuHeight(open ? height : 0);
+    },
+    []
+  );
   const [nodesLocked, setNodesLocked] = useState(false);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [chapterEditor, setChapterEditor] = useState<{
@@ -965,8 +999,10 @@ function TreeCanvasInner({
         height: Math.min(radarBaseSize.height, 260),
       }
     : radarBaseSize;
+  // Must match the top-right Panel's top margin (max-md:!mt-28 = 112px) or the
+  // MiniMap body paints over its own header controls.
   const minimapOffsetTop =
-    (isMobile ? 64 : 12) + minimapHeaderHeight + 1;
+    (isMobile ? 112 : 12) + minimapHeaderHeight + 1;
   const outlineSize = minimapExpanded
     ? { width: 320, height: 460 }
     : { width: 260, height: 300 };
@@ -2015,35 +2051,14 @@ function TreeCanvasInner({
           style={{ background: "transparent" }}
         >
           <Panel
-            position="top-center"
-            className="!m-3 hidden w-[min(760px,calc(100vw-2rem))] md:block"
+            position="top-left"
+            className="!m-3 hidden max-w-[calc(100vw-1.5rem)] md:block"
           >
             <div
-              className={`relative flex w-full flex-col items-center ${
+              className={`relative flex w-full flex-col items-start ${
                 controlsOpen ? "gap-2" : "gap-0"
               }`}
             >
-              {soundscapePrefs &&
-                onChangeSoundscapePrefs &&
-                onToggleSoundscape && (
-                  <div className="absolute right-full top-1/2 mr-2 -translate-y-1/2">
-                    <SoundscapeControl
-                      prefs={soundscapePrefs}
-                      onChange={onChangeSoundscapePrefs}
-                      active={soundscapeActive}
-                      onToggle={onToggleSoundscape}
-                      musicTracks={MUSIC_TRACKS}
-                      ownedMusicTracks={ownedMusicTracks}
-                      equippedMusicTrack={equippedMusicTrack}
-                      musicPlaying={musicPlaying}
-                      onToggleMusic={onToggleMusic}
-                      onSelectMusicTrack={onSelectMusicTrack}
-                      onMusicVolumeChange={onMusicVolumeChange}
-                      onUnlockMusic={onUnlockMusic}
-                      fxEnabled={fxEnabled}
-                    />
-                  </div>
-                )}
               <div
                 className={`grid w-full transition-all duration-300 ease-out ${
                   controlsOpen
@@ -2052,12 +2067,13 @@ function TreeCanvasInner({
                 }`}
               >
                 <div className={controlsOpen ? "overflow-visible" : "overflow-hidden"}>
-                  <div className="rounded-2xl border border-rpg-border bg-rpg-panel/90 p-2 shadow-2xl flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="flex flex-col gap-2 rounded-2xl border border-rpg-border bg-rpg-panel/90 p-2 shadow-2xl sm:flex-row sm:flex-wrap sm:items-center">
               <div className="flex items-center gap-1">
                 <FilterDropdown
                   value={activeFilter}
                   options={filterOptions}
                   onChange={setActiveFilter}
+                  onOpenChange={handleMenuOpenChange}
                 />
                 {activeFilter === "rusty" &&
                   rustyNodeCount >= 2 &&
@@ -2077,11 +2093,12 @@ function TreeCanvasInner({
                   onManage={() =>
                     setChapterEditor({ selectedNodeIds: [] })
                   }
+                  onOpenChange={handleMenuOpenChange}
                 />
               </div>
 
               <div className="flex items-center gap-2 sm:ml-auto">
-                <div className="relative flex-1 sm:w-[260px]">
+                <div className="relative min-w-0 flex-1 sm:w-[200px] sm:flex-none">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-rpg-text-dimmed" />
                 <input
                   ref={searchRef}
@@ -2187,6 +2204,27 @@ function TreeCanvasInner({
                   {canvasTextureLabel}
                 </button>
 
+                {soundscapePrefs &&
+                  onChangeSoundscapePrefs &&
+                  onToggleSoundscape && (
+                    <div className="shrink-0">
+                      <SoundscapeControl
+                        prefs={soundscapePrefs}
+                        onChange={onChangeSoundscapePrefs}
+                        active={soundscapeActive}
+                        onToggle={onToggleSoundscape}
+                        musicTracks={MUSIC_TRACKS}
+                        ownedMusicTracks={ownedMusicTracks}
+                        equippedMusicTrack={equippedMusicTrack}
+                        musicPlaying={musicPlaying}
+                        onToggleMusic={onToggleMusic}
+                        onSelectMusicTrack={onSelectMusicTrack}
+                        onMusicVolumeChange={onMusicVolumeChange}
+                        onUnlockMusic={onUnlockMusic}
+                        fxEnabled={fxEnabled}
+                      />
+                    </div>
+                  )}
                 <button
                   onClick={() => setControlsOpen(false)}
                   title="Hide controls"
@@ -2198,6 +2236,16 @@ function TreeCanvasInner({
               </div>
                   </div>
                 </div>
+                <button
+                  onClick={() => onAddSkill?.()}
+                  style={{
+                    marginTop: openMenuHeight > 0 ? openMenuHeight + 4 : 8,
+                  }}
+                  className="inline-flex w-fit items-center gap-1.5 self-start rounded-xl border border-rpg-accent/40 bg-rpg-panel/90 px-3 py-2 text-[11px] font-semibold text-rpg-accent shadow-lg transition-[margin,background-color] duration-150 hover:border-rpg-accent/60 hover:bg-rpg-accent/15"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add Skill
+                </button>
               </div>
               {!controlsOpen && (
                 <button
@@ -2214,7 +2262,7 @@ function TreeCanvasInner({
 
           <Panel
             position="top-center"
-            className="!m-2 w-[calc(100%-1rem)] md:hidden"
+            className="!m-2 w-[calc(100%-1rem)] !z-40 md:hidden"
           >
             <div className="rounded-xl border border-rpg-border bg-rpg-panel/95 px-2 py-1.5 shadow-xl">
               <div className="flex items-center justify-between gap-2">
@@ -2284,7 +2332,40 @@ function TreeCanvasInner({
                       <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rpg-accent shadow-[0_0_8px_var(--color-rpg-accent-glow)]" />
                     )}
                   </button>
+                  <button
+                    onClick={toggleFx}
+                    aria-label="Toggle effects"
+                    title="Effects"
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+                      fxEnabled
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed hover:text-rpg-text"
+                    }`}
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                  </button>
                 </div>
+              </div>
+
+              <div className="mt-1.5 flex items-center gap-1.5 border-t border-rpg-border/70 pt-1.5">
+                <div className="min-w-0 flex-1">
+                  <PhaseMenu
+                    chapters={tree.chapters ?? []}
+                    value={activePhaseFilter}
+                    onSelect={setActivePhaseFilter}
+                    onManage={() =>
+                      setChapterEditor({ selectedNodeIds: [] })
+                    }
+                  />
+                </div>
+                <button
+                  onClick={() => setChapterEditor({ selectedNodeIds: [] })}
+                  aria-label="Manage phases"
+                  title="Manage phases"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed transition hover:border-rpg-accent/40 hover:text-rpg-text"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
               </div>
 
               <div
@@ -2480,7 +2561,7 @@ function TreeCanvasInner({
           </Panel>
           <Panel
             position="top-right"
-            className="!m-3 flex flex-col items-end gap-1 max-md:!mt-16 !z-20"
+            className="!m-3 flex flex-col items-end gap-1 max-md:!mt-28 !z-20"
           >
             {minimapPrefs.visibility === "hidden" ? (
               <button
@@ -2872,7 +2953,7 @@ function TreeCanvasInner({
         </ReactFlow>
       </div>
 
-      <div className="pointer-events-none fixed bottom-[calc(56px+env(safe-area-inset-bottom)+14px)] left-3 z-20 flex items-center gap-1 md:hidden">
+      <div className="pointer-events-none fixed bottom-[calc(56px+env(safe-area-inset-bottom)+14px)] left-3 z-50 flex items-center gap-1 md:hidden">
         <div className="relative flex items-center gap-0.5 rounded-xl border border-rpg-border bg-rpg-panel/95 p-0.5 shadow-xl">
           <button
             onClick={() => void fitView({ padding: 0.2, duration: 400 })}
@@ -2902,7 +2983,32 @@ function TreeCanvasInner({
                 onClick={() => setMapToolsOpen(false)}
               />
               <div className="mobile-readable pointer-events-auto absolute bottom-full left-0 z-[65] mb-2 w-[264px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-rpg-border bg-rpg-panel p-2 shadow-2xl">
-                <div className="text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
+                  <button
+                    onClick={() => setMapToolsTab("navigate")}
+                    className={`flex-1 rounded-md px-2 py-1 text-[8px] font-bold uppercase tracking-wider transition ${
+                      mapToolsTab === "navigate"
+                        ? "bg-rpg-accent/15 text-rpg-accent"
+                        : "text-rpg-text-dimmed"
+                    }`}
+                  >
+                    Navigate
+                  </button>
+                  <button
+                    onClick={() => setMapToolsTab("display")}
+                    className={`flex-1 rounded-md px-2 py-1 text-[8px] font-bold uppercase tracking-wider transition ${
+                      mapToolsTab === "display"
+                        ? "bg-rpg-accent/15 text-rpg-accent"
+                        : "text-rpg-text-dimmed"
+                    }`}
+                  >
+                    Display
+                  </button>
+                </div>
+
+                {mapToolsTab === "navigate" ? (
+                  <>
+                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                   Quick Jump
                 </div>
                 <div className="mt-1 flex gap-1">
@@ -2959,21 +3065,13 @@ function TreeCanvasInner({
                     </button>
                   ))}
                 </div>
-
+                  </>
+                ) : (
+                  <>
                 <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                   Canvas
                 </div>
                 <div className="mt-1 flex gap-1">
-                  <button
-                    onClick={toggleFx}
-                    className={`flex-1 rounded-md border px-1 py-1.5 text-[8px] font-bold ${
-                      fxEnabled
-                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
-                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
-                    }`}
-                  >
-                    FX: {fxEnabled ? "ON" : "OFF"}
-                  </button>
                   <button
                     onClick={() => setNodesLocked((locked) => !locked)}
                     className={`flex-1 rounded-md border px-1 py-1.5 text-[8px] font-bold ${
@@ -3006,41 +3104,6 @@ function TreeCanvasInner({
                 </div>
 
                 <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                  History
-                </div>
-                <div className="mt-1 grid grid-cols-2 gap-1">
-                  <button
-                    onClick={onUndo}
-                    disabled={!canUndo || !onUndo}
-                    className="flex items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1 py-1.5 text-[8px] font-bold text-rpg-text-dimmed disabled:opacity-30"
-                  >
-                    <Undo2 className="h-3 w-3" />
-                    Undo
-                  </button>
-                  <button
-                    onClick={onRedo}
-                    disabled={!canRedo || !onRedo}
-                    className="flex items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-1 py-1.5 text-[8px] font-bold text-rpg-text-dimmed disabled:opacity-30"
-                  >
-                    <Redo2 className="h-3 w-3" />
-                    Redo
-                  </button>
-                </div>
-
-                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                  Phases
-                </div>
-                <PhaseMenu
-                  chapters={tree.chapters ?? []}
-                  value={activePhaseFilter}
-                  onSelect={setActivePhaseFilter}
-                  onManage={() =>
-                    setChapterEditor({ selectedNodeIds: [] })
-                  }
-                  className="mt-1"
-                />
-
-                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
                   Trace &amp; Fog
                 </div>
                 <div className="mt-1 grid grid-cols-2 gap-1">
@@ -3069,10 +3132,33 @@ function TreeCanvasInner({
                     Fog {fogOfWarEnabled ? "ON" : "OFF"}
                   </button>
                 </div>
+                  </>
+                )}
               </div>
             </>
           )}
         </div>
+      </div>
+
+      <div className="pointer-events-auto fixed bottom-[calc(56px+env(safe-area-inset-bottom)+74px)] right-3 z-20 flex flex-col gap-2 md:hidden">
+        <button
+          onClick={onUndo}
+          disabled={!canUndo || !onUndo}
+          aria-label="Undo"
+          title="Undo"
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-rpg-border bg-rpg-panel/95 text-rpg-text-dimmed shadow-xl transition active:scale-95 disabled:opacity-30"
+        >
+          <Undo2 className="h-4 w-4" />
+        </button>
+        <button
+          onClick={onRedo}
+          disabled={!canRedo || !onRedo}
+          aria-label="Redo"
+          title="Redo"
+          className="flex h-9 w-9 items-center justify-center rounded-full border border-rpg-border bg-rpg-panel/95 text-rpg-text-dimmed shadow-xl transition active:scale-95 disabled:opacity-30"
+        >
+          <Redo2 className="h-4 w-4" />
+        </button>
       </div>
 
       <button
