@@ -3,10 +3,12 @@ import { useRef, useState, type ChangeEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  Cloud,
   Coins,
   Crown,
   Download,
   Gem,
+  Loader2,
   Shield,
   Sparkles,
   Trophy,
@@ -26,6 +28,7 @@ import {
   XP_PER_LEVEL,
 } from "../utils/profile";
 import { SIGIL_ITEMS, TITLE_ITEMS } from "../data/shopCatalog";
+import type { SyncConfig } from "../utils/gistSync";
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -42,6 +45,13 @@ interface ProfileModalProps {
   backupRecommended?: boolean;
   onDownloadBackup?: () => void;
   onDismissBackupNudge?: () => void;
+  syncConfig?: SyncConfig;
+  onSaveSyncConfig?: (config: SyncConfig) => void;
+  onPushCloud?: (
+    token: string,
+    gistId: string
+  ) => Promise<{ message: string; gistId?: string }>;
+  onPullCloud?: (token: string, gistId: string) => Promise<string>;
 }
 
 function QuestRow({
@@ -99,7 +109,19 @@ export default function ProfileModal({
   backupRecommended = false,
   onDownloadBackup,
   onDismissBackupNudge,
+  syncConfig,
+  onSaveSyncConfig,
+  onPushCloud,
+  onPullCloud,
 }: ProfileModalProps) {
+  const [githubToken, setGithubToken] = useState(
+    syncConfig?.githubToken ?? ""
+  );
+  const [gistId, setGistId] = useState(syncConfig?.gistId ?? "");
+  const [syncBusy, setSyncBusy] = useState<"push" | "pull" | null>(null);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncGuideOpen, setSyncGuideOpen] = useState(false);
+
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const [restoreStatus, setRestoreStatus] = useState<{
     tone: "success" | "error";
@@ -108,6 +130,37 @@ export default function ProfileModal({
   const [resetPhrase, setResetPhrase] = useState("");
 
   if (!isOpen) return null;
+
+  const persistSyncFields = () => {
+    onSaveSyncConfig?.({
+      githubToken: githubToken.trim() || undefined,
+      gistId: gistId.trim() || undefined,
+    });
+  };
+
+  const runSync = async (direction: "push" | "pull") => {
+    const token = githubToken.trim();
+    const id = gistId.trim();
+    if (!token || (direction === "pull" && !id)) return;
+    setSyncBusy(direction);
+    setSyncMessage(null);
+    try {
+      if (direction === "push") {
+        const result = await onPushCloud?.(token, id);
+        if (result) {
+          setSyncMessage(result.message);
+          if (result.gistId) setGistId(result.gistId);
+        }
+      } else {
+        const message = await onPullCloud?.(token, id);
+        if (message) setSyncMessage(message);
+      }
+    } catch (error) {
+      setSyncMessage(error instanceof Error ? error.message : "Sync failed.");
+    } finally {
+      setSyncBusy(null);
+    }
+  };
 
   const level = getLevel(profile.lifetimeXp);
   const rank = getRank(level);
@@ -441,6 +494,133 @@ export default function ProfileModal({
               >
                 {restoreStatus.message}
               </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-rpg-border bg-rpg-panel/40 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Cloud className="h-4 w-4 shrink-0 text-rpg-accent" />
+                <h3 className="truncate text-xs font-bold uppercase tracking-wider text-rpg-text">
+                  Cloud Sync (GitHub Gist)
+                </h3>
+                <span className="shrink-0 rounded-full border border-rpg-border bg-rpg-panel/60 px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  Optional
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="text-[9px] uppercase tracking-wider text-rpg-text-dimmed">
+                  Private Gist
+                </span>
+                <button
+                  onClick={() => setSyncGuideOpen((open) => !open)}
+                  aria-expanded={syncGuideOpen}
+                  aria-label="How GitHub Gist sync works"
+                  title="How GitHub Gist sync works"
+                  className={`flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-bold transition ${
+                    syncGuideOpen
+                      ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                      : "border-rpg-border bg-rpg-panel/60 text-rpg-text-dimmed hover:text-rpg-text"
+                  }`}
+                >
+                  ?
+                </button>
+              </div>
+            </div>
+
+            {syncGuideOpen && (
+              <div className="space-y-1.5 rounded-lg border border-rpg-warning/40 bg-rpg-warning/10 p-2.5 text-[9px] leading-relaxed text-rpg-text-dimmed">
+                <p className="font-bold uppercase tracking-wider text-rpg-warning">
+                  Use at your own risk
+                </p>
+                <p>
+                  Cloud sync is <b>optional</b>. When used, your workspace
+                  backup is uploaded to a private GitHub Gist, so it leaves this
+                  device and is stored on GitHub. The token stays only on this
+                  device; never share it, and revoke it on GitHub if it leaks.
+                </p>
+                <p className="font-bold text-rpg-text">How to use it</p>
+                <ol className="list-decimal space-y-0.5 pl-4">
+                  <li>
+                    On GitHub, create a personal access token with only the{" "}
+                    <span className="font-mono">gist</span> scope (classic) or
+                    Gists access (fine-grained).
+                  </li>
+                  <li>Paste the token here, then tap Push to Cloud.</li>
+                  <li>
+                    Copy the Gist ID it fills in and paste it on another device
+                    with the same token to sync there.
+                  </li>
+                  <li>
+                    Tap Pull from Cloud to restore that Gist. You are warned if
+                    it is older than your local changes, and a rollback snapshot
+                    is saved first.
+                  </li>
+                </ol>
+                <p>
+                  Keep using Download Backup for a fully offline copy. Sync is
+                  a convenience, not a replacement for backups.
+                </p>
+              </div>
+            )}
+            <input
+              type="password"
+              value={githubToken}
+              onChange={(event) => setGithubToken(event.target.value)}
+              onBlur={persistSyncFields}
+              autoComplete="off"
+              placeholder="GitHub token"
+              aria-label="GitHub token"
+              className="w-full rounded-lg border border-rpg-border bg-rpg-panel/60 px-3 py-2 text-[10px] text-rpg-text placeholder:text-rpg-text-dimmed focus:border-rpg-accent/60 focus:outline-none"
+            />
+            <input
+              value={gistId}
+              onChange={(event) => setGistId(event.target.value)}
+              onBlur={persistSyncFields}
+              autoComplete="off"
+              placeholder="Gist ID (auto-filled after first push)"
+              aria-label="Gist ID"
+              className="w-full rounded-lg border border-rpg-border bg-rpg-panel/60 px-3 py-2 font-mono text-[10px] text-rpg-text placeholder:text-rpg-text-dimmed focus:border-rpg-accent/60 focus:outline-none"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                onClick={() => void runSync("push")}
+                disabled={!githubToken.trim() || syncBusy !== null}
+                className="flex items-center gap-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-3 py-2 text-[10px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {syncBusy === "push" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+                Push to Cloud
+              </button>
+              <button
+                onClick={() => void runSync("pull")}
+                disabled={
+                  !githubToken.trim() || !gistId.trim() || syncBusy !== null
+                }
+                className="flex items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/60 px-3 py-2 text-[10px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {syncBusy === "pull" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                Pull from Cloud
+              </button>
+            </div>
+            <p className="text-[9px] text-rpg-text-dimmed">
+              {syncConfig?.lastSyncedAt
+                ? `Last synced ${new Date(
+                    syncConfig.lastSyncedAt
+                  ).toLocaleString()}`
+                : "Not synced yet."}
+            </p>
+            {syncMessage && (
+              <p className="rounded-lg border border-rpg-border bg-rpg-panel/60 px-2.5 py-2 text-[9px] leading-relaxed text-rpg-text-dimmed">
+                {syncMessage}
+              </p>
             )}
           </div>
 

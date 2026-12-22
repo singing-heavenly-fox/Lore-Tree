@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Share2,
   Sparkles,
   Star,
   Trash2,
@@ -37,6 +38,7 @@ interface WorldMapProps {
   onRenameTree: (treeId: string, title: string) => void;
   onMoveTree: (treeId: string, position: { x: number; y: number }) => void;
   onExportTree: (treeId: string) => void;
+  onShareTree: (treeId: string) => void;
   onDeleteTree: (treeId: string) => void;
   onPrestigeTree: (treeId: string) => void;
   onCreateTree: () => void;
@@ -255,6 +257,7 @@ const RealmGridCard = memo(function RealmGridCard({
   onEnterTree,
   onRenameTree,
   onExportTree,
+  onShareTree,
   onDeleteTree,
   onPrestigeTree,
   bountyClaimed,
@@ -266,6 +269,7 @@ const RealmGridCard = memo(function RealmGridCard({
   onEnterTree: (treeId: string) => void;
   onRenameTree: (treeId: string, title: string) => void;
   onExportTree: (treeId: string) => void;
+  onShareTree: (treeId: string) => void;
   onDeleteTree: (treeId: string) => void;
   onPrestigeTree: (treeId: string) => void;
   bountyClaimed: boolean;
@@ -321,6 +325,16 @@ const RealmGridCard = memo(function RealmGridCard({
             className="flex h-7 w-7 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
           >
             <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={(event) => {
+              event.stopPropagation();
+              onShareTree(tree.id);
+            }}
+            title="Share / Send to Phone"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+          >
+            <Share2 className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={(event) => {
@@ -441,6 +455,7 @@ function GridView({
   onEnterTree,
   onRenameTree,
   onExportTree,
+  onShareTree,
   onDeleteTree,
   onPrestigeTree,
   onCreateTree,
@@ -511,6 +526,7 @@ function GridView({
               onEnterTree={onEnterTree}
               onRenameTree={onRenameTree}
               onExportTree={onExportTree}
+              onShareTree={onShareTree}
               onDeleteTree={onDeleteTree}
               onPrestigeTree={onPrestigeTree}
               bountyClaimed={Boolean(claimedRealmBonuses[tree.id])}
@@ -546,6 +562,7 @@ function AtlasView({
   onRenameTree,
   onMoveTree,
   onExportTree,
+  onShareTree,
   onDeleteTree,
   onPrestigeTree,
   onCreateTree,
@@ -1738,6 +1755,13 @@ function AtlasView({
             >
               <Pencil className="h-3 w-3" />
               Rename
+            </button>
+            <button
+              onClick={() => onShareTree(selected.tree.id)}
+              className="flex-1 flex items-center justify-center gap-1 rounded-md border border-rpg-border bg-rpg-panel/50 px-2 py-1.5 text-[9px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover transition"
+            >
+              <Share2 className="h-3 w-3" />
+              Share
             </button>
             <button
               onClick={() => onExportTree(selected.tree.id)}

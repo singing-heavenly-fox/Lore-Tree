@@ -52,6 +52,17 @@ import {
   markBackupMade,
   shouldRecommendBackup,
 } from "./utils/backupPrefs";
+import {
+  isRemoteOlderThanLocal,
+  loadSyncConfig,
+  pullWorkspaceFromGist,
+  pushWorkspaceToGist,
+  readLocalWorkspaceModifiedAt,
+  savePreSyncSnapshot,
+  saveSyncConfig,
+  type SyncConfig,
+} from "./utils/gistSync";
+import { parseTreeShareHash } from "./utils/treeShare";
 import { buildTreeNotesMarkdown } from "./utils/notesExport";
 import { MAX_SKILL_XP, progressFromTree } from "./utils/tree";
 import {
@@ -136,6 +147,10 @@ const ChangelogModal = lazy(() => import("./components/ChangelogModal"));
 const GuidebookModal = lazy(() => import("./components/GuidebookModal"));
 const ReforgeGauntletModal = lazy(
   () => import("./components/ReforgeGauntletModal")
+);
+const ShareTreeModal = lazy(() => import("./components/ShareTreeModal"));
+const ImportSharedTreeModal = lazy(
+  () => import("./components/ImportSharedTreeModal")
 );
 const QuickReviewModal = lazy(
   () => import("./components/QuickReviewModal")
@@ -483,6 +498,14 @@ export default function App() {
   );
 
   const [backupPrefs, setBackupPrefs] = useState(loadBackupPrefs);
+  const [syncConfig, setSyncConfig] = useState(loadSyncConfig);
+  const [shareTreeId, setShareTreeId] = useState<string | null>(null);
+  const [pendingSharedTree, setPendingSharedTree] =
+    useState<SkillTree | null>(null);
+
+  const shareTree = shareTreeId
+    ? (library.trees.find((tree) => tree.id === shareTreeId) ?? null)
+    : null;
 
   const hasBackupActivity = useMemo(
     () =>
@@ -3315,6 +3338,129 @@ export default function App() {
     resourceUrls,
   ]);
 
+  const handleSaveSyncConfig = useCallback((next: SyncConfig) => {
+    const merged = { ...loadSyncConfig(), ...next };
+    saveSyncConfig(merged);
+    setSyncConfig(merged);
+  }, []);
+
+  const handlePushCloud = useCallback(
+    async (token: string, gistId: string) => {
+      const backup = createBackup(library, progressByTree, resourceUrls, profile);
+      const { gistId: savedId } = await pushWorkspaceToGist({
+        token,
+        gistId: gistId || undefined,
+        backup,
+      });
+      const next = {
+        ...loadSyncConfig(),
+        githubToken: token,
+        gistId: savedId,
+        lastSyncedAt: Date.now(),
+      };
+      saveSyncConfig(next);
+      setSyncConfig(next);
+      return { message: `Pushed to Gist ${savedId}.`, gistId: savedId };
+    },
+    [library, progressByTree, profile, resourceUrls]
+  );
+
+  const handlePullCloud = useCallback(
+    async (token: string, gistId: string) => {
+      const pulled = await pullWorkspaceFromGist(token, gistId);
+      const localModifiedAt = readLocalWorkspaceModifiedAt();
+      if (isRemoteOlderThanLocal(pulled.exportedAt, localModifiedAt)) {
+        const proceed = window.confirm(
+          "This cloud backup is older than your local changes. Pull anyway? Your current workspace is snapshotted first."
+        );
+        if (!proceed) return "Pull cancelled.";
+      }
+
+      savePreSyncSnapshot({
+        library,
+        progressByTree,
+        resourceUrls,
+        profile,
+      });
+      const message = handleRestoreBackup(JSON.stringify(pulled.backup));
+      const next = {
+        ...loadSyncConfig(),
+        githubToken: token,
+        gistId,
+        lastSyncedAt: Date.now(),
+      };
+      saveSyncConfig(next);
+      setSyncConfig(next);
+      return message || "Pulled from cloud.";
+    },
+    [library, progressByTree, profile, resourceUrls, handleRestoreBackup]
+  );
+
+  const handleShareTree = useCallback((treeId: string) => {
+    setShareTreeId(treeId);
+  }, []);
+
+  const handleDownloadTreeBackup = useCallback(
+    (treeId: string) => {
+      const tree = library.trees.find((entry) => entry.id === treeId);
+      if (!tree) return;
+      const nodeIds = new Set(tree.nodes.map((node) => node.id));
+      const backup = createBackup(
+        { trees: [tree], activeTreeId: tree.id },
+        { [tree.id]: progressByTree[tree.id] ?? INITIAL_PROGRESS },
+        Object.fromEntries(
+          Object.entries(resourceUrls).filter(([nodeId]) => nodeIds.has(nodeId))
+        ),
+        profile
+      );
+      downloadTextFile(
+        `loretree-${tree.id}.loretree.json`,
+        JSON.stringify(backup, null, 2),
+        "application/json"
+      );
+    },
+    [library.trees, progressByTree, profile, resourceUrls]
+  );
+
+  const clearShareHash = useCallback(() => {
+    if (!window.location.hash.startsWith("#import-tree=")) return;
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}`
+    );
+  }, []);
+
+  useEffect(() => {
+    const handleHash = () => {
+      const shared = parseTreeShareHash(window.location.hash);
+      if (shared) setPendingSharedTree(shared);
+    };
+    handleHash();
+    window.addEventListener("hashchange", handleHash);
+    return () => window.removeEventListener("hashchange", handleHash);
+  }, []);
+
+  const handleImportSharedTree = useCallback(() => {
+    if (!pendingSharedTree) return;
+    const baseId = pendingSharedTree.id || "shared-tree";
+    const existing = new Set(library.trees.map((tree) => tree.id));
+    let id = baseId;
+    let suffix = 2;
+    while (existing.has(id)) {
+      id = `${baseId}-${suffix}`;
+      suffix += 1;
+    }
+    handleAddTree({ ...pendingSharedTree, id });
+    setPendingSharedTree(null);
+    clearShareHash();
+  }, [pendingSharedTree, library.trees, handleAddTree, clearShareHash]);
+
+  const handleCancelSharedTree = useCallback(() => {
+    setPendingSharedTree(null);
+    clearShareHash();
+  }, [clearShareHash]);
+
   const handleHardReset = useCallback(() => {
     cancelPendingWorkspaceSave();
     canvasHistoryRef.current.clear();
@@ -4261,6 +4407,10 @@ export default function App() {
                 backupRecommended={backupRecommended}
                 onDownloadBackup={handleDownloadBackup}
                 onDismissBackupNudge={handleDismissBackupNudge}
+                syncConfig={syncConfig}
+                onSaveSyncConfig={handleSaveSyncConfig}
+                onPushCloud={handlePushCloud}
+                onPullCloud={handlePullCloud}
               />
             </Suspense>
           </ErrorBoundary>
@@ -4275,6 +4425,7 @@ export default function App() {
                 onRenameTree={handleRenameTree}
                 onMoveTree={handleMoveTree}
                 onExportTree={handleExportTreeNotes}
+                onShareTree={handleShareTree}
                 onDeleteTree={handleDeleteTree}
                 onPrestigeTree={handlePrestigeTree}
                 onCreateTree={handleOpenGenerate}
@@ -5035,7 +5186,33 @@ export default function App() {
             backupRecommended={backupRecommended}
             onDownloadBackup={handleDownloadBackup}
             onDismissBackupNudge={handleDismissBackupNudge}
+            syncConfig={syncConfig}
+            onSaveSyncConfig={handleSaveSyncConfig}
+            onPushCloud={handlePushCloud}
+            onPullCloud={handlePullCloud}
           />
+        )}
+
+        {shareTree && (
+          <Suspense fallback={null}>
+            <ShareTreeModal
+              tree={shareTree}
+              onClose={() => setShareTreeId(null)}
+              onDownloadTreeBackup={() =>
+                handleDownloadTreeBackup(shareTree.id)
+              }
+            />
+          </Suspense>
+        )}
+
+        {pendingSharedTree && (
+          <Suspense fallback={null}>
+            <ImportSharedTreeModal
+              tree={pendingSharedTree}
+              onImport={handleImportSharedTree}
+              onCancel={handleCancelSharedTree}
+            />
+          </Suspense>
         )}
 
         {!isMobile && shopOpen && (
