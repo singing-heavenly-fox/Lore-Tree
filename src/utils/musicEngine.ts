@@ -535,6 +535,9 @@ let musicPlaying = false;
 let musicVolume = 0.45;
 let config: TrackConfig = TRACKS[DEFAULT_MUSIC_TRACK_ID];
 let mixScale = 1;
+// Step -> pattern index lookups, rebuilt when a track starts.
+let bassStepIndex = new Map<number, number>();
+let arpStepIndex = new Map<number, number>();
 
 // The hand-mixed tracks have very different perceived loudness. Estimate each
 // track's average mix energy and lift quiet ones toward a shared reference
@@ -1068,8 +1071,8 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
       });
     }
 
-    if (arrangement.bass?.pattern.includes(position)) {
-      const bassIndex = arrangement.bass.pattern.indexOf(position);
+    if (arrangement.bass && bassStepIndex.has(position)) {
+      const bassIndex = bassStepIndex.get(position) ?? 0;
       playInstrument(
         context,
         graph,
@@ -1103,8 +1106,8 @@ function scheduleStep(context: AudioContext, beatTime: number): void {
       }
     }
 
-    if (arrangement.arp?.pattern.includes(position)) {
-      const arpIndex = arrangement.arp.pattern.indexOf(position);
+    if (arrangement.arp && arpStepIndex.has(position)) {
+      const arpIndex = arpStepIndex.get(position) ?? 0;
       playInstrument(
         context,
         graph,
@@ -1252,6 +1255,18 @@ export function startMusic(trackId: string, volume = musicVolume): void {
   activeTrack = nextTrack;
   config = TRACKS[nextTrack] ?? TRACKS[DEFAULT_MUSIC_TRACK_ID];
   mixScale = trackMixScale(config);
+  bassStepIndex = new Map(
+    (config.arrangement?.bass?.pattern ?? []).map((position, index) => [
+      position,
+      index,
+    ])
+  );
+  arpStepIndex = new Map(
+    (config.arrangement?.arp?.pattern ?? []).map((position, index) => [
+      position,
+      index,
+    ])
+  );
   step = 0;
   loopCount = 0;
   musicPlaying = true;

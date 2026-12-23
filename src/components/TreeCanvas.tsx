@@ -950,12 +950,18 @@ function TreeCanvasInner({
   const handledFocusNonce = useRef<number | null>(null);
   const theme = getTheme(activeTheme);
   const [primary, secondary] = theme.swatches;
-  const notesCount = tree.nodes.filter(
-    (node) => (node.notes ?? "").trim().length > 0
-  ).length;
-  const cramCardCount = tree.nodes.reduce(
-    (total, node) => total + (node.recallCards?.length ?? 0),
-    0
+  const notesCount = useMemo(
+    () =>
+      tree.nodes.filter((node) => (node.notes ?? "").trim().length > 0).length,
+    [tree.nodes]
+  );
+  const cramCardCount = useMemo(
+    () =>
+      tree.nodes.reduce(
+        (total, node) => total + (node.recallCards?.length ?? 0),
+        0
+      ),
+    [tree.nodes]
   );
 
   const treeBounds = useMemo(() => {

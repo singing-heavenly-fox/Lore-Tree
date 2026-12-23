@@ -3456,6 +3456,155 @@ export default function App() {
     clearShareHash();
   }, [pendingSharedTree, library.trees, handleAddTree, clearShareHash]);
 
+  const handleMergeSharedTree = useCallback(
+    (targetTreeId: string) => {
+      if (!pendingSharedTree) return;
+      const shared = pendingSharedTree;
+      const target = library.trees.find((tree) => tree.id === targetTreeId);
+      if (!target) return;
+
+      const existingNodeIds = new Set(target.nodes.map((node) => node.id));
+      const addedNodes = shared.nodes.filter(
+        (node) => !existingNodeIds.has(node.id)
+      );
+      const mergedNodeIds = new Set([
+        ...existingNodeIds,
+        ...addedNodes.map((node) => node.id),
+      ]);
+
+      const nodes = [
+        ...target.nodes,
+        ...addedNodes.map((node) => ({
+          ...node,
+          prerequisites: node.prerequisites.filter((id) =>
+            mergedNodeIds.has(id)
+          ),
+        })),
+      ];
+
+      const edgeKeys = new Set(
+        target.edges.map((edge) => `${edge.source}->${edge.target}`)
+      );
+      const edges = [...target.edges];
+      for (const edge of shared.edges) {
+        const key = `${edge.source}->${edge.target}`;
+        if (
+          edgeKeys.has(key) ||
+          !mergedNodeIds.has(edge.source) ||
+          !mergedNodeIds.has(edge.target)
+        ) {
+          continue;
+        }
+        edgeKeys.add(key);
+        edges.push({ ...edge });
+      }
+
+      const chapters = (target.chapters ?? []).map((chapter) => ({
+        ...chapter,
+        nodeIds: [...chapter.nodeIds],
+      }));
+      for (const chapter of shared.chapters ?? []) {
+        const existing = chapters.find((entry) => entry.id === chapter.id);
+        const nodeIds = chapter.nodeIds.filter((id) => mergedNodeIds.has(id));
+        if (existing) {
+          existing.nodeIds = [...new Set([...existing.nodeIds, ...nodeIds])];
+        } else {
+          chapters.push({ ...chapter, nodeIds });
+        }
+      }
+
+      const nodePositions = { ...(target.nodePositions ?? {}) };
+      for (const [id, position] of Object.entries(shared.nodePositions ?? {})) {
+        if (!nodePositions[id] && mergedNodeIds.has(id)) {
+          nodePositions[id] = { ...position };
+        }
+      }
+
+      const mergedTree: SkillTree = {
+        ...target,
+        nodes,
+        edges,
+        ...(chapters.length > 0 ? { chapters } : {}),
+        ...(Object.keys(nodePositions).length > 0 ? { nodePositions } : {}),
+      };
+
+      // Keep the merge undoable on the target tree.
+      const history = canvasHistoryRef.current.get(targetTreeId) ?? {
+        past: [],
+        future: [],
+      };
+      history.past.push({
+        snapshot: {
+          nodes: target.nodes.map((node) => ({ ...node })),
+          edges: target.edges.map((edge) => ({ ...edge })),
+          chapters: target.chapters
+            ? target.chapters.map((chapter) => ({
+                ...chapter,
+                nodeIds: [...chapter.nodeIds],
+              }))
+            : undefined,
+          ...(target.nodePositions
+            ? { nodePositions: { ...target.nodePositions } }
+            : {}),
+          progress: progressByTree[targetTreeId] ?? INITIAL_PROGRESS,
+        },
+        label: "shared tree merged",
+      });
+      if (history.past.length > MAX_CANVAS_HISTORY) history.past.shift();
+      history.future = [];
+      canvasHistoryRef.current.set(targetTreeId, history);
+      syncHistoryAvailability(targetTreeId);
+
+      setLibrary((previous) => ({
+        trees: previous.trees.map((tree) =>
+          tree.id === targetTreeId ? mergedTree : tree
+        ),
+        activeTreeId: targetTreeId,
+      }));
+
+      setProgressByTree((previous) => {
+        const current = previous[targetTreeId] ?? INITIAL_PROGRESS;
+        const completed = new Set(current.completed);
+        const notes = { ...current.notes };
+        const links = { ...current.links };
+        let xp = current.xp;
+        for (const node of addedNodes) {
+          if (node.status === "Completed" && !completed.has(node.id)) {
+            completed.add(node.id);
+            xp += node.xp;
+          }
+          if (node.notes) notes[node.id] = node.notes;
+          if (node.links.length > 0) links[node.id] = [...node.links];
+        }
+        return {
+          ...previous,
+          [targetTreeId]: {
+            ...current,
+            completed: [...completed],
+            xp,
+            notes,
+            links,
+          },
+        };
+      });
+
+      setResourceUrls((previous) => seedResourceUrls([mergedTree], previous));
+      setOpenNodes([]);
+      setDrawerNodeId(null);
+      setSkillEditor(null);
+      setQuizNodeId(null);
+      setPendingSharedTree(null);
+      clearShareHash();
+    },
+    [
+      pendingSharedTree,
+      library.trees,
+      progressByTree,
+      clearShareHash,
+      syncHistoryAvailability,
+    ]
+  );
+
   const handleCancelSharedTree = useCallback(() => {
     setPendingSharedTree(null);
     clearShareHash();
@@ -5209,7 +5358,12 @@ export default function App() {
           <Suspense fallback={null}>
             <ImportSharedTreeModal
               tree={pendingSharedTree}
-              onImport={handleImportSharedTree}
+              existingTrees={library.trees.map((tree) => ({
+                id: tree.id,
+                title: tree.title,
+              }))}
+              onImportNew={handleImportSharedTree}
+              onMerge={handleMergeSharedTree}
               onCancel={handleCancelSharedTree}
             />
           </Suspense>

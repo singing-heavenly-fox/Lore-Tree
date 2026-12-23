@@ -47,6 +47,22 @@ export default function AudioSpectrumBars({
         ? window.matchMedia("(prefers-reduced-motion: reduce)")
         : null;
     const scales = new Array<number>(barCount).fill(0.18);
+    // Bin ranges never change for a given analyser/bar count, so compute the
+    // log-ish spread once instead of per animation frame.
+    const binRanges: Array<[number, number]> = [];
+    if (data) {
+      const binCount = data.length;
+      const usable = Math.max(barCount, Math.floor(binCount * 0.45));
+      const span = Math.pow(2, barCount) - 1;
+      for (let index = 0; index < barCount; index += 1) {
+        const low = Math.floor(((Math.pow(2, index) - 1) / span) * usable);
+        const high = Math.max(
+          low + 1,
+          Math.floor(((Math.pow(2, index + 1) - 1) / span) * usable)
+        );
+        binRanges.push([low, Math.min(high, binCount)]);
+      }
+    }
     let frame = 0;
     let lastDraw = 0;
     let idlePhase = 0;
@@ -62,26 +78,13 @@ export default function AudioSpectrumBars({
         let peak = 0;
         if (analyser && data) {
           analyser.getByteFrequencyData(data);
-          const binCount = data.length;
-          // Spread the bars across the low/mid bins with a log-ish curve.
-          // Study music is bass-heavy, so sampling only the high bins left
-          // the meter looking frozen.
-          const usable = Math.max(barCount, Math.floor(binCount * 0.45));
-          const span = Math.pow(2, barCount) - 1;
           for (let index = 0; index < barCount; index += 1) {
-            const low = Math.floor(
-              ((Math.pow(2, index) - 1) / span) * usable
-            );
-            const high = Math.max(
-              low + 1,
-              Math.floor(((Math.pow(2, index + 1) - 1) / span) * usable)
-            );
+            const [low, high] = binRanges[index];
             let sum = 0;
-            let count = 0;
-            for (let bin = low; bin < high && bin < binCount; bin += 1) {
+            for (let bin = low; bin < high; bin += 1) {
               sum += data[bin];
-              count += 1;
             }
+            const count = high - low;
             const value = count > 0 ? sum / count : 0;
             peak = Math.max(peak, value);
             scales[index] = Math.max(0.18, Math.min(1, value / 150));
