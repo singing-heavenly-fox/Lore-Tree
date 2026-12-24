@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import type { SkillTree, UserProgress } from "../types/tree";
 import { normalizeSkillTree } from "../utils/tree";
+import { parseBackup, type LoreTreeBackup } from "../utils/storage";
 import {
   formatTimerClock,
   type FocusTimerState,
@@ -62,7 +63,7 @@ interface TopBarProps {
   onNewTree: () => void;
   onImportTree: (tree: SkillTree) => void;
   onImportProgress: (progress: UserProgress) => void;
-  onRestoreBackup: (raw: string) => string;
+  onImportBackup: (raw: string, backup: LoreTreeBackup) => void;
   onExport: () => void | Promise<void>;
   onCopyBackup: () => void | Promise<void>;
   onDownloadBackup: () => void;
@@ -101,7 +102,7 @@ function TopBar({
   onNewTree,
   onImportTree,
   onImportProgress,
-  onRestoreBackup,
+  onImportBackup,
   onExport,
   onCopyBackup,
   onDownloadBackup,
@@ -217,15 +218,19 @@ function TopBar({
       }
     }
 
-    try {
-      onRestoreBackup(importJson);
+    // A full .loretree.json backup always goes through a preview/merge modal
+    // so nothing is imported before the user has seen and confirmed it.
+    const backup = parseBackup(importJson);
+    if (backup) {
+      onImportBackup(importJson, backup);
       setImportJson("");
       setImportOpen(false);
-    } catch (err) {
-      setImportError(
-        err instanceof Error ? err.message : "Could not restore that backup."
-      );
+      return;
     }
+
+    setImportError(
+      "That file isn't a LoreTree tree, progress file, or backup."
+    );
   };
 
   const handleCopyTree = async () => {

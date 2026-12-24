@@ -19,7 +19,8 @@ import ActivityHeatmap from "./ActivityHeatmap";
 import SigilIcon from "./SigilIcon";
 import GeometricPatternLayer from "./GeometricPatternLayer";
 import DailyLoginCard from "./DailyLoginCard";
-import type { DailyQuestProgress, Profile } from "../utils/storage";
+import type { DailyQuestProgress, LoreTreeBackup, Profile } from "../utils/storage";
+import { parseBackup } from "../utils/storage";
 import {
   getLevel,
   getRank,
@@ -36,7 +37,7 @@ interface ProfileModalProps {
   embedded?: boolean;
   profile: Profile;
   onOpenShop: () => void;
-  onRestoreBackup: (raw: string) => string;
+  onImportBackup: (raw: string, backup: LoreTreeBackup) => void;
   onHardReset: () => void;
   dailyQuest: DailyQuestProgress;
   dailyChestReady: boolean;
@@ -100,7 +101,7 @@ export default function ProfileModal({
   embedded = false,
   profile,
   onOpenShop,
-  onRestoreBackup,
+  onImportBackup,
   onHardReset,
   dailyQuest,
   dailyChestReady,
@@ -187,13 +188,22 @@ export default function ProfileModal({
 
     try {
       const raw = await file.text();
-      const message = onRestoreBackup(raw);
-      setRestoreStatus({ tone: "success", message });
+      const backup = parseBackup(raw);
+      if (!backup) {
+        setRestoreStatus({
+          tone: "error",
+          message: "That file is not a valid LoreTree backup.",
+        });
+        return;
+      }
+      // Open the preview/merge modal so nothing is imported before the user
+      // confirms. The actual restore/merge happens inside App.
+      onImportBackup(raw, backup);
     } catch (err) {
       setRestoreStatus({
         tone: "error",
         message:
-          err instanceof Error ? err.message : "Could not restore that save.",
+          err instanceof Error ? err.message : "Could not read that save.",
       });
     }
   };

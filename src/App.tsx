@@ -39,6 +39,7 @@ import {
   setRecoverySnapshot,
   writeWorkspaceToDb,
   type DailyQuestProgress,
+  type LoreTreeBackup,
   type PersistedWorkspace,
   type Profile,
   type ProgressMap,
@@ -152,6 +153,7 @@ const ShareTreeModal = lazy(() => import("./components/ShareTreeModal"));
 const ImportSharedTreeModal = lazy(
   () => import("./components/ImportSharedTreeModal")
 );
+const ImportBackupModal = lazy(() => import("./components/ImportBackupModal"));
 const QuickReviewModal = lazy(
   () => import("./components/QuickReviewModal")
 );
@@ -376,6 +378,10 @@ export default function App() {
     | "consumables"
   >("themes");
   const [profileOpen, setProfileOpen] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{
+    raw: string;
+    backup: LoreTreeBackup;
+  } | null>(null);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [guidebookOpen, setGuidebookOpen] = useState(false);
   const [gauntletOpen, setGauntletOpen] = useState(false);
@@ -3338,6 +3344,113 @@ export default function App() {
     resourceUrls,
   ]);
 
+  const handleMergeBackup = useCallback(
+    (backup: LoreTreeBackup): string => {
+      // A pending debounce from the old workspace must never overwrite the
+      // merged one.
+      cancelPendingWorkspaceSave();
+      canvasHistoryRef.current.clear();
+      setHistoryAvailability({});
+      skipLocalMirrorRef.current = false;
+      setAutoSaveBlocked(false);
+
+      // Merge trees: existing trees are kept as they are; only backup trees
+      // whose IDs aren't already present are added.
+      const existingIds = new Set(library.trees.map((tree) => tree.id));
+      const mergedTrees = [...library.trees];
+      for (const tree of backup.library.trees) {
+        if (!existingIds.has(tree.id)) {
+          mergedTrees.push(tree);
+          existingIds.add(tree.id);
+        }
+      }
+
+      const mergedActiveTreeId =
+        library.activeTreeId &&
+        mergedTrees.some((tree) => tree.id === library.activeTreeId)
+          ? library.activeTreeId
+          : mergedTrees[0]?.id ?? null;
+
+      // Merge progress: existing progress is kept; only progress for new trees
+      // is added.
+      const mergedProgress = { ...progressByTree };
+      for (const [treeId, progress] of Object.entries(
+        backup.progressByTree
+      )) {
+        if (!mergedProgress[treeId]) mergedProgress[treeId] = progress;
+      }
+
+      // Merge resource URLs: existing URLs are kept; only new ones are added.
+      const mergedResourceUrls = seedResourceUrls(
+        mergedTrees,
+        { ...resourceUrls, ...backup.resourceUrls }
+      );
+
+      // On merge we keep the user's current profile (XP, unlocks, settings) so
+      // a backup import never wipes their progress.
+      const rollbackWorkspace: PersistedWorkspace = {
+        library,
+        progressByTree,
+        resourceUrls,
+        profile,
+      };
+      const mergedWorkspace: PersistedWorkspace = {
+        library: { trees: mergedTrees, activeTreeId: mergedActiveTreeId },
+        progressByTree: mergedProgress,
+        resourceUrls: mergedResourceUrls,
+        profile,
+      };
+
+      try {
+        if (!mirrorWorkspaceToLocalStorage(mergedWorkspace)) {
+          setAppToast({
+            tone: "warning",
+            message:
+              "The backup could not be mirrored to localStorage. IndexedDB will still be updated.",
+          });
+        }
+        void writeWorkspaceToDb(mergedWorkspace);
+
+        setLibrary(mergedWorkspace.library);
+        setProgressByTree(mergedProgress);
+        setResourceUrls(mergedResourceUrls);
+        setRecoverySnapshot(mergedWorkspace);
+        setOpenNodes([]);
+        setDrawerNodeId(null);
+        setSkillEditor(null);
+        setQuizNodeId(null);
+      } catch (error) {
+        setLibrary(rollbackWorkspace.library);
+        setProgressByTree(rollbackWorkspace.progressByTree);
+        setResourceUrls(rollbackWorkspace.resourceUrls);
+        setProfile(rollbackWorkspace.profile);
+        setRecoverySnapshot(rollbackWorkspace);
+        setAppToast({
+          tone: "warning",
+          message: "Import failed. Your previous workspace was kept.",
+        });
+        throw error instanceof Error ? error : new Error("Import failed.");
+      }
+
+      const added = mergedTrees.length - library.trees.length;
+      return `Merged ${added} new tree(s) from the backup. Your existing trees and profile were kept.`;
+    },
+    [
+      cancelPendingWorkspaceSave,
+      library,
+      profile,
+      progressByTree,
+      resourceUrls,
+    ]
+  );
+
+  const handleOpenImportBackup = useCallback(
+    (raw: string, backup: LoreTreeBackup) => {
+      setPendingImport({ raw, backup });
+    },
+    []
+  );
+
   const handleSaveSyncConfig = useCallback((next: SyncConfig) => {
     const merged = { ...loadSyncConfig(), ...next };
     saveSyncConfig(merged);
@@ -4487,7 +4600,7 @@ export default function App() {
         onNewTree={handleOpenGenerate}
         onImportTree={handleAddTree}
         onImportProgress={handleImportProgress}
-        onRestoreBackup={handleRestoreBackup}
+        onImportBackup={handleOpenImportBackup}
         onExport={handleExport}
         onCopyBackup={handleCopyBackup}
         onDownloadBackup={handleDownloadBackup}
@@ -4547,7 +4660,7 @@ export default function App() {
                 onClose={() => setActiveMobileTab("skills")}
                 profile={profile}
                 onOpenShop={handleOpenShopView}
-                onRestoreBackup={handleRestoreBackup}
+                onImportBackup={handleOpenImportBackup}
                 onHardReset={handleHardReset}
                 dailyQuest={todayQuests}
                 dailyChestReady={dailyChestReady}
@@ -5326,7 +5439,7 @@ export default function App() {
               setProfileOpen(false);
               setShopOpen(true);
             }}
-            onRestoreBackup={handleRestoreBackup}
+            onImportBackup={handleOpenImportBackup}
             onHardReset={handleHardReset}
             dailyQuest={todayQuests}
             dailyChestReady={dailyChestReady}
@@ -5365,6 +5478,42 @@ export default function App() {
               onImportNew={handleImportSharedTree}
               onMerge={handleMergeSharedTree}
               onCancel={handleCancelSharedTree}
+            />
+          </Suspense>
+        )}
+
+        {pendingImport && (
+          <Suspense fallback={null}>
+            <ImportBackupModal
+              backup={pendingImport.backup}
+              raw={pendingImport.raw}
+              existingTrees={library.trees.map((tree) => ({
+                id: tree.id,
+                title: tree.title,
+              }))}
+              onRestore={(raw) => {
+                try {
+                  const message = handleRestoreBackup(raw);
+                  setAppToast({ tone: "info", message });
+                } catch {
+                  // handleRestoreBackup already shows its own failure toast
+                  // and rolls back the workspace.
+                }
+                setPendingImport(null);
+              }}
+              onMerge={(backup) => {
+                try {
+                  const message = handleMergeBackup(backup);
+                  setAppToast({ tone: "info", message });
+                } catch {
+                  // handleMergeBackup already shows its own failure toast
+                  // and rolls back the workspace.
+                }
+                setPendingImport(null);
+              }}
+              onCancel={() => {
+                setPendingImport(null);
+              }}
             />
           </Suspense>
         )}

@@ -8,6 +8,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: "v1.1.8",
+    date: "Dec 24, 2026",
+    title: "Version 1.1.8",
+    changes: [
+      "Backup import now shows a preview before anything changes, with Restore (replace everything) and Merge (add new trees only) modes. Nothing is imported until you confirm, so a .loretree.json file can never overwrite your current library by accident.",
+      "Merge mode keeps your existing trees, profile, XP, progress, notes, and resource URLs as they are, and adds only the trees from the backup whose IDs you don't already have.",
+      "All existing storage keys, saved data, shop item IDs, and .loretree.json backup formats remain unchanged and backward compatible.",
+    ],
+  },
+  {
     id: "v1.1.7",
     date: "Dec 20, 2026",
     title: "Version 1.1.7",
