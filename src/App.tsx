@@ -3451,6 +3451,49 @@ export default function App() {
     []
   );
 
+  // Memoized props for ImportBackupModal so the modal doesn't re-render on
+  // unrelated App updates (autosave ticks, timers, etc.) while it is open.
+  const importExistingTrees = useMemo(
+    () =>
+      library.trees.map((tree) => ({
+        id: tree.id,
+        title: tree.title,
+      })),
+    [library.trees]
+  );
+
+  const handleImportRestore = useCallback(
+    (raw: string) => {
+      try {
+        const message = handleRestoreBackup(raw);
+        setAppToast({ tone: "info", message });
+      } catch {
+        // handleRestoreBackup already shows its own failure toast
+        // and rolls back the workspace.
+      }
+      setPendingImport(null);
+    },
+    [handleRestoreBackup, setAppToast, setPendingImport]
+  );
+
+  const handleImportMerge = useCallback(
+    (backup: LoreTreeBackup) => {
+      try {
+        const message = handleMergeBackup(backup);
+        setAppToast({ tone: "info", message });
+      } catch {
+        // handleMergeBackup already shows its own failure toast
+        // and rolls back the workspace.
+      }
+      setPendingImport(null);
+    },
+    [handleMergeBackup, setAppToast, setPendingImport]
+  );
+
+  const handleImportCancel = useCallback(() => {
+    setPendingImport(null);
+  }, [setPendingImport]);
+
   const handleSaveSyncConfig = useCallback((next: SyncConfig) => {
     const merged = { ...loadSyncConfig(), ...next };
     saveSyncConfig(merged);
@@ -5487,33 +5530,10 @@ export default function App() {
             <ImportBackupModal
               backup={pendingImport.backup}
               raw={pendingImport.raw}
-              existingTrees={library.trees.map((tree) => ({
-                id: tree.id,
-                title: tree.title,
-              }))}
-              onRestore={(raw) => {
-                try {
-                  const message = handleRestoreBackup(raw);
-                  setAppToast({ tone: "info", message });
-                } catch {
-                  // handleRestoreBackup already shows its own failure toast
-                  // and rolls back the workspace.
-                }
-                setPendingImport(null);
-              }}
-              onMerge={(backup) => {
-                try {
-                  const message = handleMergeBackup(backup);
-                  setAppToast({ tone: "info", message });
-                } catch {
-                  // handleMergeBackup already shows its own failure toast
-                  // and rolls back the workspace.
-                }
-                setPendingImport(null);
-              }}
-              onCancel={() => {
-                setPendingImport(null);
-              }}
+              existingTrees={importExistingTrees}
+              onRestore={handleImportRestore}
+              onMerge={handleImportMerge}
+              onCancel={handleImportCancel}
             />
           </Suspense>
         )}

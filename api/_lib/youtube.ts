@@ -62,11 +62,14 @@ export function parseChapters(description: string): YouTubeChapter[] {
 
   for (const line of description.split(/\r?\n/)) {
     const leading = line.match(
-      /^\s*(?:[-*•]\s*)?\[?(\d{1,2}(?::\d{2}){1,2})\]?\s*[-–—:.)|]?\s*(.+?)\s*$/
+      /^\s*(?:[-*•]\s*|\d+[.)]\s*)?[[(]?(\d{1,2}(?::\d{2}){1,2})[\])]?(?=$|[\s\-–—:.)|])(?:\s*[-–—]\s*[[(]?\d{1,2}(?::\d{2}){1,2}[\])]?)?\s*[-–—:.)|]?\s*(.+?)\s*$/
     );
     if (leading) {
-      const topic = leading[2].replace(/^[-–—:.)|\s]+/, "").trim();
-      if (topic) {
+      const topic = leading[2]
+        .replace(/^[-–—:.)|\s]+/, "")
+        .replace(/[-–—:|\s]+$/, "")
+        .trim();
+      if (topic && /[\p{L}\p{N}]/u.test(topic)) {
         chapters.push({
           timeLabel: leading[1],
           seconds: timestampToSeconds(leading[1]),
@@ -77,11 +80,14 @@ export function parseChapters(description: string): YouTubeChapter[] {
     }
 
     const trailing = line.match(
-      /^\s*(.+?)\s*[-–—:.)|]\s*\[?(\d{1,2}(?::\d{2}){1,2})\]?\s*$/
+      /^\s*(?:[-*•]\s*|\d+[.)]\s*)?(.+?)\s*(?:[-–—:.)|]\s*[[(]?|[[(])(\d{1,2}(?::\d{2}){1,2})[\])]?\s*$/
     );
     if (trailing) {
-      const topic = trailing[1].replace(/^[-–—:.)|\s]+/, "").trim();
-      if (topic) {
+      const topic = trailing[1]
+        .replace(/^[-–—:.)|\s]+/, "")
+        .replace(/[-–—:|\s]+$/, "")
+        .trim();
+      if (topic && /[\p{L}\p{N}]/u.test(topic)) {
         chapters.push({
           timeLabel: trailing[2],
           seconds: timestampToSeconds(trailing[2]),
@@ -374,7 +380,7 @@ async function fetchPlaylistFromDataApi(
   let channelTitle = "";
   let pageToken = "";
 
-  for (let page = 0; page < 2; page += 1) {
+  for (let page = 0; page < 7; page += 1) {
     const itemsResponse = await fetch(
       `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
         playlistId
@@ -413,7 +419,7 @@ async function fetchPlaylistFromDataApi(
     }
 
     pageToken = itemsData.nextPageToken ?? "";
-    if (!pageToken || collected.length >= 300) break;
+    if (!pageToken || collected.length >= 350) break;
   }
 
   if (collected.length === 0) {
@@ -423,7 +429,7 @@ async function fetchPlaylistFromDataApi(
   const durationById = new Map<string, number>();
   const videoIds = [...new Set(collected.map((item) => item.videoId))].slice(
     0,
-    300
+    350
   );
 
   for (let index = 0; index < videoIds.length; index += 50) {
@@ -512,7 +518,7 @@ async function fetchPlaylistFromHtml(
     continuationToken &&
     apiKey &&
     clientVersion &&
-    videos.length < 300 &&
+    videos.length < 350 &&
     pageCount < 8
   ) {
     try {
@@ -683,7 +689,7 @@ export async function fetchPlaylist(
     }
   }
 
-  videos = videos.slice(0, 300);
+  videos = videos.slice(0, 350);
   const truncatedAt15 = source === "rss";
 
   if (videos.length === 0) {
@@ -748,6 +754,16 @@ export async function fetchVideoMeta(
     typeof videoDetails?.shortDescription === "string"
       ? videoDetails.shortDescription
       : "";
+  const rawLengthSeconds =
+    typeof videoDetails?.lengthSeconds === "string"
+      ? Number(videoDetails.lengthSeconds)
+      : typeof videoDetails?.lengthSeconds === "number"
+        ? videoDetails.lengthSeconds
+        : 0;
+  const durationSeconds =
+    Number.isFinite(rawLengthSeconds) && rawLengthSeconds > 0
+      ? Math.floor(rawLengthSeconds)
+      : 0;
 
   if (!title && !description) {
     throw new Error("Could not read video details from YouTube.");
@@ -758,6 +774,7 @@ export async function fetchVideoMeta(
     title,
     author,
     description,
+    durationSeconds,
     chapters: parseChapters(description),
   };
 }

@@ -33,11 +33,14 @@ function parseChapters(description: string): YouTubeChapter[] {
 
   for (const line of description.split(/\r?\n/)) {
     const leading = line.match(
-      /^\s*(?:[-*•]\s*)?\[?(\d{1,2}(?::\d{2}){1,2})\]?\s*[-–—:.)|]?\s*(.+?)\s*$/
+      /^\s*(?:[-*•]\s*|\d+[.)]\s*)?[[(]?(\d{1,2}(?::\d{2}){1,2})[\])]?(?=$|[\s\-–—:.)|])(?:\s*[-–—]\s*[[(]?\d{1,2}(?::\d{2}){1,2}[\])]?)?\s*[-–—:.)|]?\s*(.+?)\s*$/
     );
     if (leading) {
-      const topic = leading[2].replace(/^[-–—:.)|\s]+/, "").trim();
-      if (topic) {
+      const topic = leading[2]
+        .replace(/^[-–—:.)|\s]+/, "")
+        .replace(/[-–—:|\s]+$/, "")
+        .trim();
+      if (topic && /[\p{L}\p{N}]/u.test(topic)) {
         chapters.push({
           timeLabel: leading[1],
           seconds: timestampToSeconds(leading[1]),
@@ -48,11 +51,14 @@ function parseChapters(description: string): YouTubeChapter[] {
     }
 
     const trailing = line.match(
-      /^\s*(.+?)\s*[-–—:.)|]\s*\[?(\d{1,2}(?::\d{2}){1,2})\]?\s*$/
+      /^\s*(?:[-*•]\s*|\d+[.)]\s*)?(.+?)\s*(?:[-–—:.)|]\s*[[(]?|[[(])(\d{1,2}(?::\d{2}){1,2})[\])]?\s*$/
     );
     if (trailing) {
-      const topic = trailing[1].replace(/^[-–—:.)|\s]+/, "").trim();
-      if (topic) {
+      const topic = trailing[1]
+        .replace(/^[-–—:.)|\s]+/, "")
+        .replace(/[-–—:|\s]+$/, "")
+        .trim();
+      if (topic && /[\p{L}\p{N}]/u.test(topic)) {
         chapters.push({
           timeLabel: trailing[2],
           seconds: timestampToSeconds(trailing[2]),
@@ -407,6 +413,16 @@ function youtubeMetaPlugin(): Plugin {
             typeof videoDetails?.shortDescription === "string"
               ? videoDetails.shortDescription
               : "";
+          const rawLengthSeconds =
+            typeof videoDetails?.lengthSeconds === "string"
+              ? Number(videoDetails.lengthSeconds)
+              : typeof videoDetails?.lengthSeconds === "number"
+                ? videoDetails.lengthSeconds
+                : 0;
+          const durationSeconds =
+            Number.isFinite(rawLengthSeconds) && rawLengthSeconds > 0
+              ? Math.floor(rawLengthSeconds)
+              : 0;
 
           if (!title && !description) {
             throw new Error("Could not read video details from YouTube.");
@@ -419,6 +435,7 @@ function youtubeMetaPlugin(): Plugin {
               title,
               author,
               description,
+              durationSeconds,
               chapters: parseChapters(description),
             })
           );
@@ -655,7 +672,7 @@ function youtubeMetaPlugin(): Plugin {
               continuationToken &&
               apiKey &&
               clientVersion &&
-              videos.length < 300 &&
+              videos.length < 350 &&
               pageCount < 12
             ) {
               try {
@@ -794,7 +811,7 @@ function youtubeMetaPlugin(): Plugin {
               let channelTitle = "";
               let pageToken = "";
 
-              for (let page = 0; page < 6; page += 1) {
+              for (let page = 0; page < 7; page += 1) {
                 const itemsResponse = await fetch(
                   `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
                     playlistId
@@ -836,7 +853,7 @@ function youtubeMetaPlugin(): Plugin {
                 }
 
                 pageToken = itemsData.nextPageToken ?? "";
-                if (!pageToken || collected.length >= 300) break;
+                if (!pageToken || collected.length >= 350) break;
               }
 
               if (collected.length === 0) {
@@ -846,7 +863,7 @@ function youtubeMetaPlugin(): Plugin {
               const durationById = new Map<string, number>();
               const videoIds = [
                 ...new Set(collected.map((item) => item.videoId)),
-              ].slice(0, 300);
+              ].slice(0, 350);
 
               for (let index = 0; index < videoIds.length; index += 50) {
                 const chunk = videoIds.slice(index, index + 50);
@@ -963,7 +980,7 @@ function youtubeMetaPlugin(): Plugin {
             }
           }
 
-          videos = videos.slice(0, 300);
+          videos = videos.slice(0, 350);
           const truncatedAt15 = source === "rss";
 
           if (videos.length === 0) {

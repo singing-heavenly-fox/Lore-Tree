@@ -11,7 +11,7 @@ import type {
 const NODE_STATUSES: NodeStatus[] = ["Locked", "Available", "Completed"];
 
 export const MAX_SKILL_XP = 500;
-export const MAX_TREE_NODES = 300;
+export const MAX_TREE_NODES = 350;
 
 export function hasSubstantialNotes(notes?: string): boolean {
   if (!notes) return false;

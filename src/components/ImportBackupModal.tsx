@@ -1,7 +1,7 @@
 // Confirmation + preview shown before importing a .loretree.json backup.
 // The user can replace everything (restore) or merge only the new trees into
 // their current library. Nothing is written until they confirm.
-import { useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Download,
@@ -40,7 +40,7 @@ function formatDate(iso: string): string {
   }
 }
 
-export default function ImportBackupModal({
+function ImportBackupModal({
   backup,
   raw,
   existingTrees,
@@ -49,16 +49,29 @@ export default function ImportBackupModal({
   onCancel,
 }: ImportBackupModalProps) {
   const [mode, setMode] = useState<"restore" | "merge">("merge");
-  const existingIds = new Set(existingTrees.map((tree) => tree.id));
-  const newTrees = backup.library.trees.filter(
-    (tree) => !existingIds.has(tree.id)
+
+  const existingIds = useMemo(
+    () => new Set(existingTrees.map((tree) => tree.id)),
+    [existingTrees]
   );
-  const keptTrees = backup.library.trees.filter((tree) =>
-    existingIds.has(tree.id)
+  const newTrees = useMemo(
+    () => backup.library.trees.filter((tree) => !existingIds.has(tree.id)),
+    [backup.library.trees, existingIds]
   );
-  const themeCount = Array.isArray(backup.profile?.unlockedThemes)
-    ? backup.profile.unlockedThemes.length
-    : 0;
+  const keptTrees = useMemo(
+    () => backup.library.trees.filter((tree) => existingIds.has(tree.id)),
+    [backup.library.trees, existingIds]
+  );
+  const themeCount = useMemo(
+    () =>
+      Array.isArray(backup.profile?.unlockedThemes)
+        ? backup.profile.unlockedThemes.length
+        : 0,
+    [backup.profile]
+  );
+
+  const setRestoreMode = useCallback(() => setMode("restore"), []);
+  const setMergeMode = useCallback(() => setMode("merge"), []);
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-rpg-bg/75 p-4 backdrop-blur-sm">
@@ -130,7 +143,7 @@ export default function ImportBackupModal({
           {/* Mode toggle: restore vs merge */}
           <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
             <button
-              onClick={() => setMode("restore")}
+              onClick={setRestoreMode}
               className={`flex-1 rounded-md px-2 py-1.5 text-[10px] font-bold transition ${
                 mode === "restore"
                   ? "bg-rpg-warning/20 text-rpg-warning"
@@ -141,7 +154,7 @@ export default function ImportBackupModal({
               <span className="ml-1">Restore (replace all)</span>
             </button>
             <button
-              onClick={() => setMode("merge")}
+              onClick={setMergeMode}
               className={`flex-1 rounded-md px-2 py-1.5 text-[10px] font-bold transition ${
                 mode === "merge"
                   ? "bg-rpg-accent/15 text-rpg-accent"
@@ -264,3 +277,5 @@ export default function ImportBackupModal({
     </div>
   );
 }
+
+export default memo(ImportBackupModal);

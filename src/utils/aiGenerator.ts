@@ -8,6 +8,7 @@ import {
 import { stripNoteFormatting } from "./markdown";
 import { pruneTreePrerequisites } from "./layout";
 import {
+  formatTimestamp,
   isOnlyYouTubePlaylistUrl,
   parseTimestampToSeconds,
   parseYouTubePlaylistUrl,
@@ -44,6 +45,7 @@ export interface YouTubeMetadata {
   authorName: string;
   description: string;
   chapters: ChapterMarker[];
+  durationSeconds?: number;
 }
 
 export interface PlaylistVideo {
@@ -140,6 +142,7 @@ interface YouTubeMetaResponse {
   title?: string;
   author?: string;
   description?: string;
+  durationSeconds?: number;
   chapters?: { timeLabel?: string; seconds?: number; topic?: string }[];
 }
 
@@ -200,6 +203,12 @@ export async function fetchYouTubeContext(
       const authorName = data.author?.trim() ?? "";
       const description = data.description ?? "";
       const chapters = normalizeFetchedChapters(data.chapters);
+      const durationSeconds =
+        typeof data.durationSeconds === "number" &&
+        Number.isFinite(data.durationSeconds) &&
+        data.durationSeconds > 0
+          ? Math.floor(data.durationSeconds)
+          : 0;
 
       if (title || description || chapters.length > 0) {
         return {
@@ -208,6 +217,7 @@ export async function fetchYouTubeContext(
           authorName: authorName || "Unknown channel",
           description,
           chapters,
+          ...(durationSeconds > 0 ? { durationSeconds } : {}),
         };
       }
     }
@@ -220,7 +230,7 @@ export async function fetchYouTubeContext(
   if (apiKey) {
     try {
       const response = await fetch(
-        `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${encodeURIComponent(
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(
           videoId
         )}&key=${encodeURIComponent(apiKey)}`
       );
@@ -232,17 +242,25 @@ export async function fetchYouTubeContext(
               channelTitle?: string;
               description?: string;
             };
+            contentDetails?: {
+              duration?: string;
+            };
           }[];
         };
-        const snippet = data.items?.[0]?.snippet;
+        const item = data.items?.[0];
+        const snippet = item?.snippet;
         if (snippet) {
           const description = snippet.description ?? "";
+          const durationSeconds = item?.contentDetails?.duration
+            ? parseIsoDuration(item.contentDetails.duration)
+            : 0;
           return {
             url: cleanUrl,
             title: snippet.title?.trim() || "YouTube video",
             authorName: snippet.channelTitle?.trim() || "Unknown channel",
             description,
             chapters: parseChapterMarkers(description),
+            ...(durationSeconds > 0 ? { durationSeconds } : {}),
           };
         }
       }
@@ -371,7 +389,7 @@ export async function fetchYouTubePlaylistContext(
     let channelTitle = "";
     let pageToken = "";
 
-    for (let page = 0; page < 6; page += 1) {
+    for (let page = 0; page < 7; page += 1) {
       const itemsResponse = await fetch(
         `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
           playlistId
@@ -477,22 +495,43 @@ type GeminiPart =
   | { text: string }
   | { fileData: { fileUri: string } };
 
-function parseChapterMarkers(text: string): ChapterMarker[] {
+function cleanChapterTopic(raw: string): string {
+  return raw
+    .replace(/^[-–—:.)|\s]+/, "")
+    .replace(/[-–—:|\s]+$/, "")
+    .trim();
+}
+
+export function parseChapterMarkers(text: string): ChapterMarker[] {
   const chapters: ChapterMarker[] = [];
 
   for (const line of text.split(/\r?\n/)) {
-    const match = line.match(
-      /^\s*(?:[-*•]\s*)?\[?(\d{1,2}(?::\d{2}){1,2})\]?\s*[-–—:.)]?\s*(.+?)\s*$/
+    const leading = line.match(
+      /^\s*(?:[-*•]\s*|\d+[.)]\s*)?[[(]?(\d{1,2}(?::\d{2}){1,2})[\])]?(?=$|[\s\-–—:.)|])(?:\s*[-–—]\s*[[(]?\d{1,2}(?::\d{2}){1,2}[\])]?)?\s*[-–—:.)|]?\s*(.+?)\s*$/
     );
-    if (!match) continue;
+    if (leading) {
+      const topic = cleanChapterTopic(leading[2]);
+      if (topic && /[\p{L}\p{N}]/u.test(topic)) {
+        chapters.push({
+          seconds: parseTimestampToSeconds(leading[1]),
+          topic,
+        });
+        continue;
+      }
+    }
 
-    const topic = match[2].replace(/^[-–—:.)\s]+/, "").trim();
-    if (!topic) continue;
-
-    chapters.push({
-      seconds: parseTimestampToSeconds(match[1]),
-      topic,
-    });
+    const trailing = line.match(
+      /^\s*(?:[-*•]\s*|\d+[.)]\s*)?(.+?)\s*(?:[-–—:.)|]\s*[[(]?|[[(])(\d{1,2}(?::\d{2}){1,2})[\])]?\s*$/
+    );
+    if (trailing) {
+      const topic = cleanChapterTopic(trailing[1]);
+      if (topic && /[\p{L}\p{N}]/u.test(topic)) {
+        chapters.push({
+          seconds: parseTimestampToSeconds(trailing[2]),
+          topic,
+        });
+      }
+    }
   }
 
   return chapters.sort((a, b) => a.seconds - b.seconds);
@@ -540,8 +579,16 @@ Rules:
 - All ids must be unique kebab-case strings.
 - Do not include any extra keys.`;
 
-export function buildAiPrompt(sourceText: string): string {
-  return `${SKILL_TREE_SYSTEM_PROMPT}
+export function buildAiPrompt(sourceText: string, maxNodes?: number): string {
+  const limitNote =
+    typeof maxNodes === "number" && Number.isFinite(maxNodes) && maxNodes > 0
+      ? `\n\nNode count for this request:\n- Target up to ${Math.min(
+          MAX_TREE_NODES,
+          Math.max(1, Math.round(maxNodes))
+        )} nodes.`
+      : "";
+
+  return `${SKILL_TREE_SYSTEM_PROMPT}${limitNote}
 
 Syllabus / playlist content:
 ${sourceText}`;
@@ -623,7 +670,11 @@ async function requestGeminiJson(
   const maxOutputTokens = request.maxOutputTokens ?? 4096;
   const temperature = request.temperature ?? 0.7;
 
-  const send = (requestParts: GeminiPart[], useGrounding = false) =>
+  const send = (
+    requestParts: GeminiPart[],
+    useGrounding = false,
+    outputLimit = maxOutputTokens
+  ) =>
     fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -641,12 +692,13 @@ async function requestGeminiJson(
         generationConfig: {
           responseMimeType: "application/json",
           temperature,
-          maxOutputTokens,
+          maxOutputTokens: outputLimit,
         },
       }),
     });
 
-  let response = await send(parts);
+  let activeParts = parts;
+  let response = await send(activeParts);
   const hasNativePart = parts.some((part) => "fileData" in part);
 
   if (
@@ -661,9 +713,21 @@ async function requestGeminiJson(
 Native YouTube video input was unavailable. Use the title and channel metadata above as the authoritative subject.`,
       },
     ];
-    response = await send(textOnlyParts, true);
+    activeParts = textOnlyParts;
+    response = await send(activeParts, true);
     if (!response.ok) {
-      response = await send(textOnlyParts, false);
+      response = await send(activeParts, false);
+    }
+  }
+
+  if (!response.ok && response.status === 400 && maxOutputTokens > 8192) {
+    const detail = await response.text();
+    if (/maxOutputTokens|max_output_tokens|output.?tokens?/i.test(detail)) {
+      response = await send(activeParts, false, 8192);
+    } else {
+      throw new Error(
+        `Gemini request failed (400). ${detail.slice(0, 240) || "Check your API key."}`
+      );
     }
   }
 
@@ -720,6 +784,11 @@ async function requestOpenAICompatibleJson(
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (providerId === "openrouter") headers["X-Title"] = "LoreTree";
 
+  const requestedMaxTokens = Math.min(
+    32768,
+    request.maxOutputTokens ?? 4096
+  );
+
   const body: Record<string, unknown> = {
     model,
     messages: [
@@ -727,7 +796,7 @@ async function requestOpenAICompatibleJson(
       { role: "user", content: request.userText },
     ],
     temperature: request.temperature ?? 0.7,
-    max_tokens: request.maxOutputTokens ?? 4096,
+    max_tokens: requestedMaxTokens,
     response_format: { type: "json_object" },
   };
 
@@ -742,10 +811,23 @@ async function requestOpenAICompatibleJson(
 
   if (response.status === 400) {
     const detail = await response.text();
+    let adjusted = { ...body };
+    let retried = false;
+
     if (/response_format/i.test(detail)) {
-      const withoutFormat = { ...body };
-      delete withoutFormat.response_format;
-      response = await send(withoutFormat);
+      delete adjusted.response_format;
+      retried = true;
+    }
+    if (
+      requestedMaxTokens > 8192 &&
+      /max_tokens|max_completion_tokens|token/i.test(detail)
+    ) {
+      adjusted = { ...adjusted, max_tokens: 8192 };
+      retried = true;
+    }
+
+    if (retried) {
+      response = await send(adjusted);
     } else {
       throw new Error(
         `${preset.label} request failed (400). ${detail.slice(0, 240)}`
@@ -1076,6 +1158,530 @@ function isLinearTree(tree: SkillTree): boolean {
   );
 }
 
+export interface ChapterWithSpan extends ChapterMarker {
+  index: number;
+  spanSeconds: number;
+}
+
+const NON_STUDY_EXACT_PATTERN =
+  /^(?:intro|introduction|welcome|opening|prologue|teaser|hook|trailer|channel intro|video intro|course intro|course trailer|promo|greeting|greetings|start|begin|let s begin|lets begin|outro|ending|wrap up|wrapup|goodbye|bye|farewell|credits|end screen|thank you|thanks|thanks for watching|thank you for watching|like and subscribe|subscribe|follow me|what s next|whats next|final words|closing|closing remarks|sponsor|sponsored|sponsored segment|ad|ad break|advertisement|paid promotion|promotion|commercial|shoutout|shoutouts|merch|patreon|membership|giveaway|discount|coupon|break|coffee break|short break|lunch break|intermission|pause|q a|q and a|qa|disclaimer|housekeeping|about me|about the instructor|about author|who am i|who is this for|target audience|prerequisites overview|course overview|course outline|course structure|curriculum overview|syllabus overview|table of contents|toc|agenda|timestamps|chapters|roadmap|how to use this course|how to learn|resources|links|links in description|discord|community|social media|socials)$/i;
+
+const NON_STUDY_PREFIX_PATTERN =
+  /^(?:sponsor(?:ed)?(?:\s+by)?|this video is sponsored|brought to you by|ad break|paid promo|thanks for watching|thank you for watching|don t forget to subscribe|please subscribe|like (?:and|&) subscribe|outro)\b/i;
+
+const CAPSTONE_CHAPTER_PATTERN =
+  /\b(?:capstone|final project|project|summary|wrap[- ]?up|review|recap|conclusion|putting it all together)\b/i;
+
+export function isNonStudyTimestamp(
+  topic: string,
+  spanSeconds: number,
+  position: number
+): boolean {
+  const normalized = topic
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s&+/]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!normalized) return true;
+  if (NON_STUDY_EXACT_PATTERN.test(normalized)) return true;
+  if (NON_STUDY_PREFIX_PATTERN.test(normalized)) return true;
+
+  if (
+    position === 0 &&
+    spanSeconds > 0 &&
+    spanSeconds <= 90 &&
+    /^(?:overview|what we re building|what we ll build|course demo|preview|agenda|welcome)\b/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function computeChaptersWithSpan(
+  chapters: ChapterMarker[],
+  durationSeconds = 0
+): ChapterWithSpan[] {
+  return chapters.map((chapter, index) => {
+    const next = chapters[index + 1];
+    let spanSeconds = 0;
+    if (next) {
+      spanSeconds = Math.max(0, next.seconds - chapter.seconds);
+    } else if (durationSeconds > chapter.seconds) {
+      spanSeconds = durationSeconds - chapter.seconds;
+    }
+    return {
+      ...chapter,
+      index: index + 1,
+      spanSeconds,
+    };
+  });
+}
+
+function medianOf(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+    : sorted[mid];
+}
+
+export function reconcileAutoVideoPlan(params: {
+  allChapters: ChapterWithSpan[];
+  studyChapters: ChapterWithSpan[];
+  aiRecommendedSkills: number | null;
+  durationSeconds?: number;
+  hasExtraUserText?: boolean;
+}): { studyChapters: ChapterWithSpan[]; targetNodes: number } {
+  const {
+    allChapters,
+    studyChapters: rawStudyChapters,
+    aiRecommendedSkills,
+    durationSeconds = 0,
+    hasExtraUserText = false,
+  } = params;
+
+  const studyChapters =
+    rawStudyChapters.length > 0 ? rawStudyChapters : allChapters;
+  if (studyChapters.length === 0) {
+    const durationEstimate =
+      durationSeconds > 0
+        ? Math.min(MAX_TREE_NODES, Math.max(6, Math.round(durationSeconds / 360)))
+        : 20;
+    return {
+      studyChapters: [],
+      targetNodes: Math.min(
+        MAX_TREE_NODES,
+        aiRecommendedSkills && aiRecommendedSkills > 0
+          ? aiRecommendedSkills
+          : durationEstimate
+      ),
+    };
+  }
+
+  const knownSpans = studyChapters
+    .map((chapter) => chapter.spanSeconds)
+    .filter((span) => span > 0);
+  const medianSpan = medianOf(knownSpans);
+  const totalStudySeconds = knownSpans.reduce((sum, span) => sum + span, 0);
+  const effectiveDuration =
+    durationSeconds > 0 ? durationSeconds : totalStudySeconds;
+
+  const validAi =
+    typeof aiRecommendedSkills === "number" &&
+    Number.isInteger(aiRecommendedSkills) &&
+    aiRecommendedSkills >= 1
+      ? Math.min(MAX_TREE_NODES, aiRecommendedSkills)
+      : null;
+
+  if (studyChapters.length === 1) {
+    const singleSpan = studyChapters[0].spanSeconds || effectiveDuration;
+    const durationFloor =
+      singleSpan > 600
+        ? Math.min(MAX_TREE_NODES, Math.max(5, Math.round(singleSpan / 360)))
+        : 6;
+    const targetNodes = Math.min(
+      MAX_TREE_NODES,
+      Math.max(4, validAi && validAi >= 4 ? validAi : durationFloor)
+    );
+    return { studyChapters, targetNodes };
+  }
+
+  if (medianSpan > 2400) {
+    const durationFloor = Math.max(
+      studyChapters.length,
+      Math.round(totalStudySeconds / 1200)
+    );
+    const targetNodes = Math.min(
+      MAX_TREE_NODES,
+      Math.max(
+        studyChapters.length,
+        validAi && validAi > studyChapters.length ? validAi : durationFloor
+      )
+    );
+    return { studyChapters, targetNodes };
+  }
+
+  if (medianSpan > 0 && medianSpan < 90) {
+    const microEstimate = Math.max(
+      Math.min(6, studyChapters.length),
+      Math.round(totalStudySeconds / 240) ||
+        Math.ceil(studyChapters.length / 3)
+    );
+    const targetNodes = Math.min(
+      MAX_TREE_NODES,
+      validAi && validAi >= 3 && validAi <= studyChapters.length + 1
+        ? validAi
+        : microEstimate
+    );
+    return { studyChapters, targetNodes };
+  }
+
+  const lastTopic = studyChapters[studyChapters.length - 1]?.topic ?? "";
+  const needsExtraCapstone =
+    studyChapters.length >= 3 &&
+    studyChapters.length <= 35 &&
+    !CAPSTONE_CHAPTER_PATTERN.test(lastTopic);
+  const defaultFromChapters = Math.min(
+    MAX_TREE_NODES,
+    studyChapters.length + (needsExtraCapstone ? 1 : 0)
+  );
+  const minAccepted = Math.min(
+    MAX_TREE_NODES,
+    Math.max(1, Math.round(studyChapters.length * 0.85))
+  );
+  const maxAccepted = hasExtraUserText
+    ? MAX_TREE_NODES
+    : Math.min(
+        MAX_TREE_NODES,
+        studyChapters.length + (studyChapters.length <= 35 ? 2 : 0)
+      );
+
+  const targetNodes =
+    validAi !== null && validAi >= minAccepted && validAi <= maxAccepted
+      ? validAi
+      : defaultFromChapters;
+
+  return { studyChapters, targetNodes };
+}
+
+async function planAutoVideoStudy(
+  youtube: YouTubeMetadata,
+  chapters: ChapterMarker[],
+  extraUserText: string
+): Promise<{ studyChapters: ChapterWithSpan[]; targetNodes: number }> {
+  const durationSeconds = youtube.durationSeconds ?? 0;
+  const hasExtraUserText = extraUserText.trim().length > 80;
+
+  if (chapters.length === 0) {
+    const descriptionExcerpt = youtube.description.trim().slice(0, 1800);
+    const durationEstimate =
+      durationSeconds > 0
+        ? Math.min(
+            MAX_TREE_NODES,
+            Math.max(6, Math.round(durationSeconds / 360))
+          )
+        : 20;
+
+    if (!descriptionExcerpt && !hasExtraUserText) {
+      return { studyChapters: [], targetNodes: durationEstimate };
+    }
+
+    try {
+      const parsed = await requestStructuredJson({
+        systemPrompt: `Estimate the ideal number of study skills for a YouTube video that has no chapter timestamps.
+Return ONLY JSON: {"recommendedSkills": 16}
+Rules:
+- Base the count on the actual study topics described in the title, description, notes, and duration (do NOT blindly default to 20).
+- Choose an integer between 4 and ${MAX_TREE_NODES}.`,
+        userText: `Title: ${youtube.title}
+Channel: ${youtube.authorName}
+${durationSeconds > 0 ? `Duration: ${Math.round(durationSeconds / 60)} min\n` : ""}${
+          descriptionExcerpt ? `Description:\n${descriptionExcerpt}\n` : ""
+        }${hasExtraUserText ? `Extra user context:\n${extraUserText}` : ""}`,
+        maxOutputTokens: 512,
+        temperature: 0.2,
+      });
+
+      const aiValue =
+        isRecord(parsed) &&
+        typeof parsed.recommendedSkills === "number" &&
+        Number.isFinite(parsed.recommendedSkills)
+          ? Math.min(
+              MAX_TREE_NODES,
+              Math.max(4, Math.round(parsed.recommendedSkills))
+            )
+          : null;
+
+      return {
+        studyChapters: [],
+        targetNodes: aiValue ?? durationEstimate,
+      };
+    } catch {
+      return { studyChapters: [], targetNodes: durationEstimate };
+    }
+  }
+
+  const allChapters = computeChaptersWithSpan(chapters, durationSeconds);
+  const heuristicStudy = allChapters.filter(
+    (chapter, index) =>
+      !isNonStudyTimestamp(chapter.topic, chapter.spanSeconds, index)
+  );
+  const fallbackStudy = heuristicStudy.length > 0 ? heuristicStudy : allChapters;
+
+  let aiStudyChapters: ChapterWithSpan[] | null = null;
+  let aiRecommendedSkills: number | null = null;
+
+  try {
+    const parsed = await requestStructuredJson({
+      systemPrompt: `You analyze a YouTube video's chapter timestamps before generating a study skill tree.
+
+Return ONLY one JSON object with this shape:
+{
+  "studyIndexes": [2, 3, 4],
+  "recommendedSkills": 24
+}
+
+Rules:
+- "studyIndexes" must contain ONLY the 1-based chapter indexes that teach actual study material (concepts, theory, coding, math, examples, walkthroughs, practice, projects, setup/installation, reviews).
+- Exclude non-study housekeeping timestamps from "studyIndexes": bare intros/welcomes, trailers/promos, course overviews without actual teaching, sponsors/ads, breaks, Q&A tangents, Discord/links/merch plugs, and outros/subscribe/thank-yous.
+- Keep chapters like "Introduction to <Subject>" when they teach actual subject concepts.
+- Choose "recommendedSkills" as an integer from 1 to ${MAX_TREE_NODES} reflecting the ACTUAL study content in the timestamps (never blindly default to 20):
+  - For normal study chapters (roughly 2-45 min each), match the count of distinct study chapters (plus +1 only if a final capstone/review node is needed and not already present).
+  - For giant multi-hour section timestamps (>45 min each), scale proportionally to cover the actual study depth (~1 skill per 12-20 min).
+  - For tiny sub-minute micro-steps (<1 min trivial actions), group trivial actions and count genuine distinct study skills.
+- Never return markdown or extra keys.`,
+      userText: `Video: "${youtube.title}" by ${youtube.authorName}
+${durationSeconds > 0 ? `Total duration: ${Math.round(durationSeconds / 60)} min\n` : ""}Total timestamps: ${allChapters.length}
+
+Timestamps (index. time | span | topic):
+${allChapters
+  .map((chapter) => {
+    const spanLabel =
+      chapter.spanSeconds > 0
+        ? chapter.spanSeconds >= 60
+          ? `${Math.round(chapter.spanSeconds / 60)}m`
+          : `${chapter.spanSeconds}s`
+        : "unknown";
+    return `${chapter.index}. ${formatTimestamp(chapter.seconds)} | ${spanLabel} | ${chapter.topic}`;
+  })
+  .join("\n")}${
+        hasExtraUserText
+          ? `\n\nExtra user notes/syllabus:\n${extraUserText.slice(0, 1200)}`
+          : ""
+      }`,
+      maxOutputTokens: allChapters.length > 200 ? 8192 : 4096,
+      temperature: 0.2,
+    });
+
+    if (isRecord(parsed)) {
+      if (Array.isArray(parsed.studyIndexes)) {
+        const indexSet = new Set(
+          parsed.studyIndexes
+            .map((value) => Number(value))
+            .filter(
+              (value) =>
+                Number.isInteger(value) &&
+                value >= 1 &&
+                value <= allChapters.length
+            )
+        );
+        if (indexSet.size > 0) {
+          aiStudyChapters = allChapters.filter((chapter) =>
+            indexSet.has(chapter.index)
+          );
+        }
+      }
+
+      if (
+        typeof parsed.recommendedSkills === "number" &&
+        Number.isFinite(parsed.recommendedSkills)
+      ) {
+        aiRecommendedSkills = Math.round(parsed.recommendedSkills);
+      }
+    }
+  } catch {
+    // Fall back to deterministic timestamp analysis.
+  }
+
+  return reconcileAutoVideoPlan({
+    allChapters,
+    studyChapters: aiStudyChapters ?? fallbackStudy,
+    aiRecommendedSkills,
+    durationSeconds,
+    hasExtraUserText,
+  });
+}
+
+async function generateEnrichedTimestampTree(
+  youtube: YouTubeMetadata,
+  videoId: string,
+  chapters: ChapterWithSpan[]
+): Promise<SkillTree> {
+  const makeNodeId = (chapter: ChapterWithSpan, position: number) =>
+    `c${position + 1}-${slugifyPlaylistTitle(chapter.topic).slice(0, 36)}`;
+
+  const nodes: SkillNode[] = chapters.map((chapter, position) => ({
+    id: makeNodeId(chapter, position),
+    title: chapter.topic,
+    description: `Study "${chapter.topic}" (${formatTimestamp(chapter.seconds)}) in ${youtube.title}.`,
+    xp:
+      chapter.spanSeconds > 0
+        ? Math.min(
+            150,
+            Math.max(50, 50 + Math.round((chapter.spanSeconds / 60) * 2))
+          )
+        : 80,
+    prerequisites:
+      position === 0 ? [] : [makeNodeId(chapters[position - 1], position - 1)],
+    status: "Locked",
+    notes: "",
+    links: [],
+    resourceUrl: `${youtube.url}&t=${chapter.seconds}`,
+  }));
+
+  const chunkSize = 20;
+  const handledPositions = new Set<number>();
+
+  for (let offset = 0; offset < chapters.length; offset += chunkSize) {
+    const chunk = chapters.slice(offset, offset + chunkSize);
+    const chunkIndexes = new Set(
+      chunk.map((_chapter, idx) => offset + idx + 1)
+    );
+    const earlierSummary =
+      offset > 0
+        ? `\nEarlier chapters already in this tree (for parent prerequisites):\n${chapters
+            .slice(0, offset)
+            .map((chapter, idx) => `${idx + 1}. ${chapter.topic}`)
+            .join("\n")}\n`
+        : "";
+
+    const systemPrompt = `You are enriching a timestamped YouTube study tree.
+
+Return ONLY a JSON object with this shape:
+{
+  "items": [
+    {
+      "index": 1,
+      "summary": "A concise one-sentence summary of what is learned.",
+      "xp": 80,
+      "prerequisites": []
+    }
+  ]
+}
+
+Rules:
+- Return exactly one item for every chapter index in this batch.
+- Never omit an index.
+- summary must be concise and specific to that topic.
+- xp must be an integer from 50 to 200, scaled by depth and duration.
+- prerequisites may be earlier chapter indexes (1-based integers < current index).
+- Never reference the current index or a later index.
+- List ONLY direct immediate parents in prerequisites. Never repeat a root or grandparent index when a closer parent already implies it.
+- Keep 1-2 prerequisites per node (at most 3 for a final capstone).
+- Keep at most 3 direct children per node.
+- Distribute topics across 2-4 balanced parallel tracks when independent, and converge related branches into milestone/capstone chapters.
+- Do not return nodes, ids, titles, or URLs; TypeScript already owns those.`;
+
+    const userText = `Video: "${youtube.title}" by ${youtube.authorName}
+Batch: ${offset + 1}-${offset + chunk.length} of ${chapters.length}${earlierSummary}
+Chapters in this batch (index. time | span | topic):
+${chunk
+  .map((chapter, idx) => {
+    const posIndex = offset + idx + 1;
+    const spanLabel =
+      chapter.spanSeconds > 0
+        ? `${Math.max(1, Math.round(chapter.spanSeconds / 60))}m`
+        : "unknown";
+    return `${posIndex}. ${formatTimestamp(chapter.seconds)} | ${spanLabel} | ${chapter.topic}`;
+  })
+  .join("\n")}
+
+Return items only for these indexes: ${[...chunkIndexes].join(", ")}.`;
+
+    try {
+      const parsed = await requestStructuredJson({
+        systemPrompt,
+        userText,
+        maxOutputTokens: 8192,
+        temperature: 0.6,
+      });
+
+      const rawItems =
+        isRecord(parsed) && Array.isArray(parsed.items)
+          ? parsed.items
+          : Array.isArray(parsed)
+            ? parsed
+            : [];
+
+      for (const raw of rawItems) {
+        if (!isRecord(raw)) continue;
+        const index = Number(raw.index);
+        if (!Number.isInteger(index) || !chunkIndexes.has(index)) continue;
+
+        const nodeIndex = index - 1;
+        if (nodeIndex < 0 || nodeIndex >= nodes.length) continue;
+
+        const summary =
+          typeof raw.summary === "string" ? raw.summary.trim() : "";
+        const xp =
+          typeof raw.xp === "number" && Number.isFinite(raw.xp)
+            ? Math.min(200, Math.max(50, Math.floor(raw.xp)))
+            : null;
+        const rawPrerequisites = Array.isArray(raw.prerequisites)
+          ? raw.prerequisites
+          : null;
+        const hasPrerequisiteField = rawPrerequisites !== null;
+        const prerequisiteIds = [
+          ...new Set(
+            (rawPrerequisites ?? [])
+              .map(parsePrerequisiteIndex)
+              .filter(
+                (value): value is number =>
+                  value !== null && value >= 1 && value < index
+              )
+              .map((value) => nodes[value - 1]?.id)
+              .filter((id): id is string => Boolean(id))
+          ),
+        ];
+
+        nodes[nodeIndex] = {
+          ...nodes[nodeIndex],
+          ...(summary ? { description: summary } : {}),
+          ...(xp !== null ? { xp } : {}),
+          ...(hasPrerequisiteField
+            ? { prerequisites: prerequisiteIds }
+            : {}),
+        };
+        handledPositions.add(nodeIndex);
+      }
+    } catch {
+      // Keep deterministic defaults for this batch.
+    }
+  }
+
+  for (let position = 0; position < nodes.length; position += 1) {
+    if (handledPositions.has(position)) continue;
+    if (position > 0 && nodes[position].prerequisites.length === 0) {
+      nodes[position] = {
+        ...nodes[position],
+        prerequisites: [nodes[position - 1].id],
+      };
+    }
+  }
+  if (nodes.length > 0) {
+    nodes[0] = { ...nodes[0], prerequisites: [] };
+  }
+
+  const edges: SkillTree["edges"] = [];
+  const edgeKeys = new Set<string>();
+  for (const node of nodes) {
+    for (const prerequisite of node.prerequisites) {
+      const key = `${prerequisite}->${node.id}`;
+      if (edgeKeys.has(key)) continue;
+      edgeKeys.add(key);
+      edges.push({ source: prerequisite, target: node.id });
+    }
+  }
+
+  const tree = normalizeSkillTree({
+    id: `yt-video-${videoId}-${slugifyPlaylistTitle(youtube.title).slice(0, 24)}`,
+    title: youtube.title,
+    nodes,
+    edges,
+  });
+
+  if (!tree) {
+    throw new Error("Could not build the video skill tree. Try again.");
+  }
+
+  return markCapstoneBoss(pruneTreePrerequisites(tree));
+}
+
 export interface PlaylistInfo {
   source: PlaylistSource;
   count: number;
@@ -1107,6 +1713,7 @@ export async function generateSkillTreeFromText(
   const playlistLink = parseYouTubePlaylistUrl(trimmedText);
   const youtubeLink = playlistLink ? null : findYouTubeUrl(trimmedText);
   let youtube: YouTubeMetadata | null = null;
+  let videoId = "";
   let playlist: YouTubePlaylistContext | null = null;
 
   if (playlistLink) {
@@ -1126,6 +1733,7 @@ export async function generateSkillTreeFromText(
   } else if (youtubeLink) {
     const parsedLink = parseYouTubeUrl(youtubeLink.clean);
     if (parsedLink) {
+      videoId = parsedLink.videoId;
       youtube = await fetchYouTubeContext(parsedLink.videoId);
     }
 
@@ -1140,6 +1748,7 @@ export async function generateSkillTreeFromText(
   if (youtube) {
     for (const chapter of [
       ...youtube.chapters,
+      ...parseChapterMarkers(youtube.description),
       ...parseChapterMarkers(trimmedText),
     ]) {
       if (!chapterMap.has(chapter.seconds)) {
@@ -1147,29 +1756,9 @@ export async function generateSkillTreeFromText(
       }
     }
   }
-  const chapters = [...chapterMap.entries()]
+  const rawChapters = [...chapterMap.entries()]
     .map(([seconds, topic]) => ({ seconds, topic }))
     .sort((a, b) => a.seconds - b.seconds);
-
-  const youtubeRules = youtube
-    ? `
-
-YouTube-specific rules:
-- The source is the YouTube video "${youtube.title}" by ${youtube.authorName}.
-- Treat that title and channel as the authoritative subject. Do not invent a different topic.
-- Set every node's "resourceUrl" to "${youtube.url}".
-- A chapter list is provided below as [timestamp in seconds -> topic]. Every node whose topic matches a chapter MUST append that exact timestamp: "${youtube.url}&t=<seconds>".
-- Treat chapters as topics, not as a forced sequence. Put the 1-2 intro/overview chapters as root nodes.
-- Split the remaining topics into 2-4 parallel branches by concept or algorithm. Only chain strictly sequential topics inside a branch.
-- Keep max 3 direct children per node, and list only direct immediate parents in prerequisites.
-- Converge related branches into a final review/capstone node. Prefer convergence nodes with 2+ prerequisites.
-- Do NOT create one long chain where every node has exactly one parent and one child.
-- Never invent a timestamp. If a node has no matching chapter, use the plain video URL.${
-        chapters.length === 0
-          ? "\n- No chapter timestamps were provided, so do not add &t= to any node."
-          : ""
-      }`
-    : "";
 
   if (playlist) {
     options.onPlaylistInfo?.({
@@ -1195,7 +1784,11 @@ YouTube-specific rules:
     Boolean(playlist) && averageDurationSeconds > 45 * 60;
 
   const videoLimit = oneVideoPerNode
-    ? Math.min(MAX_TREE_NODES, playlistVideos.length, maxNodes ?? 60)
+    ? Math.min(
+        MAX_TREE_NODES,
+        playlistVideos.length,
+        maxNodes ?? MAX_TREE_NODES
+      )
     : Math.min(MAX_TREE_NODES, playlistVideos.length);
   const cappedVideos = playlistVideos.slice(0, videoLimit);
   const playlistCapped = playlistVideos.length > cappedVideos.length;
@@ -1208,7 +1801,55 @@ YouTube-specific rules:
     );
   }
 
-  const nodeLimit = Math.min(MAX_TREE_NODES, maxNodes ?? 20);
+  let chapters: ChapterMarker[] = rawChapters;
+  let autoVideoPlan: {
+    studyChapters: ChapterWithSpan[];
+    targetNodes: number;
+  } | null = null;
+
+  if (youtube && maxNodes === undefined) {
+    const extraUserText = youtubeLink
+      ? trimmedText
+          .replace(youtubeLink.raw, "")
+          .replace(/^\s*.*?\d{1,2}(?::\d{2}){1,2}.*$/gm, "")
+          .trim()
+      : "";
+    autoVideoPlan = await planAutoVideoStudy(
+      youtube,
+      rawChapters,
+      extraUserText
+    );
+    if (autoVideoPlan.studyChapters.length > 0) {
+      chapters = autoVideoPlan.studyChapters.map(({ seconds, topic }) => ({
+        seconds,
+        topic,
+      }));
+    }
+  }
+
+  const totalPlaylistSeconds = playlistVideos.reduce(
+    (sum, video) => sum + video.durationSeconds,
+    0
+  );
+  const defaultGroupedPlaylistLimit = Math.max(
+    20,
+    Math.min(
+      120,
+      Math.round(totalPlaylistSeconds / 1200) || playlistVideos.length * 2
+    )
+  );
+  const nodeLimit = Math.min(
+    MAX_TREE_NODES,
+    Math.max(
+      1,
+      maxNodes ??
+        (playlist
+          ? defaultGroupedPlaylistLimit
+          : autoVideoPlan
+            ? autoVideoPlan.targetNodes
+            : 20)
+    )
+  );
 
   if (playlist && oneVideoPerNode) {
     const enriched = await generateEnrichedPlaylistTree(playlist, cappedVideos);
@@ -1218,6 +1859,50 @@ YouTube-specific rules:
     });
     return enriched;
   }
+
+  if (
+    youtube &&
+    videoId &&
+    autoVideoPlan &&
+    autoVideoPlan.studyChapters.length > 35 &&
+    nodeLimit >= autoVideoPlan.studyChapters.length
+  ) {
+    const selectedChapters = autoVideoPlan.studyChapters.slice(0, nodeLimit);
+    const enriched = await generateEnrichedTimestampTree(
+      youtube,
+      videoId,
+      selectedChapters
+    );
+    options.onGenerationStats?.({
+      requestedMax: selectedChapters.length,
+      generatedCount: enriched.nodes.length,
+    });
+    return enriched;
+  }
+
+  const youtubeRules = youtube
+    ? `
+
+YouTube-specific rules:
+- The source is the YouTube video "${youtube.title}" by ${youtube.authorName}.
+- Treat that title and channel as the authoritative subject. Do not invent a different topic.
+- Set every node's "resourceUrl" to "${youtube.url}".
+- A chapter list is provided below as [timestamp in seconds -> topic]. Every node whose topic matches a chapter MUST append that exact timestamp: "${youtube.url}&t=<seconds>".
+- Treat chapters as topics, not as a forced sequence. Put the 1-2 intro/overview chapters as root nodes.
+- Split the remaining topics into 2-4 parallel branches by concept or algorithm. Only chain strictly sequential topics inside a branch.
+- Keep max 3 direct children per node, and list only direct immediate parents in prerequisites.
+- Converge related branches into a final review/capstone node. Prefer convergence nodes with 2+ prerequisites.
+- Do NOT create one long chain where every node has exactly one parent and one child.
+- Never invent a timestamp. If a node has no matching chapter, use the plain video URL.${
+        autoVideoPlan && autoVideoPlan.studyChapters.length > 0
+          ? `\n- Focus on the ${chapters.length} actual study chapter(s) listed below (ignore non-study intros, sponsors, breaks, or outros).`
+          : ""
+      }${
+        chapters.length === 0
+          ? "\n- No chapter timestamps were provided, so do not add &t= to any node."
+          : ""
+      }`
+    : "";
 
   const playlistVideoLines = cappedVideos
     .map(
@@ -1308,11 +1993,16 @@ URL: ${youtube.url}${
     geminiParts.push({ fileData: { fileUri: youtube.url } });
   }
 
+  const singleShotMaxTokens = Math.min(
+    65536,
+    Math.max(8192, nodeLimit * 180)
+  );
+
   const parsed = await requestStructuredJson({
     systemPrompt,
     userText: textPart,
     geminiParts,
-    maxOutputTokens: 8192,
+    maxOutputTokens: singleShotMaxTokens,
     temperature: 0.7,
   });
 
@@ -1339,7 +2029,7 @@ CORRECTION REQUIRED:
       systemPrompt: repairPrompt,
       userText: textPart,
       geminiParts,
-      maxOutputTokens: 8192,
+      maxOutputTokens: singleShotMaxTokens,
       temperature: 0.7,
     });
     const repaired = normalizeSkillTree(repairedParsed);

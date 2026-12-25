@@ -69,9 +69,8 @@ export default function GenerateModal({
   const [youtubeApiKeyDraft, setYoutubeApiKeyDraft] = useState(() =>
     loadYouTubeApiKey()
   );
-  const [maxNodesOption, setMaxNodesOption] = useState<
-    "auto" | "15" | "25" | "40" | "60" | "80" | "120" | "200" | "300"
-  >("auto");
+  const [maxSkills, setMaxSkills] = useState(20);
+  const [autoMode, setAutoMode] = useState<"off" | "auto">("off");
   const [sourceNotice, setSourceNotice] = useState("");
   const [playlistInfo, setPlaylistInfo] = useState<{
     source: string;
@@ -93,7 +92,28 @@ export default function GenerateModal({
     activeSettings.model.trim() || activePreset.defaultModel || "not set";
   const activeApiKey = activeSettings.apiKey.trim();
   const detectedPlaylist = parseYouTubePlaylistUrl(sourceText);
-  const detectedYouTubeUrl = getCleanYouTubeUrl(sourceText);
+  const detectedYouTubeUrl = detectedPlaylist
+    ? null
+    : getCleanYouTubeUrl(sourceText);
+  const showAutoOption = Boolean(detectedPlaylist || detectedYouTubeUrl);
+  const isAutoSelected = showAutoOption && autoMode === "auto";
+
+  const updateSourceText = (nextText: string) => {
+    const nextPlaylist = parseYouTubePlaylistUrl(nextText);
+    const nextVideo = nextPlaylist ? null : getCleanYouTubeUrl(nextText);
+
+    if (
+      nextPlaylist &&
+      (!detectedPlaylist ||
+        detectedPlaylist.playlistId !== nextPlaylist.playlistId)
+    ) {
+      setAutoMode("auto");
+    } else if (!nextPlaylist && (detectedPlaylist || !nextVideo)) {
+      setAutoMode("off");
+    }
+
+    setSourceText(nextText);
+  };
 
   const handlePdfUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -129,7 +149,7 @@ export default function GenerateModal({
 
     const insertPasted = (value: string) => {
       event.preventDefault();
-      setSourceText(
+      updateSourceText(
         `${sourceText.slice(0, start)}${value}${sourceText.slice(end)}`
       );
       setError("");
@@ -188,7 +208,9 @@ export default function GenerateModal({
   const handleCopyPrompt = async () => {
     if (!sourceText.trim()) return;
     try {
-      await copyTextToClipboard(buildAiPrompt(sourceText));
+      await copyTextToClipboard(
+        buildAiPrompt(sourceText, isAutoSelected ? undefined : maxSkills)
+      );
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -205,8 +227,7 @@ export default function GenerateModal({
     let stats: GenerationStats | undefined;
     try {
       const tree = await generateSkillTreeFromText(sourceText, {
-        maxNodes:
-          maxNodesOption === "auto" ? undefined : Number(maxNodesOption),
+        maxNodes: isAutoSelected ? undefined : maxSkills,
         onNotice: (message) =>
           setSourceNotice((previous) =>
             previous ? `${previous} ${message}` : message
@@ -217,7 +238,7 @@ export default function GenerateModal({
         },
       });
       onTreeGenerated(tree, stats);
-      setSourceText("");
+      updateSourceText("");
       setPdfName("");
     } catch (err) {
       setError(
@@ -390,7 +411,7 @@ export default function GenerateModal({
             <textarea
               value={sourceText}
               onChange={(e) => {
-                setSourceText(e.target.value);
+                updateSourceText(e.target.value);
                 setError("");
               }}
               onPaste={handleSourcePaste}
@@ -414,44 +435,81 @@ export default function GenerateModal({
             ) : null}
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-rpg-border bg-rpg-panel/40 px-3.5 py-3">
-            <div className="min-w-0">
-              <label className="text-[11px] font-bold text-rpg-text uppercase tracking-wider">
-                Max Skills
-              </label>
-              <p className="text-[10px] text-rpg-text-dimmed mt-0.5">
-                Auto uses the full playlist, or 20 for text/PDF.
-              </p>
+          <div className="rounded-xl border border-rpg-border bg-rpg-panel/40 px-3.5 py-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <label
+                  htmlFor="max-skills-slider"
+                  className="text-[11px] font-bold text-rpg-text uppercase tracking-wider"
+                >
+                  Max Skills
+                </label>
+                <p className="text-[10px] text-rpg-text-dimmed mt-0.5">
+                  {detectedPlaylist
+                    ? isAutoSelected
+                      ? "Auto uses the full playlist (up to 350). Drag slider to cap."
+                      : `Capped at up to ${maxSkills} skills from the playlist.`
+                    : detectedYouTubeUrl
+                      ? isAutoSelected
+                        ? "Auto inspects study timestamps before generating (up to 350)."
+                        : "Set max skills (5–350), or choose Auto to size from timestamps."
+                      : "Select max skills (5–350) for text or PDF."}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {showAutoOption && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAutoMode(isAutoSelected ? "off" : "auto")
+                    }
+                    aria-pressed={isAutoSelected}
+                    className={`min-h-[30px] max-md:min-h-[44px] px-2.5 rounded-lg border text-[11px] font-bold transition ${
+                      isAutoSelected
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/60 text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover"
+                    }`}
+                  >
+                    {detectedPlaylist
+                      ? "Auto (Full Playlist)"
+                      : "Auto (Timestamps)"}
+                  </button>
+                )}
+                {!isAutoSelected && (
+                  <span className="min-w-[2.5rem] text-right font-mono text-xs font-bold text-rpg-accent">
+                    {maxSkills}
+                  </span>
+                )}
+              </div>
             </div>
-            <select
-              value={maxNodesOption}
-              onChange={(event) =>
-                setMaxNodesOption(
-                  event.target.value as
-                    | "auto"
-                    | "15"
-                    | "25"
-                    | "40"
-                    | "60"
-                    | "80"
-                    | "120"
-                    | "200"
-                    | "300"
-                )
-              }
-              style={{ colorScheme: "dark" }}
-              className="shrink-0 p-2.5 rounded-lg border border-rpg-border bg-rpg-panel/60 text-rpg-text text-xs focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
-            >
-              <option value="auto">Auto (Full Playlist)</option>
-              <option value="15">15</option>
-              <option value="25">25</option>
-              <option value="40">40</option>
-              <option value="60">60</option>
-              <option value="80">80</option>
-              <option value="120">120</option>
-              <option value="200">200</option>
-              <option value="300">300</option>
-            </select>
+
+            <div className="flex items-center gap-2.5">
+              <span className="font-mono text-[10px] text-rpg-text-dimmed shrink-0">
+                5
+              </span>
+              <input
+                id="max-skills-slider"
+                type="range"
+                min={5}
+                max={350}
+                step={5}
+                value={maxSkills}
+                onChange={(event) => {
+                  setMaxSkills(Number(event.target.value));
+                  if (autoMode === "auto") {
+                    setAutoMode("off");
+                  }
+                }}
+                aria-label="Max skills"
+                style={{ accentColor: "var(--color-rpg-accent)" }}
+                className={`h-1.5 max-md:h-6 min-w-0 flex-1 cursor-pointer transition-opacity ${
+                  isAutoSelected ? "opacity-55 hover:opacity-100" : ""
+                }`}
+              />
+              <span className="font-mono text-[10px] text-rpg-text-dimmed shrink-0">
+                350
+              </span>
+            </div>
           </div>
 
           {playlistInfo && (
