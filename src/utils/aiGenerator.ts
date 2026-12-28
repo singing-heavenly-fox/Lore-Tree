@@ -15,12 +15,27 @@ import {
   parseYouTubeUrl,
 } from "./youtube";
 import { getActiveProvider, loadAIConfig, saveAIConfig } from "./storage";
-import { PHASE_COLOR_IDS } from "./phaseColors";
+import {
+  ALL_PHASE_COLOR_IDS,
+  PHASE_PALETTE_IDS,
+  getPhasePaletteToken,
+} from "./phaseColors";
+import { assignDistinctPhaseColors } from "./blueprintHelpers";
 import {
   AI_PROVIDER_PRESETS,
   type AIProviderId,
   type AIProviderSettings,
+  isVisionCapableModel,
+  providerSupportsMultimodal,
+  providerSupportsNativePdf,
 } from "./providers";
+import { renderPdfPagesToImages, isPdfSmallEnoughForInline } from "./pdfVision";
+import {
+  generateTreeFromLargePdfIfNeeded,
+  type PdfDocumentType,
+} from "./pdfChunker";
+
+export type { PdfDocumentType };
 
 const YOUTUBE_API_KEY_STORAGE_KEY = "youtube-data-api-key";
 export const DEFAULT_GEMINI_MODEL =
@@ -72,7 +87,7 @@ export interface YouTubePlaylistContext {
 }
 
 const YOUTUBE_URL_PATTERN =
-  /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/watch\?[^\s#]*v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/i;
+  /(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?[^\s#]*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
 
 export function findYouTubeUrl(
   text: string
@@ -114,28 +129,30 @@ export async function fetchYouTubeMetadata(
     throw new Error("That is not a supported YouTube URL.");
   }
 
-  const response = await fetch(
-    `https://noembed.com/embed?url=${encodeURIComponent(cleanUrl)}`
-  );
-  if (!response.ok) {
-    throw new Error(
-      `Could not fetch YouTube metadata (${response.status}).`
-    );
+  for (const endpoint of [
+    `https://noembed.com/embed?url=${encodeURIComponent(cleanUrl)}`,
+    `https://www.youtube.com/oembed?url=${encodeURIComponent(cleanUrl)}&format=json`,
+  ]) {
+    try {
+      const response = await fetch(endpoint);
+      if (!response.ok) continue;
+      const data = (await response.json()) as NoembedResponse;
+      const title = data.title?.trim();
+      if (!data.error && title) {
+        return {
+          url: cleanUrl,
+          title,
+          authorName: data.author_name?.trim() || "Unknown channel",
+          description: "",
+          chapters: [],
+        };
+      }
+    } catch {
+      // Try next public oEmbed endpoint.
+    }
   }
 
-  const data = (await response.json()) as NoembedResponse;
-  const title = data.title?.trim();
-  if (data.error || !title) {
-    throw new Error(data.error || "YouTube metadata was unavailable.");
-  }
-
-  return {
-    url: cleanUrl,
-    title,
-    authorName: data.author_name?.trim() || "Unknown channel",
-    description: "",
-    chapters: [],
-  };
+  throw new Error("YouTube metadata was unavailable.");
 }
 
 interface YouTubeMetaResponse {
@@ -493,7 +510,8 @@ export async function fetchYouTubePlaylistContext(
 
 type GeminiPart =
   | { text: string }
-  | { fileData: { fileUri: string } };
+  | { fileData: { fileUri: string } }
+  | { inlineData: { mimeType: string; data: string } };
 
 function cleanChapterTopic(raw: string): string {
   return raw
@@ -537,7 +555,7 @@ export function parseChapterMarkers(text: string): ChapterMarker[] {
   return chapters.sort((a, b) => a.seconds - b.seconds);
 }
 
-export const SKILL_TREE_SYSTEM_PROMPT = `You are a curriculum designer who converts syllabus text or YouTube playlist lists into a SkillTree JSON object.
+export const SKILL_TREE_SYSTEM_PROMPT = `You are a curriculum designer who converts syllabus text, YouTube playlist lists, or PDF content into a SkillTree JSON object.
 
 Return ONLY one JSON object. Do not use markdown, code fences, or commentary.
 
@@ -555,11 +573,24 @@ The JSON must have exactly this shape:
       "status": "Locked",
       "notes": "",
       "links": [],
-      "resourceUrl": ""
+      "resourceUrl": "",
+      "subQuests": [
+        { "id": "sub-1", "text": "Recall question or worked step", "done": false }
+      ],
+      "sourceFile": "source-filename.pdf",
+      "pdfPages": [startPage, endPage],
+      "videoUrl": "https://www.youtube.com/watch?v=video-id&t=860",
+      "videoId": "video-id",
+      "videoTitle": "Optional source video title",
+      "videoStartSec": 860,
+      "videoEndSec": 1690
     }
   ],
   "edges": [
     { "source": "another-node-id", "target": "kebab-case-node-id" }
+  ],
+  "chapters": [
+    { "id": "chapter-1", "title": "Phase Zone title", "nodeIds": ["node-id-1", "node-id-2"] }
   ]
 }
 
@@ -577,21 +608,148 @@ Rules:
 - Use realistic XP values that increase with difficulty, roughly 60 to 500.
 - Every node must use status "Locked", notes "", and links [].
 - All ids must be unique kebab-case strings.
+- Clean, readable math formatting: write crisp Unicode math symbols (≡, ≤, ≥, ≠, →, ∑, ×, ∞, a², aᵢ, mod) in short description strings instead of garbled PDF artifacts or raw LaTeX fragments inside backticks.
+- subQuests is optional: 0-2 starter recall questions or worked steps per node, each with { id, text, done: false }.
+- pdfPages is optional [startPage, endPage] when the skill clearly comes from a specific page span in the source PDF; clamp both values to valid page numbers (>= 1).
+- sourceFile is optional: exact filename (e.g. "Module1.pdf" or "LectureNotes.docx") of the primary source document this skill comes from when multiple files or named documents are provided.
+- videoUrl, videoId, videoTitle, videoStartSec, videoEndSec are optional for video/playlist-sourced skills: attach the exact source videoId, videoTitle, videoStartSec, videoEndSec (clamped to video duration), and watch/timestamp URL (alongside resourceUrl) when derived from YouTube chapters or videos.
+- chapters is optional: group related skills into Phase Zones with { id, title, nodeIds }; each nodeId must reference an existing node.
 - Do not include any extra keys.`;
 
-export function buildAiPrompt(sourceText: string, maxNodes?: number): string {
-  const limitNote =
-    typeof maxNodes === "number" && Number.isFinite(maxNodes) && maxNodes > 0
-      ? `\n\nNode count for this request:\n- Target up to ${Math.min(
-          MAX_TREE_NODES,
-          Math.max(1, Math.round(maxNodes))
-        )} nodes.`
-      : "";
+export function multiSourceRuleAppendix(sourceFileNames?: string[]): string {
+  if (!sourceFileNames || sourceFileNames.length === 0) return "";
+  if (sourceFileNames.length === 1) {
+    return `
 
-  return `${SKILL_TREE_SYSTEM_PROMPT}${limitNote}
+Source document:
+- Skills originate from "${sourceFileNames[0]}". Set sourceFile to "${sourceFileNames[0]}" on nodes derived from it (alongside pdfPages or video citation fields when applicable).`;
+  }
+
+  const numberedList = sourceFileNames
+    .map((name, index) => `  ${index + 1}. "${name}"`)
+    .join("\n");
+
+  return `
+
+Multi-document synthesis rules (${sourceFileNames.length} attached sources, in user order):
+${numberedList}
+- Merge overlapping or repeated concepts across sources into unified skill nodes instead of creating duplicate nodes.
+- Map distinct modules, files, or videos/playlists into distinct Phase Zones in chapters ({ id, title, nodeIds }), using distinct progression zones while keeping cross-source prerequisite edges intact.
+- Attach the exact matching "sourceFile" from the list above (and "pdfPages": [startPage, endPage] for PDF sources) on every PDF/Word node.
+- For skills originating from YouTube videos or chapters, populate "videoUrl", "videoId", "videoTitle", "videoStartSec", "videoEndSec", and "resourceUrl" with that exact video or chapter timestamp URL ("https://www.youtube.com/watch?v=...&t=...") when provided.`;
+}
+
+export function buildRangeConstraintNote(
+  minNodes?: number,
+  maxNodes?: number
+): string {
+  if (typeof maxNodes !== "number" || !Number.isFinite(maxNodes) || maxNodes <= 0) {
+    return "";
+  }
+  const maxLimit = Math.min(MAX_TREE_NODES, Math.max(1, Math.round(maxNodes)));
+  const minLimit =
+    typeof minNodes === "number" && Number.isFinite(minNodes) && minNodes > 0
+      ? Math.min(maxLimit, Math.max(1, Math.round(minNodes)))
+      : undefined;
+
+  if (minLimit !== undefined && minLimit < maxLimit) {
+    const midpoint = Math.round((minLimit + maxLimit) / 2);
+    return `
+
+Skill count range for this request (STRICT CONTRACT):
+- You MUST generate AT LEAST ${minLimit} and AT MOST ${maxLimit} distinct skills (aim near ~${midpoint} skills if source depth supports it). Stopping early at 20–30 skills when ${minLimit} is required is a failure.
+- Break broad topics into atomic definitions, theorems, proof techniques, individual worked problem archetypes (e.g., separate distinct homework problems into distinct skills rather than one vague node), edge cases, and synthesis checkpoints, distributed proportionally across all uploaded files and page ranges.
+- Write clean readable Unicode math symbols (≡, ≤, ≥, ≠, →, ∑, ×, ∞, ², ᵢ, mod) inside concise "description" strings instead of raw backticked LaTeX commands.`;
+  }
+
+  if (minLimit !== undefined) {
+    return `
+
+Node count for this request:
+- Generate exactly ${maxLimit} distinct skills (at least ${minLimit}, at most ${maxLimit}).
+- Break broad topics into atomic definitions, worked examples, and checkpoints; write clean Unicode math symbols (≡, ≤, ≥, ≠, →, ∑, ×, ∞, ², ᵢ, mod) in short descriptions instead of raw LaTeX.`;
+  }
+
+  return `
+
+Node count for this request:
+- Target up to ${maxLimit} nodes.
+- Never exceed ${maxLimit} nodes.
+- Write clean Unicode math symbols (≡, ≤, ≥, ≠, →, ∑, ×, ∞, ², ᵢ, mod) in short descriptions instead of raw LaTeX.`;
+}
+
+export function buildAiPrompt(
+  sourceText: string,
+  maxNodes?: number,
+  documentType?: PdfDocumentType,
+  customInstructions?: string,
+  sourceFileNames?: string[],
+  minNodes?: number
+): string {
+  const limitNote = buildRangeConstraintNote(minNodes, maxNodes);
+
+  const docTypeNote = documentType
+    ? `\n\n${documentTypeRuleAppendix(documentType)}`
+    : "";
+  const multiSourceNote = multiSourceRuleAppendix(sourceFileNames);
+  const customNote = customInstructions
+    ? `\n\nCustom instructions:\n${customInstructions}`
+    : "";
+
+  return `${SKILL_TREE_SYSTEM_PROMPT}${limitNote}${docTypeNote}${multiSourceNote}${customNote}
 
 Syllabus / playlist content:
 ${sourceText}`;
+}
+
+/** Document-type specific rule appendix appended to the system prompt. */
+export function documentTypeRuleAppendix(documentType: PdfDocumentType): string {
+  switch (documentType) {
+    case "course-roadmap":
+      return `
+Generation style: Course Roadmap (Video / Series).
+- Map course chapters or playlist modules into distinct colored Phase Zones in the "chapters" array ({ id, title, nodeIds }).
+- Sequence skills from setup/fundamentals to advanced synthesis while branching independent modules into parallel tracks.
+- Attach exact videoUrl, videoId, videoTitle, videoStartSec, videoEndSec (and resourceUrl) to every video-sourced skill.`;
+    case "code-along":
+      return `
+Generation style: Code-Along Project.
+- Split lectures into concrete hands-on implementation milestones, setup checkpoints, feature builds, and testing/debugging steps.
+- Add 1-2 practical implementation subQuests per skill showing what to build or verify next.
+- Attach exact videoUrl, videoId, videoTitle, videoStartSec, videoEndSec (and resourceUrl) so learners jump directly to each build segment.`;
+    case "fast-digest":
+      return `
+Generation style: Fast Concept Digest.
+- Extract high-yield mental models, key definitions, core patterns, and edge cases concisely without fluff.
+- Include 1-2 starter subQuests (Memory Leaves) per node for quick active recall.
+- Attach exact videoUrl, videoId, videoTitle, videoStartSec, videoEndSec (and resourceUrl).`;
+    case "problem-set":
+      return `
+Document type: Problem Set / Homework.
+- Group skills by problem technique or method, not strictly by page order.
+- Each skill node should represent a problem type with worked-step sub-quests (step-by-step subQuests showing how to solve that problem type).
+- Build prerequisite chains: simpler problem types before harder variants.`;
+    case "exam-cram":
+      return `
+Document type: Exam Cram Guide.
+- Focus on high-yield concepts most likely to appear on an exam.
+- Prioritize definitions, formulas, theorems, and worked examples.
+- Every node should include 1-2 starter subQuests (Memory Leaves) for active recall: short Q&A pairs drawn from the node's content.
+- Include a capstone "Final Review" node that depends on all main branches.`;
+    case "textbook-chapters":
+      return `
+Document type: Textbook Chapters.
+- Map each chapter into its own Phase Zone (chapters array), one per textbook chapter.
+- Organize skills chapter-by-chapter with clear phase boundaries.
+- Within each chapter, build a logical progression from foundation to application.
+- Include a chapters array with { id, title, nodeIds } grouping each phase.`;
+    case "concept-roadmap":
+    default:
+      return `
+Document type: Concept Roadmap (default).
+- Build a prerequisite skill DAG: foundation concepts first, then dependent skills.
+- Logical parallel branches where topics are independent, converging into a capstone.`;
+  }
 }
 
 export function loadGeminiApiKey(): string {
@@ -650,6 +808,7 @@ function parseJsonResponse(raw: string): unknown {
 interface StructuredJsonRequest {
   systemPrompt: string;
   userText: string;
+  userImageParts?: { type: "image_url"; image_url: { url: string } }[];
   geminiParts?: GeminiPart[];
   maxOutputTokens?: number;
   temperature?: number;
@@ -789,11 +948,16 @@ async function requestOpenAICompatibleJson(
     request.maxOutputTokens ?? 4096
   );
 
+  const userContent: string | Array<{ type: string; text?: string; image_url?: { url: string } }> =
+    request.userImageParts?.length
+      ? [{ type: "text", text: request.userText }, ...request.userImageParts]
+      : request.userText;
+
   const body: Record<string, unknown> = {
     model,
     messages: [
       { role: "system", content: request.systemPrompt },
-      { role: "user", content: request.userText },
+      { role: "user", content: userContent },
     ],
     temperature: request.temperature ?? 0.7,
     max_tokens: requestedMaxTokens,
@@ -1690,15 +1854,685 @@ export interface PlaylistInfo {
 }
 
 export interface GenerationStats {
+  requestedMin?: number;
   requestedMax: number;
   generatedCount: number;
 }
 
+export type PdfProcessingMode = "smart-text" | "vision-native-pdf";
+
+export interface AdditionalPdfInput {
+  file: File;
+  pageNumbers: number[];
+  quality: "high" | "math-heavy" | "scanned-low-text";
+}
+
+export interface PdfGenerationInput {
+  file: File;
+  mode: PdfProcessingMode;
+  pageNumbers: number[];
+  quality: "high" | "math-heavy" | "scanned-low-text";
+  documentType: PdfDocumentType;
+  customInstructions: string;
+  additionalPdfs?: AdditionalPdfInput[];
+}
+
+export type ScopedYouTubeGenerationInput =
+  | {
+      kind: "video";
+      videoId: string;
+      url: string;
+      title: string;
+      channelName: string;
+      durationSec: number;
+      chapters: ChapterMarker[];
+      description: string;
+    }
+  | {
+      kind: "playlist";
+      playlistId: string;
+      title: string;
+      channelName: string;
+      videos: PlaylistVideo[];
+    };
+
+export interface VideoMetadataSource {
+  videoId: string;
+  title: string;
+  durationSec: number;
+}
+
 export interface GenerateTreeOptions {
+  minNodes?: number;
   maxNodes?: number;
+  /** When true (default when minNodes is provided), runs up to 2 deficit top-up passes if initial tree is under minNodes. */
+  autoExpandUnderMin?: boolean;
   onNotice?: (message: string) => void;
   onPlaylistInfo?: (info: PlaylistInfo) => void;
   onGenerationStats?: (stats: GenerationStats) => void;
+  // Multimodal PDF ingestion options.
+  pdfInput?: PdfGenerationInput;
+  // Pre-scoped single YouTube video or playlist from the UI queue card.
+  scopedYouTube?: ScopedYouTubeGenerationInput;
+  // Video durations/titles across queue sources for timestamp clamping & citations.
+  videoSources?: VideoMetadataSource[];
+  // Skip implicit single-URL override when combining multiple queue sources.
+  disableImplicitUrlDetection?: boolean;
+  // Enable 2-step large-document chunking for non-PDF / multi-file Smart Text.
+  largeDocChunking?: boolean;
+  // Ordered filenames / labels of all attached sources.
+  sourceFileNames?: string[];
+  // Document-type preset for generation style.
+  documentType?: PdfDocumentType;
+  customInstructions?: string;
+}
+
+function normalizeTitleKey(value: string): string {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function wouldAddingEdgeCreateCycle(
+  edges: Array<{ source: string; target: string }>,
+  prereqId: string,
+  dependentId: string
+): boolean {
+  if (prereqId === dependentId) return true;
+  const adjacency = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = adjacency.get(edge.source) ?? [];
+    list.push(edge.target);
+    adjacency.set(edge.source, list);
+  }
+  const visited = new Set<string>();
+  const stack = [dependentId];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current === prereqId) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    for (const next of adjacency.get(current) ?? []) {
+      if (!visited.has(next)) stack.push(next);
+    }
+  }
+  return false;
+}
+
+function summarizeSourceCoverage(
+  tree: SkillTree,
+  sourceFileNames: string[]
+): string {
+  const byFile = new Map<string, Set<number>>();
+  let unattributedCount = 0;
+
+  for (const node of tree.nodes) {
+    const file = node.sourceFile?.trim();
+    if (!file) {
+      unattributedCount += 1;
+      continue;
+    }
+    const pages = byFile.get(file) ?? new Set<number>();
+    if (node.pdfPages) {
+      const start = Math.max(1, node.pdfPages[0]);
+      const end = Math.max(start, node.pdfPages[1]);
+      for (let p = start; p <= Math.min(end, start + 20); p += 1) {
+        pages.add(p);
+      }
+    }
+    byFile.set(file, pages);
+  }
+
+  const lines: string[] = [];
+  const targets =
+    sourceFileNames.length > 0 ? sourceFileNames : Array.from(byFile.keys());
+  for (const name of targets) {
+    const matchingNodes = tree.nodes.filter(
+      (n) => n.sourceFile?.toLowerCase() === name.toLowerCase()
+    ).length;
+    const pages = Array.from(byFile.get(name) ?? []).sort((a, b) => a - b);
+    lines.push(
+      `- ${name}: ${matchingNodes} existing skills${
+        pages.length > 0 ? ` (covered pages: ${pages.slice(0, 15).join(", ")}${pages.length > 15 ? "…" : ""})` : ""
+      }`
+    );
+  }
+  if (unattributedCount > 0 && lines.length === 0) {
+    lines.push(`- ${unattributedCount} existing skills in blueprint`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Validate, deduplicate, and merge newly expanded skill nodes into an existing
+ * blueprint without discarding user edits to title, phase colors, or pruned nodes.
+ */
+export function mergeExpandedNodes(
+  baseTree: SkillTree,
+  rawExpansion: unknown,
+  maxNodes: number,
+  sourceFileNames: string[] = [],
+  pdfFileNames: string[] = [],
+  videoSources: VideoMetadataSource[] = []
+): { tree: SkillTree; addedCount: number } {
+  const remainingBudget = Math.max(0, maxNodes - baseTree.nodes.length);
+  if (remainingBudget <= 0 || !isRecord(rawExpansion)) {
+    return { tree: baseTree, addedCount: 0 };
+  }
+
+  const rawList = Array.isArray(rawExpansion.newNodes)
+    ? rawExpansion.newNodes
+    : Array.isArray(rawExpansion.nodes)
+      ? rawExpansion.nodes
+      : [];
+  if (rawList.length === 0) {
+    return { tree: baseTree, addedCount: 0 };
+  }
+
+  const existingIds = new Set(baseTree.nodes.map((node) => node.id));
+  const existingTitles = new Set(
+    baseTree.nodes.map((node) => normalizeTitleKey(node.title)).filter(Boolean)
+  );
+  const titleToId = new Map<string, string>();
+  for (const node of baseTree.nodes) {
+    const key = normalizeTitleKey(node.title);
+    if (key) titleToId.set(key, node.id);
+  }
+
+  const nextNodes = [...baseTree.nodes];
+  const nextEdges = [...baseTree.edges];
+  const edgeKeys = new Set(
+    nextEdges.map((edge) => `${edge.source}->${edge.target}`)
+  );
+
+  const chapterList: SkillChapter[] = (baseTree.chapters ?? []).map((ch) => ({
+    ...ch,
+    nodeIds: [...ch.nodeIds],
+  }));
+  const chapterById = new Map(chapterList.map((ch) => [ch.id, ch]));
+
+  const rawNewChapters = Array.isArray(rawExpansion.newChapters)
+    ? rawExpansion.newChapters
+    : [];
+  const newChapterMetaById = new Map<string, string>();
+  for (const item of rawNewChapters) {
+    if (!isRecord(item)) continue;
+    const chId = typeof item.id === "string" ? item.id.trim() : "";
+    const chTitle = typeof item.title === "string" ? item.title.trim() : "";
+    if (chId && chTitle) {
+      newChapterMetaById.set(chId, chTitle);
+    }
+  }
+
+  let addedCount = 0;
+
+  for (const item of rawList) {
+    if (addedCount >= remainingBudget) break;
+    if (!isRecord(item)) continue;
+
+    const title = typeof item.title === "string" ? item.title.trim() : "";
+    const titleKey = normalizeTitleKey(title);
+    if (!title || !titleKey || existingTitles.has(titleKey)) continue;
+
+    const rawId = typeof item.id === "string" ? item.id.trim() : "";
+    const baseSlug = slugifyPlaylistTitle(rawId || title);
+    let candidateId = baseSlug;
+    let suffix = 2;
+    while (existingIds.has(candidateId)) {
+      candidateId = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+
+    const rawPrereqs = Array.isArray(item.prerequisites)
+      ? item.prerequisites.filter(
+          (entry): entry is string => typeof entry === "string" && entry.trim().length > 0
+        )
+      : [];
+
+    const acceptedPrereqs: string[] = [];
+    for (const rawParent of rawPrereqs) {
+      if (acceptedPrereqs.length >= 2) break;
+      const trimmed = rawParent.trim();
+      const resolvedParentId = existingIds.has(trimmed)
+        ? trimmed
+        : titleToId.get(normalizeTitleKey(trimmed));
+      if (!resolvedParentId || resolvedParentId === candidateId) continue;
+      if (acceptedPrereqs.includes(resolvedParentId)) continue;
+      if (wouldAddingEdgeCreateCycle(nextEdges, resolvedParentId, candidateId)) {
+        continue;
+      }
+      acceptedPrereqs.push(resolvedParentId);
+    }
+
+    const rawSubQuests = Array.isArray(item.subQuests)
+      ? item.subQuests
+          .filter(isRecord)
+          .map((sq, idx) => ({
+            id:
+              typeof sq.id === "string" && sq.id.trim()
+                ? sq.id.trim()
+                : `sub-${idx + 1}`,
+            text: typeof sq.text === "string" ? sq.text.trim() : "",
+            done: false,
+          }))
+          .filter((sq) => sq.text.length > 0)
+          .slice(0, 2)
+      : [];
+
+    const pdfPages: [number, number] | undefined =
+      Array.isArray(item.pdfPages) &&
+      item.pdfPages.length === 2 &&
+      typeof item.pdfPages[0] === "number" &&
+      typeof item.pdfPages[1] === "number" &&
+      Number.isFinite(item.pdfPages[0]) &&
+      Number.isFinite(item.pdfPages[1])
+        ? [
+            Math.max(1, Math.round(item.pdfPages[0])),
+            Math.max(Math.max(1, Math.round(item.pdfPages[0])), Math.round(item.pdfPages[1])),
+          ]
+        : undefined;
+
+    const sourceFile =
+      typeof item.sourceFile === "string" && item.sourceFile.trim()
+        ? item.sourceFile.trim()
+        : undefined;
+
+    const videoUrl =
+      typeof item.videoUrl === "string" && item.videoUrl.trim()
+        ? item.videoUrl.trim()
+        : undefined;
+    const videoId =
+      typeof item.videoId === "string" && item.videoId.trim()
+        ? item.videoId.trim()
+        : undefined;
+    const videoTitle =
+      typeof item.videoTitle === "string" && item.videoTitle.trim()
+        ? item.videoTitle.trim()
+        : undefined;
+    const videoStartSec =
+      typeof item.videoStartSec === "number" &&
+      Number.isFinite(item.videoStartSec) &&
+      item.videoStartSec >= 0
+        ? Math.floor(item.videoStartSec)
+        : undefined;
+    const videoEndSec =
+      typeof item.videoEndSec === "number" &&
+      Number.isFinite(item.videoEndSec) &&
+      item.videoEndSec >= 0
+        ? Math.floor(item.videoEndSec)
+        : undefined;
+    const resourceUrl =
+      typeof item.resourceUrl === "string" && item.resourceUrl.trim()
+        ? item.resourceUrl.trim()
+        : videoUrl ?? "";
+
+    const xp =
+      typeof item.xp === "number" && Number.isFinite(item.xp) && item.xp > 0
+        ? Math.min(500, Math.max(50, Math.round(item.xp)))
+        : 120;
+
+    const newNode: SkillNode = {
+      id: candidateId,
+      title,
+      description:
+        typeof item.description === "string" ? item.description.trim() : "",
+      xp,
+      prerequisites: acceptedPrereqs,
+      status: "Locked",
+      notes: "",
+      links: [],
+      resourceUrl,
+      ...(rawSubQuests.length > 0 ? { subQuests: rawSubQuests } : {}),
+      ...(pdfPages ? { pdfPages } : {}),
+      ...(sourceFile ? { sourceFile } : {}),
+      ...(videoUrl ? { videoUrl } : {}),
+      ...(videoId ? { videoId } : {}),
+      ...(videoTitle ? { videoTitle } : {}),
+      ...(videoStartSec !== undefined ? { videoStartSec } : {}),
+      ...(videoEndSec !== undefined ? { videoEndSec } : {}),
+    };
+
+    nextNodes.push(newNode);
+    existingIds.add(candidateId);
+    existingTitles.add(titleKey);
+    titleToId.set(titleKey, candidateId);
+
+    for (const parentId of acceptedPrereqs) {
+      const edgeKey = `${parentId}->${candidateId}`;
+      if (!edgeKeys.has(edgeKey)) {
+        edgeKeys.add(edgeKey);
+        nextEdges.push({ source: parentId, target: candidateId });
+      }
+    }
+
+    const phaseId =
+      typeof item.phaseId === "string" ? item.phaseId.trim() : "";
+    if (phaseId && chapterById.has(phaseId)) {
+      chapterById.get(phaseId)!.nodeIds.push(candidateId);
+    } else if (phaseId && newChapterMetaById.has(phaseId)) {
+      const createdChapter: SkillChapter = {
+        id: phaseId,
+        title: newChapterMetaById.get(phaseId)!,
+        nodeIds: [candidateId],
+      };
+      chapterList.push(createdChapter);
+      chapterById.set(phaseId, createdChapter);
+    } else if (chapterList.length > 0) {
+      // Match phase containing another node from the same sourceFile if present.
+      const sourceMatchChapter = sourceFile
+        ? chapterList.find((ch) =>
+            ch.nodeIds.some((nid) => {
+              const member = nextNodes.find((n) => n.id === nid);
+              return (
+                member?.sourceFile?.toLowerCase() === sourceFile.toLowerCase()
+              );
+            })
+          )
+        : undefined;
+      const fallbackChapter =
+        sourceMatchChapter ?? chapterList[chapterList.length - 1];
+      fallbackChapter.nodeIds.push(candidateId);
+    }
+
+    addedCount += 1;
+  }
+
+  if (addedCount === 0) {
+    return { tree: baseTree, addedCount: 0 };
+  }
+
+  const merged: SkillTree = {
+    ...baseTree,
+    nodes: nextNodes,
+    edges: nextEdges,
+    ...(chapterList.length > 0 ? { chapters: chapterList } : {}),
+  };
+
+  const finalized = finalizeMultiSourceTree(
+    assignDistinctPhaseColors(merged),
+    sourceFileNames,
+    pdfFileNames,
+    videoSources
+  );
+  return { tree: finalized, addedCount };
+}
+
+export interface ExpandBlueprintOptions {
+  tree: SkillTree;
+  sourceText: string;
+  addCount: number;
+  maxNodes: number;
+  sourceFileNames?: string[];
+  videoSources?: VideoMetadataSource[];
+  documentType?: PdfDocumentType;
+  customInstructions?: string;
+  pdfInput?: PdfGenerationInput;
+}
+
+/**
+ * Request additional atomic, non-duplicate skills to expand a blueprint toward
+ * a minimum target or on user demand from Blueprint Preview.
+ */
+export async function expandBlueprintSkills(
+  options: ExpandBlueprintOptions
+): Promise<{ tree: SkillTree; addedCount: number }> {
+  const {
+    tree,
+    sourceText,
+    addCount,
+    maxNodes,
+    sourceFileNames = [],
+    documentType = "concept-roadmap",
+    customInstructions = "",
+    pdfInput,
+  } = options;
+
+  const remainingBudget = Math.max(0, maxNodes - tree.nodes.length);
+  const targetAdd = Math.min(remainingBudget, Math.max(1, Math.round(addCount)));
+  if (targetAdd <= 0) return { tree, addedCount: 0 };
+
+  const allPdfEntries: AdditionalPdfInput[] = pdfInput
+    ? [
+        {
+          file: pdfInput.file,
+          pageNumbers: pdfInput.pageNumbers,
+          quality: pdfInput.quality,
+        },
+        ...(pdfInput.additionalPdfs ?? []),
+      ]
+    : [];
+  const pdfFileNames = allPdfEntries.map((e) => e.file.name);
+  const resolvedSourceNames =
+    sourceFileNames.length > 0 ? sourceFileNames : pdfFileNames;
+
+  const phaseList = (tree.chapters ?? [])
+    .map((ch) => `- phaseId="${ch.id}": "${ch.title}"`)
+    .join("\n");
+  const existingSkillsList = tree.nodes
+    .map((n) => `${n.id}: "${n.title}"`)
+    .join("\n");
+  const densitySummary = summarizeSourceCoverage(tree, resolvedSourceNames);
+
+  const systemPrompt = `You are a curriculum designer expanding an existing SkillTree blueprint to add finer atomic study granularity.
+
+Return ONLY one JSON object matching this exact shape (no markdown or commentary):
+{
+  "newNodes": [
+    {
+      "id": "kebab-case-new-node-id",
+      "title": "Distinct Atomic Skill Title",
+      "description": "One or two concise sentences with clean Unicode math symbols (≡, ≤, ≥, ≠, →, ∑, ×, ∞, ², ᵢ, mod).",
+      "xp": 120,
+      "prerequisites": ["existing-or-earlier-new-node-id"],
+      "phaseId": "existing-phase-id",
+      "subQuests": [
+        { "id": "sub-1", "text": "Worked problem or recall question", "done": false }
+      ],
+      "sourceFile": "matching-source-filename.pdf",
+      "pdfPages": [startPage, endPage],
+      "videoUrl": "https://www.youtube.com/watch?v=video-id&t=860",
+      "videoId": "video-id",
+      "videoTitle": "Optional source video title",
+      "videoStartSec": 860,
+      "videoEndSec": 1690
+    }
+  ],
+  "newChapters": [
+    { "id": "optional-new-phase-id", "title": "New Phase Title" }
+  ]
+}
+
+STRICT EXPANSION RULES:
+- Generate exactly ${targetAdd} brand-new distinct skill objects in "newNodes" (total tree must NOT exceed ${maxNodes}).
+- NEVER repeat, paraphrase, or duplicate any existing skill title listed below.
+- Break uncovered or under-detailed topics into atomic definitions, theorems, proof steps, individual worked problem archetypes, edge cases, and verification checkpoints across low-density sections/pages.
+- Every prerequisite id must reference an existing skill id above or an earlier item in "newNodes". Never create cycles.
+- Assign each node's "phaseId" to one of the existing phaseIds below (or define it in "newChapters" only if no existing phase fits).
+- Attach exact matching "sourceFile" and "pdfPages" [startPage, endPage] when derived from attached files.
+${documentTypeRuleAppendix(documentType)}`;
+
+  const truncatedSource =
+    sourceText.trim().length > 28000
+      ? `${sourceText.trim().slice(0, 28000)}\n\n[Source truncated for expansion context]`
+      : sourceText.trim();
+
+  const userText = `Expand the blueprint "${tree.title}" by adding ${targetAdd} distinct atomic skills.
+
+Existing Phase Zones:
+${phaseList || "- None yet (create clear phases in newChapters if helpful)"}
+
+Current coverage by source document:
+${densitySummary || "- General curriculum source"}
+
+Existing skills (DO NOT DUPLICATE):
+${existingSkillsList}
+
+${customInstructions ? `Custom instructions:\n${customInstructions}\n\n` : ""}Source content:\n${truncatedSource}`;
+
+  const { id: activeProviderId } = getActiveProvider();
+  const totalPdfBytes = allPdfEntries.reduce((s, e) => s + e.file.size, 0);
+  const attachGeminiInline =
+    Boolean(pdfInput) &&
+    pdfInput?.mode === "vision-native-pdf" &&
+    activeProviderId === "gemini" &&
+    providerSupportsNativePdf("gemini") &&
+    allPdfEntries.length > 0 &&
+    allPdfEntries.every((e) => isPdfSmallEnoughForInline(e.file)) &&
+    totalPdfBytes <= 18 * 1024 * 1024;
+
+  const geminiParts: GeminiPart[] = [{ text: userText }];
+  if (attachGeminiInline) {
+    for (const entry of allPdfEntries) {
+      const arrayBuffer = await entry.file.arrayBuffer();
+      const base64 = uint8ToBase64(new Uint8Array(arrayBuffer));
+      geminiParts.push({
+        inlineData: { mimeType: "application/pdf", data: base64 },
+      });
+    }
+  }
+
+  const parsed = await requestStructuredJson({
+    systemPrompt,
+    userText,
+    geminiParts,
+    maxOutputTokens: Math.min(65536, Math.max(6144, targetAdd * 220)),
+    temperature: 0.7,
+  });
+
+  return mergeExpandedNodes(
+    tree,
+    parsed,
+    maxNodes,
+    resolvedSourceNames,
+    pdfFileNames,
+    options.videoSources ?? []
+  );
+}
+
+/**
+ * Canonicalize node.sourceFile against attached filenames, clamp & populate
+ * YouTube video citation metadata within real durations, and assign distinct
+ * palette tokens to any chapter missing a colorToken.
+ */
+function finalizeMultiSourceTree(
+  tree: SkillTree,
+  sourceFileNames: string[],
+  pdfFileNames: string[],
+  videoSources: VideoMetadataSource[] = []
+): SkillTree {
+  const byLowerName = new Map(
+    sourceFileNames.map((name) => [name.trim().toLowerCase(), name])
+  );
+  const resolveSourceName = (raw?: string): string | undefined => {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const exact = byLowerName.get(trimmed.toLowerCase());
+    if (exact) return exact;
+    const base = trimmed.split(/[/\\]/).pop()?.trim().toLowerCase();
+    if (base) {
+      const byBase = byLowerName.get(base);
+      if (byBase) return byBase;
+    }
+    return trimmed;
+  };
+
+  const singlePdfName = pdfFileNames.length === 1 ? pdfFileNames[0] : undefined;
+  const videoInfoById = new Map(
+    videoSources.map((v) => [v.videoId, v])
+  );
+  const singleVideoInfo = videoSources.length === 1 ? videoSources[0] : undefined;
+
+  const nodes = tree.nodes.map((node) => {
+    const resolvedSource =
+      resolveSourceName(node.sourceFile) ??
+      (!node.sourceFile && node.pdfPages && singlePdfName
+        ? singlePdfName
+        : undefined);
+
+    const parsedFromVideoUrl = parseYouTubeUrl(node.videoUrl ?? "");
+    const parsedFromResource = parseYouTubeUrl(node.resourceUrl ?? "");
+    const resolvedVideoId =
+      node.videoId?.trim() ||
+      parsedFromVideoUrl?.videoId ||
+      parsedFromResource?.videoId ||
+      ((node.videoStartSec !== undefined || node.videoEndSec !== undefined || node.videoTitle) &&
+      singleVideoInfo
+        ? singleVideoInfo.videoId
+        : undefined);
+
+    if (!resolvedVideoId) {
+      return resolvedSource && resolvedSource !== node.sourceFile
+        ? { ...node, sourceFile: resolvedSource }
+        : node;
+    }
+
+    const knownMeta = videoInfoById.get(resolvedVideoId);
+    const maxDuration = knownMeta?.durationSec ?? 0;
+
+    let startSec =
+      typeof node.videoStartSec === "number" && Number.isFinite(node.videoStartSec)
+        ? Math.max(0, Math.floor(node.videoStartSec))
+        : parsedFromVideoUrl?.startSeconds || parsedFromResource?.startSeconds;
+    if (startSec !== undefined && maxDuration > 0) {
+      startSec = Math.min(maxDuration, startSec);
+    }
+
+    let endSec =
+      typeof node.videoEndSec === "number" && Number.isFinite(node.videoEndSec)
+        ? Math.max(0, Math.floor(node.videoEndSec))
+        : undefined;
+    if (endSec !== undefined) {
+      if (maxDuration > 0) endSec = Math.min(maxDuration, endSec);
+      if (startSec !== undefined && endSec < startSec) {
+        endSec = startSec;
+      }
+    }
+
+    const resolvedTitle =
+      node.videoTitle?.trim() || knownMeta?.title || node.videoTitle;
+    const canonicalWatchUrl = `https://www.youtube.com/watch?v=${resolvedVideoId}${
+      startSec && startSec > 0 ? `&t=${startSec}` : ""
+    }`;
+
+    return {
+      ...node,
+      ...(resolvedSource ? { sourceFile: resolvedSource } : {}),
+      videoId: resolvedVideoId,
+      ...(resolvedTitle ? { videoTitle: resolvedTitle } : {}),
+      ...(startSec !== undefined ? { videoStartSec: startSec } : {}),
+      ...(endSec !== undefined ? { videoEndSec: endSec } : {}),
+      videoUrl: canonicalWatchUrl,
+      ...(node.resourceUrl?.trim() ? {} : { resourceUrl: canonicalWatchUrl }),
+    };
+  });
+
+  const chapters =
+    tree.chapters && tree.chapters.length > 0
+      ? tree.chapters.map((chapter, index) => ({
+          ...chapter,
+          ...(chapter.colorToken
+            ? {}
+            : { colorToken: getPhasePaletteToken(index) }),
+        }))
+      : tree.chapters;
+
+  return {
+    ...tree,
+    nodes,
+    ...(chapters ? { chapters } : {}),
+  };
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(""));
 }
 
 export async function generateSkillTreeFromText(
@@ -1710,13 +2544,45 @@ export async function generateSkillTreeFromText(
     throw new Error("Paste a syllabus or playlist before generating.");
   }
 
-  const playlistLink = parseYouTubePlaylistUrl(trimmedText);
-  const youtubeLink = playlistLink ? null : findYouTubeUrl(trimmedText);
+  const playlistLink =
+    options.scopedYouTube || options.disableImplicitUrlDetection
+      ? null
+      : parseYouTubePlaylistUrl(trimmedText);
+  const youtubeLink =
+    options.scopedYouTube || options.disableImplicitUrlDetection || playlistLink
+      ? null
+      : findYouTubeUrl(trimmedText);
   let youtube: YouTubeMetadata | null = null;
   let videoId = "";
   let playlist: YouTubePlaylistContext | null = null;
 
-  if (playlistLink) {
+  if (options.scopedYouTube) {
+    if (options.scopedYouTube.kind === "playlist") {
+      playlist = {
+        playlistId: options.scopedYouTube.playlistId,
+        title: options.scopedYouTube.title,
+        author: options.scopedYouTube.channelName,
+        source: "youtube-api",
+        debugErrors: [],
+        videos: options.scopedYouTube.videos.map((v, idx) => ({
+          ...v,
+          index: idx + 1,
+        })),
+      };
+    } else {
+      videoId = options.scopedYouTube.videoId;
+      youtube = {
+        url: options.scopedYouTube.url,
+        title: options.scopedYouTube.title,
+        authorName: options.scopedYouTube.channelName,
+        description: options.scopedYouTube.description,
+        chapters: options.scopedYouTube.chapters,
+        ...(options.scopedYouTube.durationSec > 0
+          ? { durationSeconds: options.scopedYouTube.durationSec }
+          : {}),
+      };
+    }
+  } else if (playlistLink) {
     try {
       playlist = await fetchYouTubePlaylistContext(playlistLink.playlistId);
     } catch (err) {
@@ -1746,10 +2612,13 @@ export async function generateSkillTreeFromText(
 
   const chapterMap = new Map<number, string>();
   if (youtube) {
+    const fallbackMarkers = options.scopedYouTube
+      ? []
+      : parseChapterMarkers(trimmedText);
     for (const chapter of [
       ...youtube.chapters,
       ...parseChapterMarkers(youtube.description),
-      ...parseChapterMarkers(trimmedText),
+      ...fallbackMarkers,
     ]) {
       if (!chapterMap.has(chapter.seconds)) {
         chapterMap.set(chapter.seconds, chapter.topic);
@@ -1779,7 +2648,9 @@ export async function generateSkillTreeFromText(
         ) / playlistVideos.length
       : 0;
   const oneVideoPerNode =
-    Boolean(playlist) && averageDurationSeconds <= 30 * 60;
+    Boolean(playlist) &&
+    averageDurationSeconds <= 30 * 60 &&
+    (options.minNodes === undefined || options.minNodes <= playlistVideos.length);
   const longLectureMode =
     Boolean(playlist) && averageDurationSeconds > 45 * 60;
 
@@ -1850,6 +2721,13 @@ export async function generateSkillTreeFromText(
             : 20)
     )
   );
+  const minLimit =
+    !(playlist && oneVideoPerNode) &&
+    typeof options.minNodes === "number" &&
+    Number.isFinite(options.minNodes) &&
+    options.minNodes > 0
+      ? Math.min(nodeLimit, Math.max(1, Math.round(options.minNodes)))
+      : undefined;
 
   if (playlist && oneVideoPerNode) {
     const enriched = await generateEnrichedPlaylistTree(playlist, cappedVideos);
@@ -1932,22 +2810,36 @@ YouTube playlist mode: GROUPED LECTURES.
 - The average video is ${Math.round(
           averageDurationSeconds / 60
         )} minutes long.${longLectureMode ? " These are long lectures, so use chapter-level synthesis." : ""}
-- Group related videos into coherent skill nodes instead of creating one node per video.
-- Generate at most ${nodeLimit} nodes.
-- Prefer milestones and capstones that summarize multi-video arcs.
-- Do not invent video ids or timestamps.`
+- Group related videos into coherent skill nodes (or granular chapter sub-skills to satisfy the skill count contract).
+- Follow the node count requirement below carefully.
+- Prefer milestones and capstones that summarize multi-video arcs, setting videoUrl, videoId, videoTitle, videoStartSec, and videoEndSec on nodes.`
     : "";
 
-  const nodeLimitRules = playlist
-    ? ""
-    : `
+  const nodeLimitRules =
+    playlist && oneVideoPerNode
+      ? ""
+      : buildRangeConstraintNote(minLimit, nodeLimit);
 
-Node count for this request:
-- Target exactly ${nodeLimit} nodes.
-- You may go 1-2 below only if the source genuinely lacks enough distinct concepts.
-- Do not exceed ${nodeLimit} nodes.`;
+  const documentType = options.pdfInput?.documentType ?? options.documentType ?? "concept-roadmap";
+  const customInstructions = options.pdfInput?.customInstructions ?? options.customInstructions ?? "";
 
-  const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${youtubeRules}${playlistRules}${nodeLimitRules}`;
+  const allPdfEntries: AdditionalPdfInput[] = options.pdfInput
+    ? [
+        {
+          file: options.pdfInput.file,
+          pageNumbers: options.pdfInput.pageNumbers,
+          quality: options.pdfInput.quality,
+        },
+        ...(options.pdfInput.additionalPdfs ?? []),
+      ]
+    : [];
+  const pdfFileNames = allPdfEntries.map((entry) => entry.file.name);
+  const sourceFileNames =
+    options.sourceFileNames && options.sourceFileNames.length > 0
+      ? options.sourceFileNames
+      : pdfFileNames;
+
+  const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${youtubeRules}${playlistRules}${nodeLimitRules}${documentTypeRuleAppendix(documentType)}${multiSourceRuleAppendix(sourceFileNames)}`;
   const chapterText =
     chapters.length > 0
       ? `\n\nYouTube chapters (timestamp in seconds -> topic):\n${chapters
@@ -1984,7 +2876,132 @@ URL: ${youtube.url}${
           : ""
       }${chapterText}`
     : playlistText;
-  const textPart = `${trimmedText}${metadataText}`;
+
+  const visionFocusNote =
+    options.pdfInput?.mode === "vision-native-pdf"
+      ? allPdfEntries.length > 1
+        ? `\n\nFocus strictly on selected pages: ${allPdfEntries
+            .filter((entry) => entry.pageNumbers.length > 0)
+            .map(
+              (entry) =>
+                `${entry.file.name} (p. ${entry.pageNumbers.slice(0, 5).join(", ")}${
+                  entry.pageNumbers.length > 5 ? "…" : ""
+                })`
+            )
+            .join("; ")}.`
+        : options.pdfInput.pageNumbers.length > 0
+          ? `\n\nFocus strictly on pages ${options.pdfInput.pageNumbers
+              .slice(0, 5)
+              .join(", ")}${options.pdfInput.pageNumbers.length > 5 ? "…" : ""}.`
+          : ""
+      : "";
+
+  const textPart = `${trimmedText}${metadataText}${visionFocusNote}`;
+
+  // ------------------------------------------------------------------
+  // Multimodal PDF ingestion
+  // ------------------------------------------------------------------
+  let pdfUserImageParts:
+    | { type: "image_url"; image_url: { url: string } }[]
+    | undefined;
+  let pdfNotice: string | undefined;
+
+  const { id: activeProviderId, settings: activePdfSettings } =
+    getActiveProvider();
+  const activePreset = AI_PROVIDER_PRESETS[activeProviderId];
+  const activeModel =
+    activePdfSettings.model.trim() || activePreset.defaultModel;
+
+  const totalPdfBytes = allPdfEntries.reduce(
+    (sum, entry) => sum + entry.file.size,
+    0
+  );
+  const canInlineAllPdfs =
+    allPdfEntries.length > 0 &&
+    allPdfEntries.every((entry) => isPdfSmallEnoughForInline(entry.file)) &&
+    totalPdfBytes <= 18 * 1024 * 1024;
+
+  const isGeminiNativeCandidate =
+    Boolean(options.pdfInput) &&
+    options.pdfInput?.mode === "vision-native-pdf" &&
+    activeProviderId === "gemini" &&
+    providerSupportsNativePdf("gemini");
+
+  const usingGeminiNativePdfs =
+    isGeminiNativeCandidate && canInlineAllPdfs;
+  const geminiInlineExceeded =
+    isGeminiNativeCandidate && allPdfEntries.length > 0 && !canInlineAllPdfs;
+
+  // Outline-first chunking runs when Smart Text / multi-doc text exceeds 24k chars
+  // (unless Gemini can inline all attached PDFs in native Vision mode), OR when
+  // combined PDFs exceed Gemini's 18 MB inline limit.
+  const shouldChunkSmartText =
+    geminiInlineExceeded ||
+    (!usingGeminiNativePdfs &&
+      trimmedText.length > 24000 &&
+      ((options.pdfInput && options.pdfInput.mode === "smart-text") ||
+        Boolean(options.largeDocChunking)));
+
+  if (geminiInlineExceeded) {
+    options.onNotice?.(
+      "Combined PDF size exceeds Gemini's 18 MB inline limit — falling back to outline-first chunking."
+    );
+  }
+
+  if (options.pdfInput && !shouldChunkSmartText) {
+    const { mode } = options.pdfInput;
+
+    if (mode === "vision-native-pdf") {
+      if (usingGeminiNativePdfs) {
+        // Native PDF inline parts for Gemini: attached below in geminiParts.
+      } else if (
+        providerSupportsMultimodal(activeProviderId) &&
+        isVisionCapableModel(activeModel)
+      ) {
+        // Compressed page-image fallback for OpenAI / OpenRouter vision.
+        let remainingVisionPages = 12;
+        const collectedImages: {
+          type: "image_url";
+          image_url: { url: string };
+        }[] = [];
+
+        for (const pdfEntry of allPdfEntries) {
+          if (remainingVisionPages <= 0) break;
+          const budget = Math.min(
+            remainingVisionPages,
+            pdfEntry.pageNumbers.length || remainingVisionPages
+          );
+          const images = await renderPdfPagesToImages(
+            pdfEntry.file,
+            pdfEntry.pageNumbers,
+            {
+              maxPages: budget,
+              onProgress: (current, total) => {
+                options.onNotice?.(
+                  `Rendering ${pdfEntry.file.name} page ${current} of ${total} for vision input…`
+                );
+              },
+            }
+          );
+          remainingVisionPages -= images.length;
+          for (const img of images) {
+            collectedImages.push({
+              type: "image_url",
+              image_url: { url: img.dataUrl },
+            });
+          }
+        }
+        if (collectedImages.length > 0) {
+          pdfUserImageParts = collectedImages;
+        }
+      } else {
+        // Text-only provider with a scanned/math-heavy PDF: fall back to
+        // smart text and surface a non-blocking notice.
+        pdfNotice =
+          "Your selected provider doesn't support vision/PDF input. Using text extraction instead. For scanned or math-heavy PDFs, switch to Gemini (Vision / Native PDF mode) or use Copy AI Prompt.";
+      }
+    }
+  }
 
   const geminiParts: GeminiPart[] = [{ text: textPart }];
   // Native video processing is much slower. Only send the video itself when
@@ -1993,24 +3010,167 @@ URL: ${youtube.url}${
     geminiParts.push({ fileData: { fileUri: youtube.url } });
   }
 
+  // Attach native PDF inline parts for Gemini in user's chosen order when
+  // combined PDFs fit within the 18 MB inline limit.
+  if (usingGeminiNativePdfs) {
+    for (const pdfEntry of allPdfEntries) {
+      const arrayBuffer = await pdfEntry.file.arrayBuffer();
+      const base64 = uint8ToBase64(new Uint8Array(arrayBuffer));
+      geminiParts.push({
+        inlineData: { mimeType: "application/pdf", data: base64 },
+      });
+    }
+  }
+
+  const resolvedVideoSources: VideoMetadataSource[] = (() => {
+    const map = new Map<string, VideoMetadataSource>();
+    for (const v of options.videoSources ?? []) {
+      map.set(v.videoId, v);
+    }
+    if (youtube && videoId) {
+      map.set(videoId, {
+        videoId,
+        title: youtube.title,
+        durationSec: youtube.durationSeconds ?? 0,
+      });
+    }
+    for (const pv of playlistVideos) {
+      if (!map.has(pv.videoId)) {
+        map.set(pv.videoId, {
+          videoId: pv.videoId,
+          title: pv.title,
+          durationSec: pv.durationSeconds,
+        });
+      }
+    }
+    return Array.from(map.values());
+  })();
+
   const singleShotMaxTokens = Math.min(
     65536,
     Math.max(8192, nodeLimit * 180)
   );
 
+  const finalizeAndAutoExpand = async (
+    initialTree: SkillTree
+  ): Promise<SkillTree> => {
+    let workingTree = finalizeMultiSourceTree(
+      pruneTreePrerequisites(initialTree),
+      sourceFileNames,
+      pdfFileNames,
+      resolvedVideoSources
+    );
+
+    if (
+      options.autoExpandUnderMin !== false &&
+      minLimit !== undefined &&
+      !(playlist && oneVideoPerNode) &&
+      workingTree.nodes.length < minLimit
+    ) {
+      for (
+        let pass = 1;
+        pass <= 2 && workingTree.nodes.length < minLimit;
+        pass += 1
+      ) {
+        const needed = Math.min(
+          nodeLimit - workingTree.nodes.length,
+          minLimit - workingTree.nodes.length
+        );
+        if (needed <= 0) break;
+        options.onNotice?.(
+          `Generated ${workingTree.nodes.length}/${minLimit} skills — expanding remaining ${needed} granular skills across uncovered topics...`
+        );
+        try {
+          const expanded = await expandBlueprintSkills({
+            tree: workingTree,
+            sourceText: trimmedText,
+            addCount: needed,
+            maxNodes: nodeLimit,
+            sourceFileNames,
+            videoSources: resolvedVideoSources,
+            documentType,
+            customInstructions,
+            pdfInput: options.pdfInput,
+          });
+          if (expanded.addedCount === 0) break;
+          workingTree = pruneTreePrerequisites(expanded.tree);
+        } catch {
+          // Never crash if expansion fails or hits provider limits; return best tree.
+          break;
+        }
+      }
+    }
+
+    workingTree = finalizeMultiSourceTree(
+      assignDistinctPhaseColors(pruneTreePrerequisites(workingTree)),
+      sourceFileNames,
+      pdfFileNames,
+      resolvedVideoSources
+    );
+
+    options.onGenerationStats?.({
+      ...(minLimit !== undefined ? { requestedMin: minLimit } : {}),
+      requestedMax: nodeLimit,
+      generatedCount: workingTree.nodes.length,
+    });
+    return markCapstoneBoss(workingTree);
+  };
+
+  if (shouldChunkSmartText) {
+    const primaryPages = options.pdfInput?.pageNumbers ?? [1];
+    const primaryQuality = options.pdfInput?.quality ?? "high";
+    const chunkedTree = await generateTreeFromLargePdfIfNeeded({
+      sourceText: trimmedText,
+      pageNumbers: primaryPages,
+      chapters: primaryPages.map((p, i) => ({
+        title: `Section ${i + 1}`,
+        pageNumber: p,
+      })),
+      quality: primaryQuality,
+      documentType,
+      maxNodes: nodeLimit,
+      minNodes: minLimit,
+      customInstructions,
+      sourceFileNames,
+      forceChunking: geminiInlineExceeded,
+      onNotice: options.onNotice,
+      onGenerationStats: options.onGenerationStats,
+    });
+    if (chunkedTree) {
+      return finalizeAndAutoExpand(chunkedTree);
+    }
+  }
+
   const parsed = await requestStructuredJson({
     systemPrompt,
     userText: textPart,
+    userImageParts: pdfUserImageParts,
     geminiParts,
     maxOutputTokens: singleShotMaxTokens,
     temperature: 0.7,
   });
+
+  // Surface non-blocking PDF notices (e.g. text-only provider fallback).
+  if (pdfNotice) {
+    options.onNotice?.(pdfNotice);
+  }
 
   let tree = normalizeSkillTree(parsed);
   if (!tree) {
     throw new Error(
       "The AI returned JSON that is not a valid SkillTree (it needs an id, title, and nodes)."
     );
+  }
+
+  // Automatically assign a distinct Phase palette color to every generated
+  // Phase Zone so Phase 1, 2, 3, 4 never share the same color.
+  if (tree.chapters && tree.chapters.length > 0) {
+    tree.chapters = tree.chapters.map((chapter, index) => ({
+      ...chapter,
+      ...(chapter.colorToken
+        ? {}
+        : { colorToken: getPhasePaletteToken(index) }),
+    }));
   }
 
   // Single-video generations often collapse into one long chain. Give the
@@ -2089,13 +3249,7 @@ CORRECTION REQUIRED:
     };
   }
 
-  tree = pruneTreePrerequisites(tree);
-
-  options.onGenerationStats?.({
-    requestedMax: nodeLimit,
-    generatedCount: tree.nodes.length,
-  });
-  return markCapstoneBoss(tree);
+  return finalizeAndAutoExpand(tree);
 }
 
 export interface QuizQuestion {
@@ -2627,9 +3781,9 @@ function normalizeSuggestedPhases(
 
     const colorToken =
       typeof phase.colorToken === "string" &&
-      PHASE_COLOR_IDS.includes(phase.colorToken)
+      ALL_PHASE_COLOR_IDS.includes(phase.colorToken)
         ? phase.colorToken
-        : PHASE_COLOR_IDS[index % PHASE_COLOR_IDS.length];
+        : PHASE_PALETTE_IDS[index % PHASE_PALETTE_IDS.length];
 
     chapters.push({
       id: `ai-phase-${index + 1}-${Date.now().toString(36)}`,
@@ -2690,7 +3844,7 @@ function recommendPhasesLocally(tree: SkillTree): SkillChapter[] {
     chapters.push({
       id: `local-phase-${chapterIndex + 1}`,
       title: `Phase ${chapterIndex + 1}`,
-      colorToken: PHASE_COLOR_IDS[chapterIndex % PHASE_COLOR_IDS.length],
+      colorToken: PHASE_PALETTE_IDS[chapterIndex % PHASE_PALETTE_IDS.length],
       nodeIds: members,
     });
   }
@@ -2711,8 +3865,8 @@ export async function generateRecommendedPhases(
   try {
     const response = await requestStructuredJson({
       systemPrompt:
-        "You are a curriculum designer. Group the provided skills into 3-7 ordered learning phases. Respect prerequisites: a phase may only contain a skill after its prerequisites appear in an earlier or the same phase. Return JSON only: {\"phases\":[{\"title\":\"Phase 1: Foundations\",\"nodeIds\":[\"skill-id\"],\"colorToken\":\"accent\"}]}. Use only nodeIds from the input. Available colorToken values: " +
-        PHASE_COLOR_IDS.join(", ") +
+        "You are a curriculum designer. Group the provided skills into 3-7 ordered learning phases. Respect prerequisites: a phase may only contain a skill after its prerequisites appear in an earlier or the same phase. Return JSON only: {\"phases\":[{\"title\":\"Phase 1: Foundations\",\"nodeIds\":[\"skill-id\"],\"colorToken\":\"amber\"}]}. Use only nodeIds from the input. Available colorToken values: " +
+        ALL_PHASE_COLOR_IDS.join(", ") +
         ". Choose only the colors that genuinely help distinguish the phases; do not use every color just because it exists.",
       userText: JSON.stringify({ treeTitle: tree.title, skills }),
       temperature: 0.4,

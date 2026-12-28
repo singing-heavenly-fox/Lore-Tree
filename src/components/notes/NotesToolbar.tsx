@@ -262,9 +262,14 @@ export default function NotesToolbar({
         <Heading3 className="h-3.5 w-3.5" />
       </ToolButton>
       {getTimestamp && (
-        <ToolButton title="Stamp current video time" onClick={insertTimestamp}>
-          <Clock className="h-3.5 w-3.5" />
-          <span className="ml-0.5 text-[8px]">Stamp</span>
+        <ToolButton
+          title="Insert current video time (+ Timestamp)"
+          onClick={insertTimestamp}
+        >
+          <Clock className="h-3.5 w-3.5 shrink-0" />
+          <span className="ml-1 whitespace-nowrap text-[10px]">
+            + Timestamp
+          </span>
         </ToolButton>
       )}
       <ToolButton

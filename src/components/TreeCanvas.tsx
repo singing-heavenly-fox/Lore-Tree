@@ -162,6 +162,7 @@ interface TreeCanvasProps {
     usedAi: boolean;
   }>;
   onReplaceChapters?: (chapters: SkillChapter[]) => void;
+  onAutoColorChapters?: (chapters: SkillChapter[]) => void;
   soundscapePrefs?: SoundscapePrefs;
   onChangeSoundscapePrefs?: (next: SoundscapePrefs) => void;
   soundscapeActive?: boolean;
@@ -826,6 +827,7 @@ function TreeCanvasInner({
   onDeleteChapter,
   onSuggestPhases,
   onReplaceChapters,
+  onAutoColorChapters,
   soundscapePrefs,
   onChangeSoundscapePrefs,
   soundscapeActive = false,
@@ -3283,6 +3285,9 @@ function TreeCanvasInner({
           onReplaceChapters={(chapters) => {
             onReplaceChapters?.(chapters);
             setChapterEditor(null);
+          }}
+          onAutoColorChapters={(chapters) => {
+            onAutoColorChapters?.(chapters);
           }}
           onClose={() => setChapterEditor(null)}
         />

@@ -32,6 +32,16 @@ export interface SkillNode {
   isBoss?: boolean;
   position?: { x: number; y: number };
   pinnedReferenceId?: string;
+  /** Optional [start, end] page span in the source PDF where this skill was extracted. */
+  pdfPages?: [number, number];
+  /** Optional filename of the attached source document (e.g. "Module2.pdf"). */
+  sourceFile?: string;
+  /** Optional YouTube video citation & clamped timestamp span in seconds. */
+  videoUrl?: string;
+  videoId?: string;
+  videoTitle?: string;
+  videoStartSec?: number;
+  videoEndSec?: number;
 }
 
 export interface SkillEdge {

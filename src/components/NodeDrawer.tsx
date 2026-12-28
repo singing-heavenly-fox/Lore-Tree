@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -20,7 +21,9 @@ import {
   ChevronUp,
   Crosshair,
   Crown,
+  Download,
   ExternalLink,
+  FileText,
   GraduationCap,
   Hand,
   Link,
@@ -28,6 +31,7 @@ import {
   Lock,
   Minus,
   Pencil,
+  Pause,
   PlayCircle,
   RefreshCw,
   Plus,
@@ -35,6 +39,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Upload,
   X,
   Zap,
   ZoomIn,
@@ -48,6 +53,11 @@ import {
   type PracticeProblem,
   type RecallCard,
 } from "../utils/aiGenerator";
+import {
+  getPdfBlobUrl,
+  revokePdfBlobUrl,
+  storePdfBlob,
+} from "../utils/pdfBlobStore";
 import { hasSubstantialNotes } from "../utils/tree";
 import { hasUnclosedCodeFence } from "../utils/markdown";
 import NotesToolbar from "./notes/NotesToolbar";
@@ -63,18 +73,78 @@ import {
 import { isNodeRusty } from "../utils/review";
 import type { FocusTimerState } from "../utils/focusTimer";
 import {
+  buildYouTubeCommandMessage,
+  buildYouTubeListeningMessage,
+  buildYouTubePreviewEmbedUrl,
+  parseYouTubePlayerCurrentTime,
+} from "../utils/videoPreviewHelpers";
+import {
   formatTimestamp,
   parseTimestampToSeconds,
-  parseYouTubeUrl,
+  resolveNodeVideoSource,
   setYouTubeStart,
+  shouldTriggerSegmentAutoPause,
 } from "../utils/youtube";
+
+interface YouTubePlayerFrameProps {
+  videoId: string;
+  initialStartSec: number;
+  title: string;
+  iframeRef: RefObject<HTMLIFrameElement | null>;
+  disablePointerEvents: boolean;
+  transform: string;
+  onFrameLoad: (playerWindow: Window | null) => void;
+}
+
+/**
+ * Mounts once per `(videoId, playerReloadKey)` and freezes `?start=` at mount
+ * time so jumping between skills in the same long video seeks via `postMessage`
+ * without reloading the YouTube iframe.
+ */
+function YouTubePlayerFrame({
+  videoId,
+  initialStartSec,
+  title,
+  iframeRef,
+  disablePointerEvents,
+  transform,
+  onFrameLoad,
+}: YouTubePlayerFrameProps) {
+  const [mountStartSec] = useState(() =>
+    Math.max(0, Math.floor(initialStartSec))
+  );
+  const embedUrl = buildYouTubePreviewEmbedUrl(
+    videoId,
+    mountStartSec,
+    typeof window !== "undefined" ? window.location.origin : undefined
+  );
+
+  return (
+    <iframe
+      ref={iframeRef}
+      src={embedUrl}
+      title={title}
+      className="absolute inset-0 h-full w-full"
+      style={{
+        pointerEvents: disablePointerEvents ? "none" : "auto",
+        transform,
+        transformOrigin: "center center",
+      }}
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+      allowFullScreen
+      referrerPolicy="strict-origin-when-cross-origin"
+      onLoad={(event) => onFrameLoad(event.currentTarget.contentWindow)}
+    />
+  );
+}
 
 interface NodeDrawerProps {
   node: SkillNode | null;
   tree: SkillTree;
   isOpen: boolean;
   onClose: () => void;
-  onSaveNotes: (notes: string) => void;
+  onSaveNotes: (notes: string, targetNodeId?: string) => void;
+  onSelectNode?: (nodeId: string) => void;
   onSavePinnedReference?: (nodeId: string, referenceId: string | null) => void;
   onAddLink: (link: string) => void;
   onRemoveLink: (link: string) => void;
@@ -171,6 +241,7 @@ interface StudyLayout {
   videoZoom: number;
   videoPan: VideoPan;
   timerDisplay: "digital" | "dial";
+  autoPauseAtSegmentEnd: boolean;
 }
 
 const STUDY_LAYOUT_KEY = "loretree-study-layout";
@@ -213,6 +284,7 @@ function loadStudyLayout(): StudyLayout {
     videoZoom: 1,
     videoPan: { x: 0, y: 0, enabled: false },
     timerDisplay: "digital",
+    autoPauseAtSegmentEnd: true,
   };
 
   try {
@@ -306,6 +378,7 @@ function loadStudyLayout(): StudyLayout {
         enabled: rawPan.enabled === true,
       },
       timerDisplay: parsed.timerDisplay === "dial" ? "dial" : "digital",
+      autoPauseAtSegmentEnd: parsed.autoPauseAtSegmentEnd !== false,
     };
   } catch {
     return fallback;
@@ -318,6 +391,7 @@ export default function NodeDrawer({
   isOpen,
   onClose,
   onSaveNotes,
+  onSelectNode,
   onSavePinnedReference,
   onAddLink,
   onRemoveLink,
@@ -347,12 +421,42 @@ export default function NodeDrawer({
   onMinimize,
   seekRequest = null,
 }: NodeDrawerProps) {
-  const [newLink, setNewLink] = useState("");
-  const [newSubQuest, setNewSubQuest] = useState("");
+  const currentNodeId = node?.id ?? "";
+  const [newLinkState, setNewLinkState] = useState<{
+    nodeId: string;
+    value: string;
+  }>({ nodeId: "", value: "" });
+  const newLink = newLinkState.nodeId === currentNodeId ? newLinkState.value : "";
+  const setNewLink = (value: string) =>
+    setNewLinkState({ nodeId: currentNodeId, value });
+
+  const [newSubQuestState, setNewSubQuestState] = useState<{
+    nodeId: string;
+    value: string;
+  }>({ nodeId: "", value: "" });
+  const newSubQuest =
+    newSubQuestState.nodeId === currentNodeId ? newSubQuestState.value : "";
+  const setNewSubQuest = (value: string) =>
+    setNewSubQuestState({ nodeId: currentNodeId, value });
+
   const [watchOpen, setWatchOpen] = useState(true);
   const [playerReloadKey, setPlayerReloadKey] = useState(0);
-  const [videoSourceOpen, setVideoSourceOpen] = useState(false);
+  const [videoSourceOpenState, setVideoSourceOpenState] = useState<{
+    nodeId: string;
+    open: boolean;
+  }>({ nodeId: "", open: false });
+  const videoSourceOpen =
+    videoSourceOpenState.nodeId === currentNodeId && videoSourceOpenState.open;
+  const setVideoSourceOpen = (open: boolean) =>
+    setVideoSourceOpenState({ nodeId: currentNodeId, open });
+
   const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfError, setPdfError] = useState("");
+  const [relinkFile, setRelinkFile] = useState<File | null>(null);
+  const [relinkOpen, setRelinkOpen] = useState(false);
+  const pdfBlobUrlRef = useRef<string | null>(null);
   const [toolsTab, setToolsTab] = useState<"subquests" | "recall" | "links">(
     "subquests"
   );
@@ -361,14 +465,31 @@ export default function NodeDrawer({
   >("notes");
   const [notesMode, setNotesMode] = useState<"write" | "preview">("preview");
   const [notesPrefs] = useState(loadNotesPrefs);
-  const [notesDraft, setNotesDraft] = useState<string | null>(null);
-  const notesDraftRef = useRef<string | null>(null);
+  const [notesDraftState, setNotesDraftState] = useState<{
+    nodeId: string;
+    text: string;
+  } | null>(null);
+  const notesDraft =
+    notesDraftState?.nodeId === currentNodeId ? notesDraftState.text : null;
+  const notesDraftRef = useRef<{ nodeId: string; text: string } | null>(null);
   const notesSaveTimerRef = useRef<number | null>(null);
-  const lastSavedNotesRef = useRef(node?.notes ?? "");
+  const lastSavedNotesRef = useRef<{ nodeId: string; text: string }>({
+    nodeId: node?.id ?? "",
+    text: node?.notes ?? "",
+  });
+  const onSaveNotesRef = useRef(onSaveNotes);
+  const latestNodeNotesRef = useRef(node?.notes ?? "");
   const [notesHelpOpen, setNotesHelpOpen] = useState(false);
-  const [referenceNodeId, setReferenceNodeId] = useState<string | null>(
-    node?.pinnedReferenceId ?? null
-  );
+  const [referenceState, setReferenceState] = useState<{
+    nodeId: string;
+    refId: string | null;
+  } | null>(null);
+  const referenceNodeId =
+    referenceState?.nodeId === currentNodeId
+      ? referenceState.refId
+      : (node?.pinnedReferenceId ?? null);
+  const setReferenceNodeId = (refId: string | null) =>
+    setReferenceState({ nodeId: currentNodeId, refId });
   const [referencePickerOpen, setReferencePickerOpen] = useState(false);
   const [referenceCollapsed, setReferenceCollapsed] = useState(false);
   const [referenceQuery, setReferenceQuery] = useState("");
@@ -380,30 +501,95 @@ export default function NodeDrawer({
   const playerTimeRef = useRef(0);
   const pendingSeekRef = useRef<number | null>(null);
   const handledSeekRef = useRef<number | null>(null);
-  const [practiceProblems, setPracticeProblems] = useState<
-    PracticeProblem[] | null
-  >(null);
-  const [practiceLoading, setPracticeLoading] = useState(false);
-  const [practiceError, setPracticeError] = useState("");
-  const [openHints, setOpenHints] = useState<Record<number, boolean>>({});
-  const [openSolutions, setOpenSolutions] = useState<Record<number, boolean>>(
-    {}
+  const autoPauseArmedRef = useRef(false);
+  const playAfterNextSeekRef = useRef(false);
+  const manualReloadRef = useRef(false);
+  const initialStartRef = useRef(0);
+  const prevPlayerContextRef = useRef<{
+    nodeId: string;
+    videoId: string | null;
+    reloadKey: number;
+  } | null>(null);
+  const [completedSegmentKey, setCompletedSegmentKey] = useState<string | null>(
+    null
   );
-  const [recallCards, setRecallCards] = useState<RecallCard[] | null>(() =>
-    node?.recallCards?.map((card) => ({
-      question: card.front,
-      answer: card.back,
-    })) ?? null
+
+  const [practiceState, setPracticeState] = useState<{
+    nodeId: string;
+    items: PracticeProblem[] | null;
+    error: string;
+    hints: Record<number, boolean>;
+    solutions: Record<number, boolean>;
+  }>({
+    nodeId: "",
+    items: null,
+    error: "",
+    hints: {},
+    solutions: {},
+  });
+  const practiceProblems =
+    practiceState.nodeId === currentNodeId ? practiceState.items : null;
+  const practiceError =
+    practiceState.nodeId === currentNodeId ? practiceState.error : "";
+  const openHints = useMemo(
+    () => (practiceState.nodeId === currentNodeId ? practiceState.hints : {}),
+    [currentNodeId, practiceState.hints, practiceState.nodeId]
+  );
+  const openSolutions = useMemo(
+    () =>
+      practiceState.nodeId === currentNodeId ? practiceState.solutions : {},
+    [currentNodeId, practiceState.nodeId, practiceState.solutions]
+  );
+  const [practiceLoading, setPracticeLoading] = useState(false);
+
+  const [recallState, setRecallState] = useState<{
+    nodeId: string;
+    cards: RecallCard[] | null;
+    error: string;
+    answers: Record<number, boolean>;
+  }>({
+    nodeId: "",
+    cards: null,
+    error: "",
+    answers: {},
+  });
+  const recallCards =
+    recallState.nodeId === currentNodeId
+      ? recallState.cards
+      : (node?.recallCards?.map((card) => ({
+          question: card.front,
+          answer: card.back,
+        })) ?? null);
+  const recallError =
+    recallState.nodeId === currentNodeId ? recallState.error : "";
+  const openAnswers = useMemo(
+    () => (recallState.nodeId === currentNodeId ? recallState.answers : {}),
+    [currentNodeId, recallState.answers, recallState.nodeId]
   );
   const [recallLoading, setRecallLoading] = useState(false);
-  const [recallError, setRecallError] = useState("");
-  const [openAnswers, setOpenAnswers] = useState<Record<number, boolean>>({});
-  const [feynmanOpen, setFeynmanOpen] = useState(false);
-  const [feynmanExplanation, setFeynmanExplanation] = useState("");
+
+  const [feynmanState, setFeynmanState] = useState<{
+    nodeId: string;
+    open: boolean;
+    explanation: string;
+    error: string;
+    feedback: FeynmanFeedback | null;
+  }>({
+    nodeId: "",
+    open: false,
+    explanation: "",
+    error: "",
+    feedback: null,
+  });
+  const feynmanOpen =
+    feynmanState.nodeId === currentNodeId && feynmanState.open;
+  const feynmanExplanation =
+    feynmanState.nodeId === currentNodeId ? feynmanState.explanation : "";
+  const feynmanError =
+    feynmanState.nodeId === currentNodeId ? feynmanState.error : "";
+  const feynmanFeedback =
+    feynmanState.nodeId === currentNodeId ? feynmanState.feedback : null;
   const [feynmanLoading, setFeynmanLoading] = useState(false);
-  const [feynmanError, setFeynmanError] = useState("");
-  const [feynmanFeedback, setFeynmanFeedback] =
-    useState<FeynmanFeedback | null>(null);
 
   const [studyLayout, setStudyLayout] = useState<StudyLayout>(loadStudyLayout);
   const { layoutMode, splitRatio, stackedRatio } = studyLayout;
@@ -814,45 +1000,166 @@ export default function NodeDrawer({
     return () => element.removeEventListener("wheel", handleWheel);
   }, [videoPan.enabled]);
 
+  const resolvedVideo = useMemo(
+    () => resolveNodeVideoSource(node, resourceUrl),
+    [node, resourceUrl]
+  );
+  const hasVideo = Boolean(resolvedVideo);
+  const segmentStartSec = resolvedVideo?.segmentStartSec ?? null;
+  const segmentEndSec = resolvedVideo?.segmentEndSec ?? null;
+  const segmentKey =
+    node && resolvedVideo && segmentEndSec !== null
+      ? `${node.id}:${resolvedVideo.videoId}:${segmentEndSec}`
+      : null;
+  const latestSegmentRef = useRef<{
+    segmentEndSec: number | null;
+    segmentKey: string | null;
+    autoPauseEnabled: boolean;
+  }>({
+    segmentEndSec: null,
+    segmentKey: null,
+    autoPauseEnabled: true,
+  });
+
+  useEffect(() => {
+    onSaveNotesRef.current = onSaveNotes;
+    latestNodeNotesRef.current = node?.notes ?? "";
+  }, [onSaveNotes, node?.notes]);
+
+  useEffect(() => {
+    latestSegmentRef.current = {
+      segmentEndSec,
+      segmentKey,
+      autoPauseEnabled: studyLayout.autoPauseAtSegmentEnd,
+    };
+    initialStartRef.current = resolvedVideo?.startSec ?? 0;
+  }, [
+    resolvedVideo?.startSec,
+    segmentEndSec,
+    segmentKey,
+    studyLayout.autoPauseAtSegmentEnd,
+  ]);
+
+  // Flush any pending note draft cleanly for the previous skill before switching.
+  useEffect(() => {
+    if (notesSaveTimerRef.current !== null) {
+      window.clearTimeout(notesSaveTimerRef.current);
+      notesSaveTimerRef.current = null;
+    }
+    const pendingDraft = notesDraftRef.current;
+    if (
+      pendingDraft &&
+      pendingDraft.nodeId !== currentNodeId &&
+      pendingDraft.text !== lastSavedNotesRef.current.text
+    ) {
+      onSaveNotesRef.current(pendingDraft.text, pendingDraft.nodeId);
+    }
+    notesDraftRef.current = null;
+    lastSavedNotesRef.current = {
+      nodeId: currentNodeId,
+      text: latestNodeNotesRef.current,
+    };
+  }, [currentNodeId]);
+
   const seekTo = useCallback((seconds: number) => {
     const safe = Math.max(0, Math.floor(seconds));
     pendingSeekRef.current = safe;
+    playerTimeRef.current = safe;
+    const { segmentEndSec: end } = latestSegmentRef.current;
+    autoPauseArmedRef.current = end !== null && end > safe;
+    if (end === null || safe < end) {
+      setCompletedSegmentKey(null);
+    }
     iframeRef.current?.contentWindow?.postMessage(
-      JSON.stringify({
-        event: "command",
-        func: "seekTo",
-        args: [safe, true],
-      }),
+      buildYouTubeCommandMessage("seekTo", [safe, true]),
       "*"
     );
   }, []);
 
   const getCurrentTime = useCallback(() => playerTimeRef.current, []);
 
+  const handlePlayerFrameLoad = useCallback((player: Window | null) => {
+    player?.postMessage(buildYouTubeListeningMessage("loretree"), "*");
+    const target = pendingSeekRef.current ?? initialStartRef.current;
+    const shouldPlay = playAfterNextSeekRef.current;
+    if (pendingSeekRef.current === null && target <= 0 && !shouldPlay) return;
+    window.setTimeout(() => {
+      if (pendingSeekRef.current !== null || target > 0) {
+        player?.postMessage(
+          buildYouTubeCommandMessage("seekTo", [target, true]),
+          "*"
+        );
+        if (pendingSeekRef.current === target) {
+          pendingSeekRef.current = null;
+        }
+      }
+      if (shouldPlay) {
+        playAfterNextSeekRef.current = false;
+        player?.postMessage(buildYouTubeCommandMessage("playVideo"), "*");
+      }
+    }, 700);
+  }, []);
+
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const iframe = iframeRef.current;
       if (!iframe || event.source !== iframe.contentWindow) return;
       try {
-        const data =
+        const parsed =
           typeof event.data === "string" ? JSON.parse(event.data) : event.data;
-        const time = data?.info?.currentTime;
-        if (data?.event === "infoDelivery" && typeof time === "number") {
-          playerTimeRef.current = time;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          (parsed as { event?: unknown }).event === "onReady"
+        ) {
+          const pending = pendingSeekRef.current;
+          if (pending !== null) {
+            iframe.contentWindow?.postMessage(
+              buildYouTubeCommandMessage("seekTo", [pending, true]),
+              "*"
+            );
+            pendingSeekRef.current = null;
+          }
+          if (playAfterNextSeekRef.current) {
+            playAfterNextSeekRef.current = false;
+            iframe.contentWindow?.postMessage(
+              buildYouTubeCommandMessage("playVideo"),
+              "*"
+            );
+          }
         }
       } catch {
-        // Ignore non-JSON player messages.
+        // Ignore non-JSON messages.
+      }
+
+      const time = parseYouTubePlayerCurrentTime(event.data);
+      if (time !== null) {
+        playerTimeRef.current = time;
+        const seg = latestSegmentRef.current;
+        if (
+          shouldTriggerSegmentAutoPause(
+            time,
+            seg.segmentEndSec,
+            seg.autoPauseEnabled,
+            autoPauseArmedRef.current
+          )
+        ) {
+          autoPauseArmedRef.current = false;
+          iframe.contentWindow?.postMessage(
+            buildYouTubeCommandMessage("pauseVideo"),
+            "*"
+          );
+          if (seg.segmentKey) {
+            setCompletedSegmentKey(seg.segmentKey);
+          }
+        }
       }
     };
 
     window.addEventListener("message", handleMessage);
     const interval = window.setInterval(() => {
       iframeRef.current?.contentWindow?.postMessage(
-        JSON.stringify({
-          event: "command",
-          func: "getCurrentTime",
-          args: [],
-        }),
+        buildYouTubeCommandMessage("getCurrentTime"),
         "*"
       );
     }, 1000);
@@ -864,16 +1171,161 @@ export default function NodeDrawer({
   }, []);
 
   useEffect(() => {
-    // A new video source starts from its own timestamp, not an old seek.
-    pendingSeekRef.current = null;
-  }, [resourceUrl]);
+    if (!isOpen || !node) return;
+    const videoId = resolvedVideo?.videoId ?? null;
+    const prev = prevPlayerContextRef.current;
+    const requestMatches =
+      Boolean(seekRequest && seekRequest.nodeId === node.id) &&
+      handledSeekRef.current !== seekRequest?.nonce;
 
+    if (requestMatches && seekRequest) {
+      handledSeekRef.current = seekRequest.nonce;
+      prevPlayerContextRef.current = {
+        nodeId: node.id,
+        videoId,
+        reloadKey: playerReloadKey,
+      };
+      if (resolvedVideo) {
+        // Avoid cascading synchronous setState lint by seeking player directly.
+        const safe = Math.max(0, Math.floor(seekRequest.seconds));
+        pendingSeekRef.current = safe;
+        playerTimeRef.current = safe;
+        autoPauseArmedRef.current =
+          segmentEndSec !== null && segmentEndSec > safe;
+        iframeRef.current?.contentWindow?.postMessage(
+          buildYouTubeCommandMessage("seekTo", [safe, true]),
+          "*"
+        );
+      }
+      return;
+    }
+
+    const contextChanged =
+      !prev ||
+      prev.nodeId !== node.id ||
+      prev.videoId !== videoId ||
+      prev.reloadKey !== playerReloadKey;
+    if (!contextChanged) return;
+
+    prevPlayerContextRef.current = {
+      nodeId: node.id,
+      videoId,
+      reloadKey: playerReloadKey,
+    };
+
+    if (!resolvedVideo) {
+      pendingSeekRef.current = null;
+      autoPauseArmedRef.current = false;
+      manualReloadRef.current = false;
+      return;
+    }
+
+    if (
+      prev &&
+      prev.nodeId === node.id &&
+      prev.videoId === videoId &&
+      prev.reloadKey !== playerReloadKey &&
+      manualReloadRef.current
+    ) {
+      manualReloadRef.current = false;
+      return;
+    }
+    manualReloadRef.current = false;
+
+    const targetStart = resolvedVideo.startSec;
+    pendingSeekRef.current = targetStart;
+    playerTimeRef.current = targetStart;
+    autoPauseArmedRef.current =
+      segmentEndSec !== null && segmentEndSec > targetStart;
+
+    // When switching to another skill in the SAME already-mounted course video,
+    // seek directly via postMessage without reloading the iframe.
+    if (prev && prev.videoId === videoId && prev.reloadKey === playerReloadKey) {
+      iframeRef.current?.contentWindow?.postMessage(
+        buildYouTubeCommandMessage("seekTo", [targetStart, true]),
+        "*"
+      );
+      if (playAfterNextSeekRef.current) {
+        playAfterNextSeekRef.current = false;
+        iframeRef.current?.contentWindow?.postMessage(
+          buildYouTubeCommandMessage("playVideo"),
+          "*"
+        );
+      }
+    }
+  }, [
+    isOpen,
+    node,
+    playerReloadKey,
+    resolvedVideo,
+    seekRequest,
+    segmentEndSec,
+  ]);
+
+  // Load the persisted PDF blob when a PDF-generated node is opened, and jump
+  // to the first cited page. Revoke the old blob URL when the drawer closes or
+  // the node changes to free memory.
   useEffect(() => {
-    if (!seekRequest || !node || seekRequest.nodeId !== node.id) return;
-    if (handledSeekRef.current === seekRequest.nonce) return;
-    handledSeekRef.current = seekRequest.nonce;
-    seekTo(seekRequest.seconds);
-  }, [node, seekRequest, seekTo]);
+    const nodeHasPdf = Boolean(
+      node?.pdfPages || (node?.sourceFile && /\.pdf$/i.test(node.sourceFile))
+    );
+
+    if (!isOpen || !node || !nodeHasPdf) {
+      if (pdfBlobUrlRef.current) {
+        revokePdfBlobUrl(pdfBlobUrlRef.current);
+        pdfBlobUrlRef.current = null;
+        setPdfBlobUrl(null);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    // Defer setState to a microtask to avoid cascading renders within the
+    // effect body (satisfies react-hooks/set-state-in-effect).
+    queueMicrotask(async () => {
+      if (cancelled) return;
+      setPdfLoading(true);
+      setPdfError("");
+
+      try {
+        const url = await getPdfBlobUrl(tree.id, node.sourceFile);
+        if (cancelled) {
+          if (url) revokePdfBlobUrl(url);
+          return;
+        }
+        if (pdfBlobUrlRef.current) {
+          revokePdfBlobUrl(pdfBlobUrlRef.current);
+          pdfBlobUrlRef.current = null;
+        }
+        if (url) {
+          pdfBlobUrlRef.current = url;
+          setPdfBlobUrl(url);
+          setPdfError("");
+        } else {
+          setPdfBlobUrl(null);
+          setPdfError(
+            `${node.sourceFile ? `Source PDF "${node.sourceFile}"` : "The source PDF"} is not stored locally. Use Re-link Source PDF below to re-attach it.`
+          );
+        }
+      } finally {
+        if (!cancelled) setPdfLoading(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, node, tree.id]);
+
+  // Clean up blob URL when the drawer unmounts.
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrlRef.current) {
+        revokePdfBlobUrl(pdfBlobUrlRef.current);
+        pdfBlobUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     // A nested modal owns Escape when open; a minimized node is not blocking.
@@ -910,6 +1362,30 @@ export default function NodeDrawer({
       );
   }, [tree.nodes, node, prerequisiteIds, referenceQuery]);
 
+  const nextCourseNode = useMemo(() => {
+    if (!node || !resolvedVideo) return null;
+    const sameVideoNodes = tree.nodes
+      .map((candidate, index) => ({
+        candidate,
+        index,
+        video: resolveNodeVideoSource(candidate),
+      }))
+      .filter((entry) => entry.video?.videoId === resolvedVideo.videoId)
+      .sort(
+        (a, b) =>
+          (a.candidate.videoStartSec ?? a.video?.startSec ?? 0) -
+            (b.candidate.videoStartSec ?? b.video?.startSec ?? 0) ||
+          a.index - b.index
+      );
+    const currentIndex = sameVideoNodes.findIndex(
+      (entry) => entry.candidate.id === node.id
+    );
+    if (currentIndex === -1 || currentIndex + 1 >= sameVideoNodes.length) {
+      return null;
+    }
+    return sameVideoNodes[currentIndex + 1].candidate;
+  }, [node, resolvedVideo, tree.nodes]);
+
   if (!isOpen || !node) return null;
 
   const notesValue = notesDraft ?? node.notes;
@@ -923,72 +1399,103 @@ export default function NodeDrawer({
       notesSaveTimerRef.current = null;
     }
     const draft = notesDraftRef.current;
-    if (draft !== null && draft !== lastSavedNotesRef.current) {
-      lastSavedNotesRef.current = draft;
-      onSaveNotes(draft);
+    if (
+      draft &&
+      (draft.nodeId !== lastSavedNotesRef.current.nodeId ||
+        draft.text !== lastSavedNotesRef.current.text)
+    ) {
+      lastSavedNotesRef.current = { nodeId: draft.nodeId, text: draft.text };
+      onSaveNotes(draft.text, draft.nodeId);
     }
     notesDraftRef.current = null;
-    setNotesDraft(null);
+    setNotesDraftState(null);
   };
 
   const handleNotesChange = (next: string) => {
-    setNotesDraft(next);
-    notesDraftRef.current = next;
+    const targetNodeId = node.id;
+    const entry = { nodeId: targetNodeId, text: next };
+    setNotesDraftState(entry);
+    notesDraftRef.current = entry;
     if (notesSaveTimerRef.current !== null) {
       window.clearTimeout(notesSaveTimerRef.current);
     }
     notesSaveTimerRef.current = window.setTimeout(() => {
       notesSaveTimerRef.current = null;
       const draft = notesDraftRef.current;
-      if (draft !== null && draft !== lastSavedNotesRef.current) {
-        lastSavedNotesRef.current = draft;
-        onSaveNotes(draft);
+      if (
+        draft &&
+        draft.nodeId === targetNodeId &&
+        (draft.nodeId !== lastSavedNotesRef.current.nodeId ||
+          draft.text !== lastSavedNotesRef.current.text)
+      ) {
+        lastSavedNotesRef.current = { nodeId: draft.nodeId, text: draft.text };
+        onSaveNotes(draft.text, draft.nodeId);
       }
     }, 350);
   };
 
-  const youtube = parseYouTubeUrl(resourceUrl);
-  const embedUrl = youtube
-    ? `https://www.youtube-nocookie.com/embed/${youtube.videoId}?${new URLSearchParams(
-        {
-          start: String(youtube.startSeconds),
-          rel: "0",
-          playsinline: "1",
-          enablejsapi: "1",
-          modestbranding: "1",
-        }
-      ).toString()}`
-    : null;
-  const hasVideo = Boolean(youtube && embedUrl);
+  const effectiveVideoUrl = resourceUrl || resolvedVideo?.url || "";
+  const showSegmentComplete =
+    segmentKey !== null && completedSegmentKey === segmentKey;
+  const hasPdf = Boolean(
+    node.pdfPages || (node.sourceFile && /\.pdf$/i.test(node.sourceFile))
+  );
   const isRusty = isNodeRusty(node);
   const notesReady = hasSubstantialNotes(notesValue);
 
   const handleGeneratePracticeProblems = async () => {
+    const targetNodeId = node.id;
     setPracticeLoading(true);
-    setPracticeError("");
+    setPracticeState((previous) => ({
+      nodeId: targetNodeId,
+      items: previous.nodeId === targetNodeId ? previous.items : null,
+      error: "",
+      hints: previous.nodeId === targetNodeId ? previous.hints : {},
+      solutions: previous.nodeId === targetNodeId ? previous.solutions : {},
+    }));
     try {
       const generated = await generatePracticeProblems(node);
-      setPracticeProblems(generated);
-      setOpenHints({});
-      setOpenSolutions({});
+      setPracticeState({
+        nodeId: targetNodeId,
+        items: generated,
+        error: "",
+        hints: {},
+        solutions: {},
+      });
       onAiRecallActivity();
     } catch (err) {
-      setPracticeError(
-        err instanceof Error
-          ? err.message
-          : "Could not generate practice problems."
-      );
+      setPracticeState((previous) => ({
+        nodeId: targetNodeId,
+        items: previous.nodeId === targetNodeId ? previous.items : null,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not generate practice problems.",
+        hints: previous.nodeId === targetNodeId ? previous.hints : {},
+        solutions: previous.nodeId === targetNodeId ? previous.solutions : {},
+      }));
     } finally {
       setPracticeLoading(false);
     }
   };
 
   const handleGenerateRecallCards = async (mode: "video" | "notes") => {
+    const targetNodeId = node.id;
     setRecallLoading(true);
-    setRecallError("");
+    setRecallState((previous) => ({
+      nodeId: targetNodeId,
+      cards: previous.nodeId === targetNodeId ? previous.cards : null,
+      error: "",
+      answers: previous.nodeId === targetNodeId ? previous.answers : {},
+    }));
     try {
       const generated = await generateRecallCards(node, mode, tree);
-      setRecallCards(generated);
+      setRecallState({
+        nodeId: targetNodeId,
+        cards: generated,
+        error: "",
+        answers: {},
+      });
       onAiRecallActivity();
       onSaveRecallCards(
         generated.map((card) => ({
@@ -997,30 +1504,58 @@ export default function NodeDrawer({
           source: mode,
         }))
       );
-      setOpenAnswers({});
     } catch (err) {
-      setRecallError(
-        err instanceof Error ? err.message : "Could not generate Memory Leaves."
-      );
+      setRecallState((previous) => ({
+        nodeId: targetNodeId,
+        cards: previous.nodeId === targetNodeId ? previous.cards : null,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not generate Memory Leaves.",
+        answers: previous.nodeId === targetNodeId ? previous.answers : {},
+      }));
     } finally {
       setRecallLoading(false);
     }
   };
 
   const handleFeynmanSubmit = async () => {
+    const targetNodeId = node.id;
     setFeynmanLoading(true);
-    setFeynmanError("");
+    setFeynmanState((previous) => ({
+      nodeId: targetNodeId,
+      open: previous.nodeId === targetNodeId ? previous.open : true,
+      explanation:
+        previous.nodeId === targetNodeId ? previous.explanation : "",
+      error: "",
+      feedback: previous.nodeId === targetNodeId ? previous.feedback : null,
+    }));
     try {
       const feedback = await generateFeynmanFeedback(
         node,
         feynmanExplanation
       );
-      setFeynmanFeedback(feedback);
+      setFeynmanState((previous) => ({
+        nodeId: targetNodeId,
+        open: previous.nodeId === targetNodeId ? previous.open : true,
+        explanation:
+          previous.nodeId === targetNodeId ? previous.explanation : "",
+        error: "",
+        feedback,
+      }));
       if (feedback.score >= 7) onFeynmanPassed();
     } catch (err) {
-      setFeynmanError(
-        err instanceof Error ? err.message : "Could not grade that explanation."
-      );
+      setFeynmanState((previous) => ({
+        nodeId: targetNodeId,
+        open: previous.nodeId === targetNodeId ? previous.open : true,
+        explanation:
+          previous.nodeId === targetNodeId ? previous.explanation : "",
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not grade that explanation.",
+        feedback: previous.nodeId === targetNodeId ? previous.feedback : null,
+      }));
     } finally {
       setFeynmanLoading(false);
     }
@@ -1170,7 +1705,7 @@ export default function NodeDrawer({
               </div>
             )}
 
-            {hasVideo && youtube && embedUrl ? (
+            {hasVideo && resolvedVideo ? (
               <div
                 className={`flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-rpg-border bg-rpg-panel/40 ${
                   floatMode
@@ -1187,11 +1722,19 @@ export default function NodeDrawer({
                       <PlayCircle className="h-4 w-4 text-rpg-accent" />
                       Watch Video
                     </span>
-                    <span className="ml-auto flex items-center gap-2 text-[10px] text-rpg-text-dimmed">
-                      {youtube.startSeconds > 0 &&
-                        `Starts at ${formatTimestamp(youtube.startSeconds)}`}
+                    <span className="ml-auto flex min-w-0 items-center gap-2 text-[10px] text-rpg-text-dimmed">
+                      {node.videoTitle && (
+                        <span className="hidden max-w-[180px] truncate sm:inline">
+                          {node.videoTitle}
+                        </span>
+                      )}
+                      {resolvedVideo.startSec > 0 && (
+                        <span className="shrink-0 tabular-nums">
+                          Starts at {formatTimestamp(resolvedVideo.startSec)}
+                        </span>
+                      )}
                       <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform ${
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform ${
                           watchOpen ? "rotate-180" : ""
                         }`}
                       />
@@ -1209,55 +1752,21 @@ export default function NodeDrawer({
                         : "aspect-video min-h-[200px] w-full shrink-0 max-h-[calc(100%-120px)]"
                     }`}
                   >
-                    <iframe
-                      ref={iframeRef}
-                      key={`${youtube.videoId}-${youtube.startSeconds}-${playerReloadKey}`}
-                      src={embedUrl}
+                    <YouTubePlayerFrame
+                      key={`${resolvedVideo.videoId}-${playerReloadKey}`}
+                      videoId={resolvedVideo.videoId}
+                      initialStartSec={resolvedVideo.startSec}
                       title={`YouTube video for ${node.title}`}
-                      className="absolute inset-0 h-full w-full"
-                      style={{
-                        pointerEvents:
-                          draggingSplit ||
-                          floatInteraction !== null ||
-                          isMinimized ||
-                          interactionActive ||
-                          panStart !== null
-                            ? "none"
-                            : "auto",
-                        transform: `translate(${displayPan.x}px, ${displayPan.y}px) scale(${videoZoom})`,
-                        transformOrigin: "center center",
-                      }}
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      allowFullScreen
-                      referrerPolicy="strict-origin-when-cross-origin"
-                      onLoad={(event) => {
-                        // Mobile embeds sometimes ignore ?start= until the
-                        // player is ready, so nudge it once via the IFrame API.
-                        const player = event.currentTarget.contentWindow;
-                        player?.postMessage(
-                          JSON.stringify({
-                            event: "listening",
-                            id: "loretree",
-                          }),
-                          "*"
-                        );
-                        const target =
-                          pendingSeekRef.current ?? youtube.startSeconds;
-                        if (target <= 0) return;
-                        window.setTimeout(() => {
-                          player?.postMessage(
-                            JSON.stringify({
-                              event: "command",
-                              func: "seekTo",
-                              args: [target, true],
-                            }),
-                            "*"
-                          );
-                          if (pendingSeekRef.current === target) {
-                            pendingSeekRef.current = null;
-                          }
-                        }, 700);
-                      }}
+                      iframeRef={iframeRef}
+                      disablePointerEvents={
+                        draggingSplit ||
+                        floatInteraction !== null ||
+                        isMinimized ||
+                        interactionActive ||
+                        panStart !== null
+                      }
+                      transform={`translate(${displayPan.x}px, ${displayPan.y}px) scale(${videoZoom})`}
+                      onFrameLoad={handlePlayerFrameLoad}
                     />
                     <div
                       ref={panLayerRef}
@@ -1280,33 +1789,88 @@ export default function NodeDrawer({
                   </div>
                 )}
 
+                {showSegmentComplete && (
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-rpg-success/40 bg-rpg-success/10 px-3 py-2 text-xs text-rpg-text">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CheckCircle className="h-4 w-4 shrink-0 text-rpg-success" />
+                      <span className="font-bold">
+                        Lesson Segment Complete · Mark Skill Done?
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!isCompleted && !isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMarkComplete();
+                            setCompletedSegmentKey(null);
+                          }}
+                          className="min-h-[34px] rounded-lg border border-rpg-success/60 bg-rpg-success/20 px-2.5 py-1 text-[11px] font-bold text-rpg-success transition hover:bg-rpg-success/30"
+                        >
+                          Mark Skill Done
+                        </button>
+                      )}
+                      {nextCourseNode && onSelectNode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playAfterNextSeekRef.current = true;
+                            setCompletedSegmentKey(null);
+                            onSelectNode(nextCourseNode.id);
+                          }}
+                          className="min-h-[34px] max-w-[190px] truncate rounded-lg border border-rpg-accent/50 bg-rpg-accent/15 px-2.5 py-1 text-[11px] font-bold text-rpg-accent transition hover:bg-rpg-accent/25"
+                          title={`Continue to ${nextCourseNode.title}`}
+                        >
+                          Next: {nextCourseNode.title}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompletedSegmentKey(null);
+                          seekTo(segmentStartSec ?? 0);
+                        }}
+                        className="min-h-[34px] rounded-lg border border-rpg-border bg-rpg-panel/60 px-2 py-1 text-[11px] font-medium text-rpg-text-dimmed transition hover:text-rpg-text"
+                      >
+                        Replay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompletedSegmentKey(null)}
+                        aria-label="Dismiss segment complete notice"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-rpg-text-dimmed transition hover:bg-rpg-panel-hover hover:text-rpg-text"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="relative flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-rpg-border bg-rpg-panel/60 px-2.5 py-2">
                   {videoSourceOpen ? (
                     <>
                       <input
-                        value={resourceUrl}
+                        value={effectiveVideoUrl}
                         onChange={(event) =>
                           onSaveResourceUrl(event.target.value)
                         }
                         placeholder="https://youtube.com/watch?v=..."
                         className="min-w-[140px] flex-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 py-1.5 text-[10px] text-rpg-text focus:border-rpg-accent/60 focus:outline-none focus:ring-1 focus:ring-rpg-accent"
                       />
-                      {youtube && (
-                        <div className="min-w-[180px] flex-1">
-                          <StartTimeInput
-                            key={`${youtube.videoId}-${youtube.startSeconds}`}
-                            initialSeconds={youtube.startSeconds}
-                            onCommit={(seconds) =>
-                              onSaveResourceUrl(
-                                setYouTubeStart(resourceUrl, seconds)
-                              )
-                            }
-                          />
-                        </div>
-                      )}
-                      {resourceUrl && (
+                      <div className="min-w-[180px] flex-1">
+                        <StartTimeInput
+                          key={`${resolvedVideo.videoId}-${resolvedVideo.startSec}`}
+                          initialSeconds={resolvedVideo.startSec}
+                          onCommit={(seconds) =>
+                            onSaveResourceUrl(
+                              setYouTubeStart(effectiveVideoUrl, seconds)
+                            )
+                          }
+                        />
+                      </div>
+                      {effectiveVideoUrl && (
                         <a
-                          href={resourceUrl}
+                          href={effectiveVideoUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           title="Open source"
@@ -1341,6 +1905,54 @@ export default function NodeDrawer({
 
 
                       <div className="flex w-full flex-wrap items-center gap-1 md:ml-auto md:w-auto">
+                        {(segmentStartSec !== null || segmentEndSec !== null) && (
+                          <button
+                            type="button"
+                            onClick={() => seekTo(segmentStartSec ?? 0)}
+                            title={`Jump to segment start (${formatTimestamp(segmentStartSec ?? 0)})`}
+                            className="flex min-h-[32px] items-center gap-1 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 px-2 py-1 text-[10px] font-bold text-rpg-accent transition hover:bg-rpg-accent/20 tabular-nums md:min-h-[28px]"
+                          >
+                            <PlayCircle className="h-3 w-3 shrink-0" />
+                            <span>
+                              Segment:{" "}
+                              {segmentEndSec !== null &&
+                              segmentEndSec > (segmentStartSec ?? 0)
+                                ? `${formatTimestamp(segmentStartSec ?? 0)} – ${formatTimestamp(segmentEndSec)}`
+                                : formatTimestamp(segmentStartSec ?? 0)}
+                            </span>
+                          </button>
+                        )}
+
+                        {segmentEndSec !== null &&
+                          segmentEndSec > (segmentStartSec ?? 0) && (
+                            <button
+                              type="button"
+                              aria-pressed={studyLayout.autoPauseAtSegmentEnd}
+                              onClick={() =>
+                                updateLayout({
+                                  autoPauseAtSegmentEnd:
+                                    !studyLayout.autoPauseAtSegmentEnd,
+                                })
+                              }
+                              title={
+                                studyLayout.autoPauseAtSegmentEnd
+                                  ? "Auto-Pause at Segment End: On"
+                                  : "Auto-Pause at Segment End: Off"
+                              }
+                              className={`flex min-h-[32px] items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition md:min-h-[28px] ${
+                                studyLayout.autoPauseAtSegmentEnd
+                                  ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                                  : "border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed hover:text-rpg-text"
+                              }`}
+                            >
+                              <Pause className="h-3 w-3 shrink-0" />
+                              <span>Auto-Pause at Segment End</span>
+                              <span className="rounded bg-rpg-panel/60 px-1 text-[9px] uppercase">
+                                {studyLayout.autoPauseAtSegmentEnd ? "On" : "Off"}
+                              </span>
+                            </button>
+                          )}
+
                         <button
                           onClick={() => setVideoSourceOpen(true)}
                           className="flex h-8 items-center gap-1 rounded-lg border border-rpg-border bg-rpg-panel/40 px-2 text-[9px] font-bold text-rpg-text-dimmed transition hover:text-rpg-text"
@@ -1372,6 +1984,7 @@ export default function NodeDrawer({
                         <button
                           onClick={() => {
                             pendingSeekRef.current = playerTimeRef.current;
+                            manualReloadRef.current = true;
                             setPlayerReloadKey((key) => key + 1);
                           }}
                           title="Reload player at current time"
@@ -1533,10 +2146,179 @@ export default function NodeDrawer({
                   )}
                 </div>
               </div>
+            ) : hasPdf ? (
+              <div className="space-y-2 rounded-xl border border-rpg-border bg-rpg-panel/40 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 text-[10px] font-bold text-rpg-text uppercase tracking-wider">
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-rpg-accent" />
+                    Source PDF
+                  </div>
+                  <span
+                    className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-full border border-rpg-accent/35 bg-rpg-accent/10 px-2.5 py-0.5 text-[10px] font-medium text-rpg-accent"
+                    title={
+                      node.sourceFile && node.pdfPages
+                        ? `${node.sourceFile} · p. ${node.pdfPages[0]}${node.pdfPages[1] > node.pdfPages[0] ? `-${node.pdfPages[1]}` : ""}`
+                        : node.sourceFile
+                          ? node.sourceFile
+                          : `Cited Pages: ${node.pdfPages?.[0] ?? 1}${node.pdfPages?.[1] && node.pdfPages[1] > node.pdfPages[0] ? `-${node.pdfPages[1]}` : ""}`
+                    }
+                  >
+                    {node.sourceFile ? (
+                      <>
+                        <span className="truncate">{node.sourceFile}</span>
+                        {node.pdfPages && (
+                          <span className="shrink-0">
+                            · p. {node.pdfPages[0]}
+                            {node.pdfPages[1] > node.pdfPages[0] &&
+                              `-${node.pdfPages[1]}`}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        Cited Pages: {node.pdfPages?.[0] ?? 1}
+                        {node.pdfPages?.[1] &&
+                          node.pdfPages[1] > node.pdfPages[0] &&
+                          `-${node.pdfPages[1]}`}
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                {pdfLoading ? (
+                  <div className="flex items-center justify-center py-4">
+                    <Loader2 className="h-5 w-5 animate-spin text-rpg-accent" />
+                    <span className="ml-2 text-[10px] text-rpg-text-dimmed">
+                      Loading PDF…
+                    </span>
+                  </div>
+                ) : pdfError ? (
+                  <div className="rounded-lg border border-red/30 bg-red/5 p-3 text-[10px] text-red-400">
+                    {pdfError}
+                    {relinkOpen ? (
+                      <div className="mt-2 space-y-2">
+                        <input
+                          type="file"
+                          accept="application/pdf,.pdf"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0] ?? null;
+                            setRelinkFile(file);
+                          }}
+                          className="block w-full text-sm text-rpg-text file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-rpg-accent file:font-bold bg-rpg-panel/40 border border-rpg-border hover:bg-rpg-panel-hover"
+                        />
+                        <button
+                          onClick={async () => {
+                            if (!relinkFile || !node) return;
+                            setPdfLoading(true);
+                            const targetName =
+                              node.sourceFile ?? relinkFile.name;
+                            const ok = await storePdfBlob(
+                              tree.id,
+                              relinkFile,
+                              targetName
+                            );
+                            setRelinkFile(null);
+                            setRelinkOpen(false);
+                            if (ok) {
+                              const url = await getPdfBlobUrl(
+                                tree.id,
+                                node.sourceFile
+                              );
+                              if (url) {
+                                if (pdfBlobUrlRef.current) {
+                                  revokePdfBlobUrl(pdfBlobUrlRef.current);
+                                }
+                                pdfBlobUrlRef.current = url;
+                                setPdfBlobUrl(url);
+                                setPdfError("");
+                              }
+                            } else {
+                              setPdfError(
+                                "PDF too large (max 30 MB) or storage unavailable."
+                              );
+                            }
+                            setPdfLoading(false);
+                          }}
+                          disabled={!relinkFile}
+                          className="flex items-center gap-1 rounded border border-rpg-accent/40 bg-rpg-accent/10 px-2 py-1 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/20 disabled:opacity-40"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Attach PDF
+                        </button>
+                        <button
+                          onClick={() => {
+                            setRelinkOpen(false);
+                            setRelinkFile(null);
+                          }}
+                          className="text-[9px] text-rpg-text-dimmed hover:text-rpg-text underline"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => setRelinkOpen(true)}
+                        className="mt-2 flex items-center gap-1 rounded border border-rpg-accent/40 bg-rpg-accent/10 px-2 py-1 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Re-link Source PDF
+                      </button>
+                    )}
+                  </div>
+                ) : pdfBlobUrl ? (
+                  <div className="relative w-full overflow-hidden rounded-xl border border-rpg-border bg-rpg-bg min-h-[300px]">
+                    <embed
+                      key={`${pdfBlobUrl}-${node.id}-${node.pdfPages?.[0] ?? 1}`}
+                      src={`${pdfBlobUrl}#page=${node.pdfPages?.[0] ?? 1}&zoom=auto`}
+                      type="application/pdf"
+                      className="absolute inset-0 h-full w-full"
+                      title={`PDF for ${node.title}`}
+                    />
+                    <div className="absolute bottom-2 right-2 flex gap-1">
+                      <button
+                        onClick={() => {
+                          if (pdfBlobUrl) {
+                            const link = document.createElement("a");
+                            link.href = pdfBlobUrl;
+                            link.download =
+                              node.sourceFile &&
+                              /\.pdf$/i.test(node.sourceFile)
+                                ? node.sourceFile
+                                : `${node.title.replace(/[^a-z0-9]/gi, "-")}.pdf`;
+                            link.click();
+                          }
+                        }}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-rpg-border bg-rpg-panel/60 text-rpg-text-dimmed transition hover:text-rpg-text"
+                        title="Download PDF"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setRelinkOpen(true)}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-rpg-border bg-rpg-panel/60 text-rpg-text-dimmed transition hover:text-rpg-text"
+                        title="Re-link Source PDF"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
             ) : (
               <div className="space-y-2 rounded-xl border border-rpg-border bg-rpg-panel/40 p-3.5">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                  Summary
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                    Summary
+                  </div>
+                  {node.sourceFile && (
+                    <span
+                      className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-rpg-accent/35 bg-rpg-accent/10 px-2 py-0.5 text-[10px] font-medium text-rpg-accent"
+                      title={node.sourceFile}
+                    >
+                      <FileText className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{node.sourceFile}</span>
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs leading-relaxed text-rpg-text-dimmed">
                   {node.description || "No summary yet."}
@@ -1792,10 +2574,13 @@ export default function NodeDrawer({
                 <button
                   onClick={() => {
                     setNotesHelpOpen(false);
-                    setFeynmanOpen(true);
-                    setFeynmanExplanation("");
-                    setFeynmanFeedback(null);
-                    setFeynmanError("");
+                    setFeynmanState({
+                      nodeId: node.id,
+                      open: true,
+                      explanation: "",
+                      error: "",
+                      feedback: null,
+                    });
                   }}
                   className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[10px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
                 >
@@ -1824,9 +2609,29 @@ export default function NodeDrawer({
                       <div className="flex flex-wrap gap-2">
                         <button
                           onClick={() =>
-                            setOpenHints((previous) => ({
-                              ...previous,
-                              [index]: !previous[index],
+                            setPracticeState((previous) => ({
+                              nodeId: node.id,
+                              items:
+                                previous.nodeId === node.id
+                                  ? previous.items
+                                  : null,
+                              error:
+                                previous.nodeId === node.id
+                                  ? previous.error
+                                  : "",
+                              hints: {
+                                ...(previous.nodeId === node.id
+                                  ? previous.hints
+                                  : {}),
+                                [index]: !(
+                                  previous.nodeId === node.id &&
+                                  previous.hints[index]
+                                ),
+                              },
+                              solutions:
+                                previous.nodeId === node.id
+                                  ? previous.solutions
+                                  : {},
                             }))
                           }
                           className="px-2.5 py-1.5 rounded-lg border border-rpg-accent/30 bg-rpg-accent/5 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/15 transition"
@@ -1835,9 +2640,29 @@ export default function NodeDrawer({
                         </button>
                         <button
                           onClick={() =>
-                            setOpenSolutions((previous) => ({
-                              ...previous,
-                              [index]: !previous[index],
+                            setPracticeState((previous) => ({
+                              nodeId: node.id,
+                              items:
+                                previous.nodeId === node.id
+                                  ? previous.items
+                                  : null,
+                              error:
+                                previous.nodeId === node.id
+                                  ? previous.error
+                                  : "",
+                              hints:
+                                previous.nodeId === node.id
+                                  ? previous.hints
+                                  : {},
+                              solutions: {
+                                ...(previous.nodeId === node.id
+                                  ? previous.solutions
+                                  : {}),
+                                [index]: !(
+                                  previous.nodeId === node.id &&
+                                  previous.solutions[index]
+                                ),
+                              },
                             }))
                           }
                           className="px-2.5 py-1.5 rounded-lg border border-rpg-success/30 bg-rpg-success/5 text-[9px] font-bold text-rpg-success hover:bg-rpg-success/15 transition"
@@ -1878,9 +2703,25 @@ export default function NodeDrawer({
                       </p>
                       <button
                         onClick={() =>
-                          setOpenAnswers((previous) => ({
-                            ...previous,
-                            [index]: !previous[index],
+                          setRecallState((previous) => ({
+                            nodeId: node.id,
+                            cards:
+                              previous.nodeId === node.id
+                                ? previous.cards
+                                : recallCards,
+                            error:
+                              previous.nodeId === node.id
+                                ? previous.error
+                                : "",
+                            answers: {
+                              ...(previous.nodeId === node.id
+                                ? previous.answers
+                                : {}),
+                              [index]: !(
+                                previous.nodeId === node.id &&
+                                previous.answers[index]
+                              ),
+                            },
                           }))
                         }
                         className="px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[9px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:border-rpg-border-hover transition"
@@ -2164,6 +3005,7 @@ export default function NodeDrawer({
                     {(referenceNode.notes ?? "").trim() ? (
                       <NotesPreview
                         value={referenceNode.notes}
+                        onTimestampClick={hasVideo ? seekTo : undefined}
                         cacheKey={`ref:${referenceNode.id}`}
                         className="break-words [overflow-wrap:anywhere]"
                       />
@@ -2270,7 +3112,22 @@ export default function NodeDrawer({
                     </p>
                   </div>
                   <button
-                    onClick={() => setFeynmanOpen(false)}
+                    onClick={() =>
+                      setFeynmanState((previous) => ({
+                        nodeId: node.id,
+                        open: false,
+                        explanation:
+                          previous.nodeId === node.id
+                            ? previous.explanation
+                            : "",
+                        error:
+                          previous.nodeId === node.id ? previous.error : "",
+                        feedback:
+                          previous.nodeId === node.id
+                            ? previous.feedback
+                            : null,
+                      }))
+                    }
                     aria-label="Close Feynman check"
                     className="w-7 h-7 shrink-0 rounded-lg hover:bg-rpg-panel-hover flex items-center justify-center text-rpg-text-dimmed hover:text-rpg-text transition"
                   >
@@ -2281,7 +3138,15 @@ export default function NodeDrawer({
                 <textarea
                   value={feynmanExplanation}
                   onChange={(event) =>
-                    setFeynmanExplanation(event.target.value)
+                    setFeynmanState((previous) => ({
+                      nodeId: node.id,
+                      open: true,
+                      explanation: event.target.value,
+                      error:
+                        previous.nodeId === node.id ? previous.error : "",
+                      feedback:
+                        previous.nodeId === node.id ? previous.feedback : null,
+                    }))
                   }
                   placeholder="Start with the big idea, then explain how it works..."
                   className="mt-3 min-h-[120px] w-full resize-none p-3 rounded-xl border border-rpg-border bg-rpg-panel/40 text-rpg-text text-xs leading-relaxed focus:outline-none focus:border-rpg-accent/60 focus:ring-1 focus:ring-rpg-accent transition"
@@ -2381,16 +3246,38 @@ export default function NodeDrawer({
 
                     <div className="flex justify-end gap-2">
                       <button
-                        onClick={() => {
-                          setFeynmanFeedback(null);
-                          setFeynmanExplanation("");
-                        }}
+                        onClick={() =>
+                          setFeynmanState({
+                            nodeId: node.id,
+                            open: true,
+                            explanation: "",
+                            error: "",
+                            feedback: null,
+                          })
+                        }
                         className="px-2.5 py-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 text-[9px] font-bold text-rpg-text-dimmed hover:text-rpg-text hover:bg-rpg-panel-hover transition"
                       >
                         Try Again
                       </button>
                       <button
-                        onClick={() => setFeynmanOpen(false)}
+                        onClick={() =>
+                          setFeynmanState((previous) => ({
+                            nodeId: node.id,
+                            open: false,
+                            explanation:
+                              previous.nodeId === node.id
+                                ? previous.explanation
+                                : "",
+                            error:
+                              previous.nodeId === node.id
+                                ? previous.error
+                                : "",
+                            feedback:
+                              previous.nodeId === node.id
+                                ? previous.feedback
+                                : null,
+                          }))
+                        }
                         className="px-2.5 py-1.5 rounded-lg border border-rpg-accent/40 bg-rpg-accent/10 text-[9px] font-bold text-rpg-accent hover:bg-rpg-accent/20 transition"
                       >
                         Close

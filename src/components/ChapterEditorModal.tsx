@@ -1,8 +1,12 @@
 // Chapter / Phase editor used by the canvas toolbar and bulk action bar.
 import { useMemo, useState } from "react";
-import { Check, Loader2, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Check, Loader2, Plus, Sparkles, Trash2, X, Palette } from "lucide-react";
 import type { SkillChapter, SkillNode } from "../types/tree";
-import { PHASE_COLOR_TOKENS as COLOR_TOKENS } from "../utils/phaseColors";
+import {
+  PHASE_COLOR_TOKENS as COLOR_TOKENS,
+  PHASE_PALETTE,
+  getPhasePaletteToken,
+} from "../utils/phaseColors";
 
 interface ChapterEditorModalProps {
   chapters: SkillChapter[];
@@ -17,6 +21,7 @@ interface ChapterEditorModalProps {
     usedAi: boolean;
   }>;
   onReplaceChapters?: (chapters: SkillChapter[]) => void;
+  onAutoColorChapters?: (chapters: SkillChapter[]) => void;
 }
 
 function newChapterId(): string {
@@ -35,6 +40,7 @@ export default function ChapterEditorModal({
   onClose,
   onSuggestPhases,
   onReplaceChapters,
+  onAutoColorChapters,
 }: ChapterEditorModalProps) {
   const initial = chapters.find((chapter) => chapter.id === initialChapterId);
   const [editingId, setEditingId] = useState<string | undefined>(
@@ -108,6 +114,18 @@ export default function ChapterEditorModal({
     } finally {
       setSuggesting(false);
     }
+  };
+
+  const autoColor = () => {
+    if (!onAutoColorChapters) return;
+    const colored = chapters.map((chapter, index) => ({
+      ...chapter,
+      colorToken: getPhasePaletteToken(index),
+    }));
+    onAutoColorChapters(colored);
+    setSuggestNotice(
+      `Auto-colored ${colored.length} phase(s) with distinct palette colors.`
+    );
   };
 
   return (
@@ -260,6 +278,23 @@ export default function ChapterEditorModal({
                     {token.label}
                   </button>
                 ))}
+                {PHASE_PALETTE.map((token) => (
+                  <button
+                    key={token.id}
+                    onClick={() => setColorToken(token.id)}
+                    className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[9px] font-bold transition ${
+                      colorToken === token.id
+                        ? "border-rpg-accent/60 bg-rpg-accent/10 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/40 text-rpg-text-dimmed"
+                    }`}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: token.color }}
+                    />
+                    {token.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -379,6 +414,15 @@ export default function ChapterEditorModal({
                 <Sparkles className="h-3.5 w-3.5" />
               )}
               AI Suggest
+            </button>
+          )}
+          {onAutoColorChapters && (
+            <button
+              onClick={autoColor}
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rpg-border bg-rpg-panel/50 px-3 py-2 text-[10px] font-bold text-rpg-text transition hover:bg-rpg-panel-hover"
+            >
+              <Palette className="h-3.5 w-3.5 shrink-0" />
+              Auto-Color Phases
             </button>
           )}
           <div className="ml-auto flex gap-2">

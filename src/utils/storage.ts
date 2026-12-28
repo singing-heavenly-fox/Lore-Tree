@@ -941,9 +941,10 @@ export function parseBackup(raw: string): LoreTreeBackup | null {
 // ---------------------------------------------------------------------------
 
 const DB_NAME = "loretree-db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const DB_STORE = "workspace";
 const DB_WORKSPACE_KEY = "workspace";
+const PDF_BLOB_STORE = "pdf-blobs";
 const MIRROR_TIMESTAMP_KEY = "loretree-workspace-mirrored-at";
 
 let cachedDb: IDBDatabase | null = null;
@@ -987,7 +988,7 @@ function canUseIndexedDb(): boolean {
   }
 }
 
-function openLoreTreeDb(): Promise<IDBDatabase | null> {
+export function openLoreTreeDb(): Promise<IDBDatabase | null> {
   if (cachedDb) return Promise.resolve(cachedDb);
   if (dbPromise) return dbPromise;
   if (!canUseIndexedDb()) return Promise.resolve(null);
@@ -999,6 +1000,13 @@ function openLoreTreeDb(): Promise<IDBDatabase | null> {
         const db = request.result;
         if (!db.objectStoreNames.contains(DB_STORE)) {
           db.createObjectStore(DB_STORE);
+        }
+        // Non-destructive: add the pdf-blobs store without touching workspace.
+        if (!db.objectStoreNames.contains(PDF_BLOB_STORE)) {
+          const store = db.createObjectStore(PDF_BLOB_STORE, {
+            keyPath: "treeId",
+          });
+          store.createIndex("storedAt", "storedAt", { unique: false });
         }
       };
       request.onsuccess = () => {

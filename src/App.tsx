@@ -45,6 +45,7 @@ import {
   type ProgressMap,
   type TreeLibrary,
 } from "./utils/storage";
+import { deletePdfBlob } from "./utils/pdfBlobStore";
 import { copyTextToClipboard } from "./utils/clipboard";
 import { downloadTextFile } from "./utils/download";
 import {
@@ -101,6 +102,7 @@ import {
   syncSoundscape,
 } from "./utils/soundFx";
 import { showFocusNotification } from "./utils/notifications";
+import { buildYouTubeWatchUrl, resolveNodeVideoSource } from "./utils/youtube";
 import { useAnimationPause } from "./hooks/useAnimationPause";
 import type { GenerationStats } from "./utils/aiGenerator";
 import type { ShopItemKind } from "./data/shopCatalog";
@@ -208,11 +210,43 @@ type SkillEditorState =
   | null;
 
 interface OpenNodeEntry {
+  drawerKey: string;
   nodeId: string;
   treeId: string;
   treeTitle: string;
   nodeSnapshot: SkillNode;
   resourceUrl: string;
+}
+
+function computeDrawerKey(node: SkillNode, resourceUrl: string): string {
+  const resolved = resolveNodeVideoSource(node, resourceUrl);
+  return resolved ? `yt:${resolved.videoId}` : `node:${node.id}`;
+}
+
+function mergeOpenNodeEntry(
+  previous: OpenNodeEntry[],
+  entry: OpenNodeEntry
+): { next: OpenNodeEntry[]; pending: boolean } {
+  if (previous.some((item) => item.nodeId === entry.nodeId)) {
+    return { next: previous, pending: false };
+  }
+  if (entry.drawerKey.startsWith("yt:")) {
+    const sameVideoIndex = previous.findIndex(
+      (item) => item.drawerKey === entry.drawerKey
+    );
+    if (sameVideoIndex !== -1) {
+      return {
+        next: previous.map((item, idx) =>
+          idx === sameVideoIndex ? entry : item
+        ),
+        pending: false,
+      };
+    }
+  }
+  if (previous.length >= MAX_OPEN_NODES) {
+    return { next: previous, pending: true };
+  }
+  return { next: [...previous, entry], pending: false };
 }
 
 const MAX_OPEN_NODES = 5;
@@ -302,8 +336,14 @@ function seedResourceUrls(
   for (const tree of trees) {
     for (const node of tree.nodes) {
       const key = `${tree.id}:${node.id}`;
-      if (!next[key] && node.resourceUrl) {
-        next[key] = node.resourceUrl;
+      if (!next[key]) {
+        const candidate =
+          node.resourceUrl?.trim() ||
+          node.videoUrl?.trim() ||
+          (node.videoId
+            ? buildYouTubeWatchUrl(node.videoId, node.videoStartSec ?? 0)
+            : "");
+        if (candidate) next[key] = candidate;
       }
     }
   }
@@ -1823,22 +1863,20 @@ export default function App() {
       setActiveMobileTab("skills");
       setMobilePane("map");
       setOpenNodes((previous) => {
-        if (previous.some((entry) => entry.nodeId === nodeId)) {
-          return previous;
-        }
         const target = activeTree.nodes.find((node) => node.id === nodeId);
-        if (!target || previous.length >= MAX_OPEN_NODES) return previous;
-        return [
-          ...previous,
-          {
-            nodeId,
-            treeId: activeTree.id,
-            treeTitle: activeTree.title,
-            nodeSnapshot: target,
-            resourceUrl:
-              resourceUrls[`${activeTree.id}:${nodeId}`] ?? "",
-          },
-        ];
+        if (!target) return previous;
+        const resourceUrl =
+          resourceUrls[`${activeTree.id}:${nodeId}`] ?? "";
+        const entry: OpenNodeEntry = {
+          drawerKey: computeDrawerKey(target, resourceUrl),
+          nodeId,
+          treeId: activeTree.id,
+          treeTitle: activeTree.title,
+          nodeSnapshot: target,
+          resourceUrl,
+        };
+        const merged = mergeOpenNodeEntry(previous, entry);
+        return merged.pending ? previous : merged.next;
       });
       setDrawerNodeId(nodeId);
       setFocusRequest({ nodeId, nonce: Date.now() });
@@ -2262,18 +2300,21 @@ export default function App() {
       if (existing) {
         setDrawerNodeId(focusTimer.nodeId);
       } else {
+        const focusResourceUrl =
+          resourceUrls[`${targetTree.id}:${focusTimer.nodeId}`] ?? "";
         const entry: OpenNodeEntry = {
+          drawerKey: computeDrawerKey(targetNode, focusResourceUrl),
           nodeId: focusTimer.nodeId,
           treeId: targetTree.id,
           treeTitle: targetTree.title,
           nodeSnapshot: targetNode,
-          resourceUrl:
-            resourceUrls[`${targetTree.id}:${focusTimer.nodeId}`] ?? "",
+          resourceUrl: focusResourceUrl,
         };
-        if (openNodes.length >= MAX_OPEN_NODES) {
+        const merged = mergeOpenNodeEntry(openNodes, entry);
+        if (merged.pending) {
           setPendingOpenNode(entry);
         } else {
-          setOpenNodes((previous) => [...previous, entry]);
+          setOpenNodes(merged.next);
           setDrawerNodeId(focusTimer.nodeId);
         }
       }
@@ -2562,6 +2603,7 @@ export default function App() {
         });
 
         const entry: OpenNodeEntry = {
+          drawerKey: `node:${newNodeId}`,
           nodeId: newNodeId,
           treeId: activeTree.id,
           treeTitle: activeTree.title,
@@ -2799,6 +2841,10 @@ export default function App() {
     setDrawerNodeId(null);
     setSkillEditor(null);
     setQuizNodeId(null);
+    // Clean up the offline PDF blob for this tree (keeps backups lightweight).
+    void deletePdfBlob(treeId).catch(() => {
+      // Blob cleanup is best-effort; tree deletion succeeds regardless.
+    });
   }, []);
 
   const handleLoadSampleTree = useCallback(() => {
@@ -2978,10 +3024,17 @@ export default function App() {
       handleAddTree(generated);
 
       if (stats) {
-        const underTarget = stats.generatedCount < stats.requestedMax;
+        const rangeLabel =
+          stats.requestedMin !== undefined
+            ? `Target ${stats.requestedMin}–${stats.requestedMax} skills · created ${stats.generatedCount}.`
+            : `Requested up to ${stats.requestedMax} skills · generated ${stats.generatedCount}.`;
+        const underTarget =
+          stats.requestedMin !== undefined
+            ? stats.generatedCount < stats.requestedMin
+            : stats.generatedCount < stats.requestedMax;
         setAppToast({
           tone: underTarget ? "warning" : "info",
-          message: `Requested up to ${stats.requestedMax} skills · generated ${stats.generatedCount}.`,
+          message: rangeLabel,
         });
       }
 
@@ -3889,6 +3942,7 @@ export default function App() {
       }));
 
       const entry: OpenNodeEntry = {
+        drawerKey: `node:${newNodeId}`,
         nodeId: newNodeId,
         treeId: activeTree.id,
         treeTitle: activeTree.title,
@@ -4045,20 +4099,24 @@ export default function App() {
       const liveNode = tree.nodes.find((node) => node.id === nodeId);
       if (!liveNode) return;
 
+      const nodeResourceUrl = resourceUrls[`${activeTree.id}:${nodeId}`] ?? "";
       const entry: OpenNodeEntry = {
+        drawerKey: computeDrawerKey(liveNode, nodeResourceUrl),
         nodeId,
         treeId: activeTree.id,
         treeTitle: activeTree.title,
         nodeSnapshot: liveNode,
-        resourceUrl: resourceUrls[`${activeTree.id}:${nodeId}`] ?? "",
+        resourceUrl: nodeResourceUrl,
       };
 
-      if (openNodes.length >= MAX_OPEN_NODES) {
+      const merged = mergeOpenNodeEntry(openNodes, entry);
+      if (merged.pending) {
         setPendingOpenNode(entry);
         return;
       }
 
-      setOpenNodes((previous) => [...previous, entry]);
+      setPendingOpenNode(null);
+      setOpenNodes(merged.next);
       setDrawerNodeId(nodeId);
     },
     [
@@ -4566,6 +4624,18 @@ export default function App() {
     [recordCanvasHistory, updateActiveTree]
   );
 
+  const handleAutoColorChapters = useCallback(
+    (chapters: SkillChapter[]) => {
+      recordCanvasHistory("phases auto-colored");
+      updateActiveTree((current) => ({ ...current, chapters }));
+      setAppToast({
+        tone: "info",
+        message: `Auto-colored ${chapters.length} phase(s).`,
+      });
+    },
+    [recordCanvasHistory, updateActiveTree]
+  );
+
   const handleClaimActiveRealmBounty = useCallback(() => {
     claimRealmBounty(activeTree.id, activeTree.title, activeTree.nodes.length);
   }, [
@@ -4800,6 +4870,7 @@ export default function App() {
                 onDeleteChapter={handleDeleteChapter}
                 onSuggestPhases={handleSuggestPhases}
                 onReplaceChapters={handleReplaceChapters}
+                onAutoColorChapters={handleAutoColorChapters}
                 canUndo={historyAvailability[activeTree.id]?.canUndo ?? false}
                 canRedo={historyAvailability[activeTree.id]?.canRedo ?? false}
                 onUndo={undoCanvas}
@@ -5259,16 +5330,17 @@ export default function App() {
 
           return (
             <NodeDrawer
-              key={entry.nodeId}
+              key={entry.drawerKey}
               node={entryNode}
               tree={entryTree}
               isOpen
               onClose={() => removeOpenNode(entry.nodeId)}
               isMinimized={!isActive}
               onMinimize={handleMinimizeNode}
-              onSaveNotes={(notes) => {
-                if (drawerNodeId) handleSaveNotes(drawerNodeId, notes);
-              }}
+              onSaveNotes={(notes, targetNodeId) =>
+                handleSaveNotes(targetNodeId ?? entry.nodeId, notes)
+              }
+              onSelectNode={openNode}
               onSavePinnedReference={handleSavePinnedReference}
               onAddLink={(link) => {
                 if (drawerNodeId) handleAddLink(drawerNodeId, link);

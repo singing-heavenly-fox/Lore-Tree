@@ -210,6 +210,34 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
       ...(asString(rawNode.pinnedReferenceId).trim()
         ? { pinnedReferenceId: asString(rawNode.pinnedReferenceId).trim() }
         : {}),
+      ...(Array.isArray(rawNode.pdfPages) &&
+      rawNode.pdfPages.length === 2 &&
+      typeof rawNode.pdfPages[0] === "number" &&
+      typeof rawNode.pdfPages[1] === "number"
+        ? { pdfPages: [rawNode.pdfPages[0], rawNode.pdfPages[1]] }
+        : {}),
+      ...(asString(rawNode.sourceFile).trim()
+        ? { sourceFile: asString(rawNode.sourceFile).trim() }
+        : {}),
+      ...(asString(rawNode.videoUrl).trim()
+        ? { videoUrl: asString(rawNode.videoUrl).trim() }
+        : {}),
+      ...(asString(rawNode.videoId).trim()
+        ? { videoId: asString(rawNode.videoId).trim() }
+        : {}),
+      ...(asString(rawNode.videoTitle).trim()
+        ? { videoTitle: asString(rawNode.videoTitle).trim() }
+        : {}),
+      ...(typeof rawNode.videoStartSec === "number" &&
+      Number.isFinite(rawNode.videoStartSec) &&
+      rawNode.videoStartSec >= 0
+        ? { videoStartSec: Math.floor(rawNode.videoStartSec) }
+        : {}),
+      ...(typeof rawNode.videoEndSec === "number" &&
+      Number.isFinite(rawNode.videoEndSec) &&
+      rawNode.videoEndSec >= 0
+        ? { videoEndSec: Math.floor(rawNode.videoEndSec) }
+        : {}),
       ...(position ? { position } : {}),
     });
   }

@@ -1100,6 +1100,7 @@ export default defineConfig({
           }
           if (moduleId.includes("lucide-react")) return "vendor-icons";
           if (moduleId.includes("pdfjs-dist")) return "vendor-pdf";
+          if (moduleId.includes("mammoth")) return "vendor-docx";
           return undefined;
         },
       },

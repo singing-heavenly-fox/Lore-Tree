@@ -1,10 +1,18 @@
 // Custom RPG-styled node card (Locked / Available / Completed)
 import { memo, type MouseEvent as ReactMouseEvent } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { Crown, ListChecks, Lock, Skull } from "lucide-react";
+import {
+  Crown,
+  FileText,
+  ListChecks,
+  Lock,
+  PlayCircle,
+  Skull,
+} from "lucide-react";
 import type { SkillNode } from "../types/tree";
 import { getFrameStyle } from "../utils/cosmetics";
 import { isNodeRusty } from "../utils/review";
+import { formatVideoSegmentBadge } from "../utils/youtube";
 
 export type FogZone = "explored" | "frontier" | "deep";
 export type TraceRole = "ancestor" | "target" | "next" | null;
@@ -72,6 +80,7 @@ function SkillNode({ data }: SkillNodeProps) {
   const isMastered = node.mastered === true;
   const isBoss = node.isBoss === true;
   const isRusty = isNodeRusty(node);
+  const videoBadge = formatVideoSegmentBadge(node);
   const subQuests = node.subQuests ?? [];
   const doneSubQuests = subQuests.filter((quest) => quest.done).length;
   const allSubQuestsDone =
@@ -308,7 +317,7 @@ function SkillNode({ data }: SkillNodeProps) {
             ? `${node.prerequisites.length} prerequisite${node.prerequisites.length > 1 ? "s" : ""}`
             : "No prerequisites"}
         </span>
-        <span className="flex min-w-0 shrink-0 items-center gap-1">
+        <span className="flex min-w-0 flex-wrap items-center justify-end gap-1">
           {data.phaseTitle && (
             <span
               className="flex max-w-[96px] items-center gap-1 rounded border px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider"
@@ -320,6 +329,27 @@ function SkillNode({ data }: SkillNodeProps) {
             >
               <span className="shrink-0">{data.phaseSymbol}</span>
               <span className="truncate">{data.phaseTitle}</span>
+            </span>
+          )}
+          {videoBadge && (
+            <span
+              className="flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-bold border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent tabular-nums"
+              title={videoBadge.title}
+            >
+              <PlayCircle className="h-3 w-3 shrink-0" />
+              <span>{videoBadge.label}</span>
+            </span>
+          )}
+          {node.pdfPages && (
+            <span
+              className="flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-bold border-rpg-accent/40 bg-rpg-accent/10 text-rpg-accent"
+              title={`Cited from ${node.sourceFile ?? "the source PDF"} (page ${node.pdfPages[0]}${node.pdfPages[1] > node.pdfPages[0] ? `-${node.pdfPages[1]}` : ""})`}
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span>p. {node.pdfPages[0]}</span>
+              {node.pdfPages[1] > node.pdfPages[0] && (
+                <span>-{node.pdfPages[1]}</span>
+              )}
             </span>
           )}
           {subQuests.length > 0 && (

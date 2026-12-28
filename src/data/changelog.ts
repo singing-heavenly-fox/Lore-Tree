@@ -1,4 +1,4 @@
-// Permanent in-app changelog. New entries go at the TOP; never rewrite history.
+// In-app changelog. Entries are consolidated under the latest version when the user requests a version bump.
 export interface ChangelogEntry {
   id: string;
   date: string;
@@ -9,11 +9,35 @@ export interface ChangelogEntry {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     id: "v1.1.8",
-    date: "Dec 24, 2026",
+    date: "Dec 28, 2026",
     title: "Version 1.1.8",
     changes: [
       "Backup import now shows a preview before anything changes, with Restore (replace everything) and Merge (add new trees only) modes. Nothing is imported until you confirm, so a .loretree.json file can never overwrite your current library by accident.",
       "Merge mode keeps your existing trees, profile, XP, progress, notes, and resource URLs as they are, and adds only the trees from the backup whose IDs you don't already have.",
+      "PDF imports now reconstruct text by position so numbered problems stay separate, multi-column worksheets read the left column first, and running headers/footers no longer pollute imported text.",
+      "Math symbols are normalized, short large-font lines become Markdown headings, and the PDF table of contents is imported when present. Long PDFs show live extraction progress.",
+      "PDF uploads in Generate New Tree now show an Attached PDF card with page count, file size, and an extraction quality badge (Clean Text, Math/Equations Detected, or Scanned/Image PDF) instead of dumping raw PDF text into the source box.",
+      "Drag a PDF onto the modal or use Choose PDF, then pick specific pages or chapters to include with a live token estimate. A collapsible preview lets you inspect or hand-edit the extracted text before generating.",
+      "Plain text and YouTube URL pasting work exactly as before when no PDF is attached, with the source box serving as optional custom focus instructions.",
+      "Added multimodal PDF ingestion in Generate New Tree: choose Smart Text (Fast / Any Model) or Vision / Native PDF (Best for Math, Diagrams & Scans) on the Attached PDF card.",
+      "Vision / Native PDF is auto-selected for math-heavy or scanned low-text PDFs when your provider supports multimodal input; otherwise Smart Text is used with a one-line hint.",
+      "Gemini sends small PDFs (<= 18 MB) as native inline base64 parts with a page-range focus hint.",
+      "OpenAI / OpenRouter render selected pages to compressed JPEG images via pdfjs-dist and attach them as vision image_url parts.",
+      "Text-only providers (e.g. Groq text-only) surface a non-blocking notice recommending Gemini / Vision or Copy AI Prompt instead of silently sending empty text.",
+      "Added Document-Type preset chips (Concept Roadmap, Problem Set / Homework, Exam Cram Guide, Textbook Chapters) below the Attached PDF card to steer the AI generation style.",
+      "Large PDFs in Smart Text mode now use outline-first chunking: when extracted text exceeds ~24,000 characters, it chunks by page boundaries, summarizes each section (Pass 1), then synthesizes a final deduplicated, cycle-free Skill Tree DAG (Pass 2) with live progress.",
+      "Enriched AI output schema: clean math formatting (Markdown code spans like `a_r = 2^r`), optional `pdfPages` page-span metadata on nodes, starter `subQuests` on every node, and `chapters` / Phase Zones grouping for Textbook Chapters preset.",
+      "Defensive response validation: auto-broken prerequisite cycles, clamped page numbers, and sanitized node fields before tree construction.",
+      "Copy AI Prompt now includes the selected document type and custom instructions.",
+      "Added offline PDF Blob Store (IndexedDB `pdf-blobs`): PDFs used for tree generation are persisted locally (<= 30 MB) keyed by treeId, keeping .loretree.json backups lightweight. Blobs are cleaned up automatically when a tree is deleted.",
+      "Jump-to-cited-page in NodeDrawer: PDF-generated nodes show a page badge (p. 4-6), and opening the node loads the persisted PDF and jumps to the first cited page with a Cited Pages jump pill.",
+      "Re-link Source PDF button: if a backup is opened on a device without the local PDF, a one-click file picker re-attaches the PDF to the tree.",
+      "Hardened PDF pipeline with 18 automated tests: coordinate line grouping & numbered-problem separation, 2-column reading order, repeating header/footer stripping, math Unicode normalization, de-hyphenation, scan/math quality classification, and page-boundary chunking.",
+      "Phase Zones now use a curated 8-color semantic palette (amber, cyan, emerald, violet, rose, sky, orange, teal) so every generated Phase Zone gets a distinct color. Existing trees can be retroactively colorized with the new Auto-Color Phases button in Manage phases.",
+      "Generate New Tree modal upgraded with larger, more readable typography across desktop and mobile, widened desktop container, and crisp 42-44px primary action buttons.",
+      "Multimodal PDF ingestion: Vision / Native PDF mode now sends small PDFs (<= 18 MB) directly to Gemini as base64 inline parts, bypassing pdfjs text extraction for near-perfect math, diagrams, and scanned pages.",
+      "Vision / Native PDF is auto-selected for math-heavy or scanned PDFs when your provider supports it; OpenAI / OpenRouter render selected pages to compressed JPEG images via pdfjs-dist as vision fallback.",
+      "Text-only providers surface a non-blocking notice recommending Gemini or Copy AI Prompt for scanned PDFs instead of silently sending empty text.",
       "All existing storage keys, saved data, shop item IDs, and .loretree.json backup formats remain unchanged and backward compatible.",
     ],
   },
