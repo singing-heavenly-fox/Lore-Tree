@@ -22,6 +22,7 @@ import {
 import {
   layoutTree,
   pruneTreePrerequisites,
+  recommendInitialLayoutMode,
   type TreeLayoutMode,
 } from "./utils/layout";
 import {
@@ -1510,7 +1511,10 @@ export default function App() {
       activeTree.nodes.every((node) => saved.has(node.id));
     const dagreById = new Map<string, { x: number; y: number }>();
     if (!allSaved) {
-      for (const position of layoutTree(activeTree)) {
+      for (const position of layoutTree(
+        activeTree,
+        recommendInitialLayoutMode(activeTree)
+      )) {
         dagreById.set(position.id, { x: position.x, y: position.y });
       }
     }

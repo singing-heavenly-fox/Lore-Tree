@@ -18,6 +18,7 @@ export interface ExtractedSourcePage {
 export interface ExtractedSourceOutlineEntry {
   title: string;
   pageNumber: number;
+  level?: number;
 }
 
 export interface ExtractedSourceDoc {

@@ -15,6 +15,11 @@ export default async function handler(
   const requestUrl = getRequestUrl(request);
   const playlistId = requestUrl.searchParams.get("list")?.trim() ?? "";
   const dataApiKey = requestUrl.searchParams.get("key")?.trim() ?? "";
+  const rawLimit = Number(requestUrl.searchParams.get("limit") ?? "500");
+  const maxVideos =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(500, Math.floor(rawLimit))
+      : 500;
 
   if (!/^[A-Za-z0-9_-]+$/.test(playlistId)) {
     sendJson(response, 400, { error: "Missing or invalid playlist id." });
@@ -22,7 +27,7 @@ export default async function handler(
   }
 
   try {
-    const result = await fetchPlaylist(playlistId, dataApiKey);
+    const result = await fetchPlaylist(playlistId, dataApiKey, maxVideos);
     sendJson(response, result.status, result.body);
   } catch (error) {
     sendJson(response, 502, {

@@ -13,6 +13,15 @@ import {
   requestStructuredJson,
   type GenerationStats,
 } from "./aiGenerator";
+import {
+  GenerationPausedError,
+  waitInterPhasePacing,
+  type GenerationRuntimeContext,
+} from "./aiResilience";
+import {
+  saveGenerationCheckpoint,
+  type GenerationCheckpoint,
+} from "./generationCheckpoint";
 import { normalizeSkillTree } from "./tree";
 import { getPhasePaletteToken } from "./phaseColors";
 import type { SkillTree } from "../types/tree";
@@ -51,6 +60,11 @@ export interface PdfChunkerInput {
   forceChunking?: boolean;
   onNotice?: (message: string) => void;
   onGenerationStats?: (stats: GenerationStats) => void;
+  runtimeCtx?: GenerationRuntimeContext;
+  checkpointState?: {
+    checkpoint: GenerationCheckpoint;
+    onCheckpointSaved?: (checkpoint: GenerationCheckpoint) => void;
+  };
 }
 
 /** Split extracted text into chunks by source & page boundaries, capping chars per chunk. */
@@ -224,7 +238,9 @@ async function summarizeChunk(
   chunk: PdfChunk,
   documentType: PdfDocumentType,
   quality: "high" | "math-heavy" | "scanned-low-text",
-  customInstructions: string
+  customInstructions: string,
+  runtimeCtx?: GenerationRuntimeContext,
+  phaseHint?: string
 ): Promise<string> {
   const styleRule = documentTypeStyleRule(documentType);
   const qualityNote =
@@ -261,12 +277,16 @@ ${customInstructions ? `Custom instructions: ${customInstructions}\n` : ""}
 Section text:
 ${chunk.text}`;
 
-  const parsed = await requestStructuredJson({
-    systemPrompt,
-    userText,
-    maxOutputTokens: 2048,
-    temperature: 0.3,
-  });
+  const parsed = await requestStructuredJson(
+    {
+      systemPrompt,
+      userText,
+      maxOutputTokens: 2048,
+      temperature: 0.3,
+    },
+    runtimeCtx,
+    phaseHint
+  );
 
   if (
     typeof parsed === "object" &&
@@ -324,6 +344,7 @@ async function synthesizeTreeFromDigests(
     customInstructions: string;
     pageNumbers: number[];
     sourceFileNames?: string[];
+    runtimeCtx?: GenerationRuntimeContext;
   }
 ): Promise<SkillTree> {
   const {
@@ -333,6 +354,7 @@ async function synthesizeTreeFromDigests(
     customInstructions,
     pageNumbers,
     sourceFileNames = [],
+    runtimeCtx,
   } = options;
   const pageRange =
     pageNumbers.length > 0
@@ -419,12 +441,16 @@ ${customInstructions ? `Custom instructions: ${customInstructions}\n` : ""}
 Source section digests (pages referenced):
 ${combinedDigest}`;
 
-  const parsed = await requestStructuredJson({
-    systemPrompt,
-    userText: `Synthesize the final skill tree from these section digests:${pageRange}`,
-    maxOutputTokens: Math.min(65536, Math.max(8192, maxNodes * 200)),
-    temperature: 0.6,
-  });
+  const parsed = await requestStructuredJson(
+    {
+      systemPrompt,
+      userText: `Synthesize the final skill tree from these section digests:${pageRange}`,
+      maxOutputTokens: Math.min(65536, Math.max(8192, maxNodes * 200)),
+      temperature: 0.6,
+    },
+    runtimeCtx,
+    "Final Synthesis"
+  );
 
   const tree = normalizeSkillTree(parsed);
   if (!tree) {
@@ -458,9 +484,43 @@ async function generateTreeFromLargePdf(
     customInstructions,
     sourceFileNames,
     onNotice,
+    runtimeCtx,
+    checkpointState,
   } = input;
 
-  const chunks = chunkByPages(sourceText, chapters, MAX_CHUNK_CHARS);
+  const activeCheckpoint = checkpointState?.checkpoint;
+  const chunks =
+    activeCheckpoint?.resumePayload.docChunks &&
+    activeCheckpoint.resumePayload.docChunks.length > 0
+      ? activeCheckpoint.resumePayload.docChunks.map((c) => ({
+          ...c,
+          charCount: c.text.length,
+        }))
+      : chunkByPages(sourceText, chapters, MAX_CHUNK_CHARS);
+
+  const savedSummaries = new Map(
+    (activeCheckpoint?.docChunkSummaries ?? []).map((s) => [s.index, s])
+  );
+
+  if (activeCheckpoint) {
+    activeCheckpoint.sourceKind = "large-doc";
+    activeCheckpoint.resumePayload.docChunks = chunks.map((c) => ({
+      pages: c.pages,
+      title: c.title,
+      text: c.text,
+      ...(c.sourceFile ? { sourceFile: c.sourceFile } : {}),
+    }));
+    if (activeCheckpoint.outlinePhases.length === 0) {
+      activeCheckpoint.outlinePhases = chunks.map((c, idx) => ({
+        id: `section-${idx + 1}`,
+        title: c.title,
+        colorToken: getPhasePaletteToken(idx),
+        chunkIndices: [idx],
+      }));
+      await saveGenerationCheckpoint(activeCheckpoint);
+      checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+    }
+  }
 
   const digests: Array<{
     pages: number[];
@@ -469,21 +529,75 @@ async function generateTreeFromLargePdf(
     sourceFile?: string;
   }> = [];
 
+  let executedChunk = 0;
+
   for (let i = 0; i < chunks.length; i += 1) {
     const chunk = chunks[i];
+    const cached = savedSummaries.get(i);
+    if (cached) {
+      digests.push({
+        pages: cached.pages,
+        title: cached.title,
+        digest: cached.digest,
+        ...(cached.sourceFile ? { sourceFile: cached.sourceFile } : {}),
+      });
+      continue;
+    }
+
+    if (executedChunk > 0) {
+      await waitInterPhasePacing(
+        `Section ${i + 1}/${chunks.length}`,
+        runtimeCtx
+      );
+    }
+    executedChunk += 1;
+
     onNotice?.(`Analyzing section ${i + 1} of ${chunks.length}...`);
-    const digest = await summarizeChunk(
-      chunk,
-      documentType,
-      quality,
-      customInstructions
-    );
-    digests.push({
-      pages: chunk.pages,
-      title: chunk.title,
-      digest,
-      ...(chunk.sourceFile ? { sourceFile: chunk.sourceFile } : {}),
-    });
+    try {
+      const digest = await summarizeChunk(
+        chunk,
+        documentType,
+        quality,
+        customInstructions,
+        runtimeCtx,
+        `Section ${i + 1}/${chunks.length}`
+      );
+      const entry = {
+        pages: chunk.pages,
+        title: chunk.title,
+        digest,
+        ...(chunk.sourceFile ? { sourceFile: chunk.sourceFile } : {}),
+      };
+      digests.push(entry);
+
+      if (activeCheckpoint) {
+        savedSummaries.set(i, { index: i, ...entry });
+        activeCheckpoint.docChunkSummaries = Array.from(
+          savedSummaries.values()
+        ).sort((a, b) => a.index - b.index);
+        activeCheckpoint.completedPhaseIndices = Array.from(
+          new Set([...activeCheckpoint.completedPhaseIndices, i])
+        ).sort((a, b) => a - b);
+        activeCheckpoint.lastError = undefined;
+        activeCheckpoint.pausedByUser = false;
+        await saveGenerationCheckpoint(activeCheckpoint);
+        checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+      }
+    } catch (err) {
+      if (activeCheckpoint) {
+        activeCheckpoint.lastError =
+          err instanceof Error ? err.message : "Document analysis paused.";
+        activeCheckpoint.pausedByUser =
+          err instanceof GenerationPausedError && err.reason === "user-paused";
+        await saveGenerationCheckpoint(activeCheckpoint);
+        checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+      }
+      throw err;
+    }
+  }
+
+  if (executedChunk > 0) {
+    await waitInterPhasePacing("final tree synthesis", runtimeCtx);
   }
 
   const combinedDigest = digests
@@ -493,14 +607,28 @@ async function generateTreeFromLargePdf(
     )
     .join("\n\n");
 
-  return synthesizeTreeFromDigests(combinedDigest, {
-    documentType,
-    maxNodes,
-    minNodes,
-    customInstructions,
-    pageNumbers,
-    sourceFileNames,
-  });
+  onNotice?.("Synthesizing final skill tree from analyzed sections...");
+  try {
+    return await synthesizeTreeFromDigests(combinedDigest, {
+      documentType,
+      maxNodes,
+      minNodes,
+      customInstructions,
+      pageNumbers,
+      sourceFileNames,
+      runtimeCtx,
+    });
+  } catch (err) {
+    if (activeCheckpoint) {
+      activeCheckpoint.lastError =
+        err instanceof Error ? err.message : "Final synthesis paused.";
+      activeCheckpoint.pausedByUser =
+        err instanceof GenerationPausedError && err.reason === "user-paused";
+      await saveGenerationCheckpoint(activeCheckpoint);
+      checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+    }
+    throw err;
+  }
 }
 
 /**

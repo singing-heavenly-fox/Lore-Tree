@@ -8,6 +8,24 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: "v1.1.9",
+    date: "Dec 29, 2026",
+    title: "Version 1.1.9",
+    changes: [
+      "Updated the app version to 1.1.9.",
+      "Expanded AI provider support to 12 providers across 3 groups (Gemini, NVIDIA NIM, Groq, Cerebras, OpenRouter, Mistral AI, OpenAI, Anthropic (Claude), DeepSeek, xAI (Grok), Ollama / Local, and Custom OpenAI-Compatible) with separate per-provider API keys, models, base URLs, and optional proxy URLs stored locally (never exported in .loretree.json backups).",
+      "Added a grouped theme-matched provider dropdown with Configured indicators, preset model chips, live Fetch Models lookup, 1-click Test Connection diagnostics, and automatic dev CORS proxying for NVIDIA NIM via /api/nvidia-nim.",
+      "Added NVIDIA NIM SSE streaming with first-byte and idle-chunk watchdogs, model-safe parameter handling (stripping <think> reasoning tags and avoiding unsupported thinking flags on DeepSeek v4), and clearer HTML proxy-inactive error guidance.",
+      "Improved error classification and retry limits: HTTP 504/502/500 timeouts now display as gateway timeouts (never rate limits) and cap retries at 2 before failover or checkpoint pause; HTTP 503 retries up to 3 times with backoff; daily quota 429/402 pauses immediately.",
+      "Redesigned the Generate New Tree modal header, footer, and right-column controls: moved the clickable provider badge into the modal header, eliminated footer button overlap across idle and generating states, fixed Min/Max Skills slider clipping, and shortened the Advanced Options summary with a new Fast Local Phase Outline toggle.",
+      "Hardened Pass 1/2 outline generation on 100+ video playlists using ultra-minimal index/title prompts, capped outline token budgets, automatic Local Phase Outline fallback on 504/timeout errors, and a 1-click Use Local Phase Outline button in the saved progress banner.",
+      "Overhauled Instant Local (0 AI Quota) to work across PDFs (Level 1/2/3 bookmark outlines with page ranges plus heading/problem fallback), Word (.docx) headings and bullets, Markdown/indented outline DSL with inline tags ([boss], [150xp], (req: ...), [p. X-Y], [url: ...]), YouTube playlists, and chaptered single videos.",
+      "Added a Templates tab in Generate New Tree with 5 ready-to-edit No-AI Starter Templates (Blank Canvas, Course / Semester Syllabus, Project Build Roadmap, Book / Textbook Tracker, and Exam Prep & Drills) plus an Insert Outline Syntax Example helper.",
+      "Upgraded Blueprint Preview into an editable No-AI Workshop with a 1-click topology re-wire bar (Smart Branching, Parallel Phases, Sequential Path, Open Sandbox), phase add/rename/reorder/delete controls, inline skill title/description editing, XP presets, Boss toggle, phase mover, and collapsible Sub-Quests editor.",
+      "Storage and backups: all existing localStorage keys and .loretree.json backup schemas remain fully backward-compatible, with new optional preferences stored in loretree-generator-prefs and zero API keys ever included in backups.",
+    ],
+  },
+  {
     id: "v1.1.8",
     date: "Dec 28, 2026",
     title: "Version 1.1.8",

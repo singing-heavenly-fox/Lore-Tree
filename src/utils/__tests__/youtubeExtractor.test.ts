@@ -225,8 +225,11 @@ describe("extractYouTubeSource", () => {
     );
   });
 
-  it("uses YouTube Data API v3 for videos and paginated playlists (up to 100 videos) when key exists", async () => {
+  it("paginates full 189-video YouTube Data API v3 playlists past 100 videos with 50-ID batching, progress, skipped unavailable tracking, and abort", async () => {
     localStorage.setItem("youtube-data-api-key", "yt-api-secret");
+
+    const videosApiBatches: number[] = [];
+    const progressEvents: Array<{ phase: string; fetched: number; total: number | null }> = [];
 
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input);
@@ -238,26 +241,39 @@ describe("extractYouTubeSource", () => {
           items: [
             {
               snippet: {
-                title: "Systems Course",
-                channelTitle: "Systems Lab",
+                title: "Full DSA 189 Course",
+                channelTitle: "Algorithms Academy",
               },
             },
           ],
         });
       }
       if (url.includes("/youtube/v3/playlistItems")) {
-        const isPage2 = url.includes("pageToken=NEXT_50");
-        const startIdx = isPage2 ? 50 : 0;
+        const parsed = new URL(url);
+        const token = parsed.searchParams.get("pageToken") ?? "";
+        const pageIndex = token ? Number(token.replace("PAGE_", "")) : 0;
+        const start = pageIndex * 50;
+        const count = Math.min(50, 189 - start);
+        const nextToken =
+          start + count < 189 ? `PAGE_${pageIndex + 1}` : undefined;
+
         return jsonResponse({
-          ...(isPage2 ? {} : { nextPageToken: "NEXT_50" }),
-          items: Array.from({ length: 60 }, (_, idx) => {
-            const num = startIdx + idx + 1;
+          ...(nextToken ? { nextPageToken: nextToken } : {}),
+          pageInfo: { totalResults: 189 },
+          items: Array.from({ length: count }, (_, idx) => {
+            const num = start + idx + 1;
             const id = `vid${String(num).padStart(8, "0")}`;
+            const isPrivate = num === 10 || num === 105;
+            const isDeleted = num === 150;
             return {
               contentDetails: { videoId: id },
               snippet: {
-                title: `Lecture ${num}`,
-                videoOwnerChannelTitle: "Systems Lab",
+                title: isPrivate
+                  ? "Private video"
+                  : isDeleted
+                    ? "Deleted video"
+                    : `DSA Lecture ${num}`,
+                videoOwnerChannelTitle: "Algorithms Academy",
               },
             };
           }),
@@ -268,11 +284,12 @@ describe("extractYouTubeSource", () => {
         const ids = (parsed.searchParams.get("id") ?? "")
           .split(",")
           .filter(Boolean);
+        videosApiBatches.push(ids.length);
         return jsonResponse({
           items: ids.map((id) => ({
             id,
             snippet: { description: `Notes for ${id}` },
-            contentDetails: { duration: "PT10M5S" },
+            contentDetails: { duration: "PT12M0S" },
           })),
         });
       }
@@ -280,20 +297,44 @@ describe("extractYouTubeSource", () => {
     }) as unknown as typeof fetch;
 
     const playlist = await extractYouTubeSource(
-      "https://www.youtube.com/watch?v=vid00000001&list=PLSystems100",
-      { preferredKind: "playlist" }
+      "https://www.youtube.com/watch?v=vid00000001&list=PLFullDSA189",
+      {
+        preferredKind: "playlist",
+        onProgress: (p) => progressEvents.push(p),
+      }
     );
+
     expect(playlist.kind).toBe("playlist");
     expect(playlist.quality).toBe("playlist");
-    expect(playlist.title).toBe("Systems Course");
-    expect(playlist.videos).toHaveLength(100); // capped cleanly at 100
+    expect(playlist.title).toBe("Full DSA 189 Course");
+    // 189 total - 3 unavailable (2 private + 1 deleted) = 186 available videos
+    expect(playlist.videos).toHaveLength(186);
+    expect(playlist.skippedUnavailableCount).toBe(3);
+    expect(playlist.totalPlaylistResults).toBe(189);
+    // Strict 50-ID batching: 50, 50, 50, 36
+    expect(videosApiBatches.every((size) => size <= 50)).toBe(true);
+    expect(videosApiBatches.reduce((sum, n) => sum + n, 0)).toBe(186);
+    expect(progressEvents.some((p) => p.phase === "listing" && p.total === 189)).toBe(true);
+    expect(progressEvents.some((p) => p.phase === "details" && p.fetched === 186)).toBe(true);
     expect(playlist.videos?.[0]).toMatchObject({
       videoId: "vid00000001",
-      title: "Lecture 1",
-      durationSec: 605,
+      title: "DSA Lecture 1",
+      durationSec: 720,
       selected: true,
     });
-    expect(playlist.totalDurationSec).toBe(60500);
+    expect(playlist.videos?.[playlist.videos.length - 1]).toMatchObject({
+      videoId: "vid00000189",
+      title: "DSA Lecture 189",
+    });
+
+    // Respects AbortSignal cleanly
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      extractYouTubeSource("https://www.youtube.com/playlist?list=PLFullDSA189", {
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("falls back cleanly to zero-key public oEmbed on static deployments and respects preferredKind='video'", async () => {

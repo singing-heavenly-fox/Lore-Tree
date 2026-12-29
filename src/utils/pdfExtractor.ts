@@ -11,6 +11,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
 export interface PdfOutlineEntry {
   title: string;
   pageNumber: number;
+  /** Bookmark nesting level: 1 = Phase, 2 = Skill, 3+ = Sub-Quest. */
+  level?: number;
 }
 
 export interface ExtractedPdfPage {
@@ -387,21 +389,71 @@ export async function extractPdfDocument(
       if (onProgress) onProgress(pageNumber, totalPages);
     }
 
-    // Native Table of Contents.
+    // Native Table of Contents (resolves string/array destinations to 1-based page numbers).
     const outline: PdfOutlineEntry[] = [];
     try {
       const raw = await pdf.getOutline();
       if (Array.isArray(raw)) {
-        const walk = (entries: unknown[]): void => {
-          for (const entry of entries) {
-            const e = entry as { title?: unknown; pageNumber?: unknown; items?: unknown[] };
-            if (typeof e.title === "string" && typeof e.pageNumber === "number") {
-              outline.push({ title: e.title, pageNumber: Math.max(1, e.pageNumber + 1) });
+        const resolveDestPage = async (
+          dest: unknown,
+          fallbackPageNumber?: unknown
+        ): Promise<number | null> => {
+          try {
+            let explicitDest: unknown = dest;
+            if (typeof dest === "string" && dest.trim()) {
+              explicitDest = await pdf.getDestination(dest);
             }
-            if (Array.isArray(e.items)) walk(e.items);
+            if (Array.isArray(explicitDest) && explicitDest.length > 0) {
+              const ref = explicitDest[0];
+              if (ref && typeof ref === "object") {
+                const pageIndex = await pdf.getPageIndex(
+                  ref as Parameters<typeof pdf.getPageIndex>[0]
+                );
+                if (Number.isInteger(pageIndex) && pageIndex >= 0) {
+                  return pageIndex + 1;
+                }
+              }
+            }
+            if (
+              typeof fallbackPageNumber === "number" &&
+              Number.isInteger(fallbackPageNumber) &&
+              fallbackPageNumber >= 0
+            ) {
+              return fallbackPageNumber + 1;
+            }
+          } catch {
+            // Unresolved/broken bookmark destination — skip safely.
+          }
+          return null;
+        };
+
+        const walk = async (entries: unknown[], level: number): Promise<void> => {
+          for (const entry of entries) {
+            if (!entry || typeof entry !== "object") continue;
+            const e = entry as {
+              title?: unknown;
+              dest?: unknown;
+              pageNumber?: unknown;
+              items?: unknown[];
+            };
+            const cleanTitle =
+              typeof e.title === "string" ? e.title.trim() : "";
+            if (cleanTitle) {
+              const pageNumber = await resolveDestPage(e.dest, e.pageNumber);
+              if (pageNumber !== null && pageNumber <= totalPages) {
+                outline.push({
+                  title: cleanTitle,
+                  pageNumber,
+                  level,
+                });
+              }
+            }
+            if (Array.isArray(e.items) && e.items.length > 0) {
+              await walk(e.items, Math.min(4, level + 1));
+            }
           }
         };
-        walk(raw);
+        await walk(raw, 1);
       }
     } catch {
       // Outline is optional; absence is not an error.

@@ -581,6 +581,13 @@ function youtubeMetaPlugin(): Plugin {
             requestUrl.searchParams.get("list")?.trim() ?? "";
           const dataApiKey =
             requestUrl.searchParams.get("key")?.trim() ?? "";
+          const rawLimit = Number(requestUrl.searchParams.get("limit") ?? "500");
+          const maxPlaylistLimit =
+            Number.isFinite(rawLimit) && rawLimit > 0
+              ? Math.min(500, Math.floor(rawLimit))
+              : 500;
+          let skippedUnavailableCount = 0;
+          let totalResultsFromApi = 0;
 
           response.setHeader("Content-Type", "application/json");
           response.setHeader("Cache-Control", "no-store");
@@ -608,6 +615,16 @@ function youtubeMetaPlugin(): Plugin {
           let source: "html" | "yt-dlp" | "youtube-api" | "rss" = "rss";
 
           const seenVideoIds = new Set<string>();
+          const isUnavailableTitle = (title: string) => {
+            const normalized = title.trim().toLowerCase();
+            return (
+              normalized === "private video" ||
+              normalized === "deleted video" ||
+              normalized === "[private video]" ||
+              normalized === "[deleted video]"
+            );
+          };
+
           const addVideos = (
             items: {
               videoId: string;
@@ -616,7 +633,11 @@ function youtubeMetaPlugin(): Plugin {
             }[]
           ) => {
             for (const item of items) {
-              if (!item.videoId || seenVideoIds.has(item.videoId)) continue;
+              if (!item.videoId || isUnavailableTitle(item.title)) {
+                skippedUnavailableCount += 1;
+                continue;
+              }
+              if (seenVideoIds.has(item.videoId)) continue;
               seenVideoIds.add(item.videoId);
               videos.push(item);
             }
@@ -672,8 +693,8 @@ function youtubeMetaPlugin(): Plugin {
               continuationToken &&
               apiKey &&
               clientVersion &&
-              videos.length < 350 &&
-              pageCount < 12
+              videos.length < maxPlaylistLimit &&
+              pageCount < 20
             ) {
               try {
                 const continuationResponse = await fetch(
@@ -811,9 +832,9 @@ function youtubeMetaPlugin(): Plugin {
               let channelTitle = "";
               let pageToken = "";
 
-              for (let page = 0; page < 7; page += 1) {
+              for (let page = 0; page < 20; page += 1) {
                 const itemsResponse = await fetch(
-                  `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
+                  `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
                     playlistId
                   )}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}&key=${encodeURIComponent(
                     dataApiKey
@@ -827,14 +848,27 @@ function youtubeMetaPlugin(): Plugin {
 
                 const itemsData = (await itemsResponse.json()) as {
                   nextPageToken?: string;
+                  pageInfo?: { totalResults?: number };
                   items?: {
                     snippet?: {
                       title?: string;
                       channelTitle?: string;
                       resourceId?: { videoId?: string };
                     };
+                    contentDetails?: { videoId?: string };
                   }[];
                 };
+
+                if (
+                  !totalResultsFromApi &&
+                  typeof itemsData.pageInfo?.totalResults === "number" &&
+                  Number.isFinite(itemsData.pageInfo.totalResults)
+                ) {
+                  totalResultsFromApi = Math.max(
+                    0,
+                    Math.floor(itemsData.pageInfo.totalResults)
+                  );
+                }
 
                 if (!channelTitle) {
                   channelTitle =
@@ -842,18 +876,22 @@ function youtubeMetaPlugin(): Plugin {
                 }
 
                 for (const item of itemsData.items ?? []) {
+                  if (collected.length >= maxPlaylistLimit) break;
                   const videoId =
-                    item.snippet?.resourceId?.videoId ?? "";
-                  if (!videoId) continue;
-                  collected.push({
-                    videoId,
-                    title:
-                      item.snippet?.title?.trim() || "Untitled video",
-                  });
+                    item.contentDetails?.videoId ??
+                    item.snippet?.resourceId?.videoId ??
+                    "";
+                  const title =
+                    item.snippet?.title?.trim() || "Untitled video";
+                  if (!videoId || isUnavailableTitle(title)) {
+                    skippedUnavailableCount += 1;
+                    continue;
+                  }
+                  collected.push({ videoId, title });
                 }
 
                 pageToken = itemsData.nextPageToken ?? "";
-                if (!pageToken || collected.length >= 350) break;
+                if (!pageToken || collected.length >= maxPlaylistLimit) break;
               }
 
               if (collected.length === 0) {
@@ -863,7 +901,7 @@ function youtubeMetaPlugin(): Plugin {
               const durationById = new Map<string, number>();
               const videoIds = [
                 ...new Set(collected.map((item) => item.videoId)),
-              ].slice(0, 350);
+              ].slice(0, maxPlaylistLimit);
 
               for (let index = 0; index < videoIds.length; index += 50) {
                 const chunk = videoIds.slice(index, index + 50);
@@ -980,7 +1018,7 @@ function youtubeMetaPlugin(): Plugin {
             }
           }
 
-          videos = videos.slice(0, 350);
+          videos = videos.slice(0, maxPlaylistLimit);
           const truncatedAt15 = source === "rss";
 
           if (videos.length === 0) {
@@ -993,6 +1031,7 @@ function youtubeMetaPlugin(): Plugin {
                 source,
                 totalCount: 0,
                 truncatedAt15,
+                skippedUnavailableCount,
                 debugErrors,
               })
             );
@@ -1006,6 +1045,8 @@ function youtubeMetaPlugin(): Plugin {
               playlistTitle,
               author,
               totalCount: videos.length,
+              totalPlaylistResults: totalResultsFromApi || videos.length,
+              skippedUnavailableCount,
               truncatedAt15,
               debugErrors,
               videos: videos.map((video, index) => ({
@@ -1021,6 +1062,18 @@ function youtubeMetaPlugin(): Plugin {
 }
 
 export default defineConfig({
+  server: {
+    proxy: {
+      "/api/nvidia-nim": {
+        target: "https://integrate.api.nvidia.com",
+        changeOrigin: true,
+        secure: true,
+        timeout: 120000,
+        proxyTimeout: 120000,
+        rewrite: (path) => path.replace(/^\/api\/nvidia-nim/, ""),
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),

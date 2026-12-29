@@ -20,6 +20,7 @@ export interface GeneratorPrefs {
   minSkills?: number;
   maxSkills?: number;
   autoExpandMin?: boolean;
+  fastLocalOutline?: boolean;
 }
 
 export interface BuiltInInstructionChip {
@@ -163,6 +164,11 @@ export function loadGeneratorPrefs(): GeneratorPrefs {
         ? record.autoExpandMin
         : undefined;
 
+    const fastLocalOutline =
+      typeof record.fastLocalOutline === "boolean"
+        ? record.fastLocalOutline
+        : undefined;
+
     return {
       presets,
       ...(clampedRange
@@ -172,6 +178,7 @@ export function loadGeneratorPrefs(): GeneratorPrefs {
           }
         : {}),
       ...(autoExpandMin !== undefined ? { autoExpandMin } : {}),
+      ...(fastLocalOutline !== undefined ? { fastLocalOutline } : {}),
     };
   } catch {
     return { presets: [] };
@@ -205,6 +212,9 @@ export function saveGeneratorPrefs(prefs: GeneratorPrefs): void {
     if (prefs.autoExpandMin !== undefined) {
       nextPayload.autoExpandMin = prefs.autoExpandMin;
     }
+    if (prefs.fastLocalOutline !== undefined) {
+      nextPayload.fastLocalOutline = prefs.fastLocalOutline;
+    }
     localStorage.setItem(GENERATOR_PREFS_KEY, JSON.stringify(nextPayload));
   } catch {
     // Optional preference storage must never block generation.
@@ -215,6 +225,7 @@ export function saveGeneratorRangePrefs(range: {
   minSkills: number;
   maxSkills: number;
   autoExpandMin: boolean;
+  fastLocalOutline?: boolean;
 }): GeneratorPrefs {
   const current = loadGeneratorPrefs();
   const clamped = clampSkillRange(range.minSkills, range.maxSkills);
@@ -223,6 +234,9 @@ export function saveGeneratorRangePrefs(range: {
     minSkills: clamped.minSkills,
     maxSkills: clamped.maxSkills,
     autoExpandMin: range.autoExpandMin,
+    ...(range.fastLocalOutline !== undefined
+      ? { fastLocalOutline: range.fastLocalOutline }
+      : {}),
   };
   saveGeneratorPrefs(next);
   return next;

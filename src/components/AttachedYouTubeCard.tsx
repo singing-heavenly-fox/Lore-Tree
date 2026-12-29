@@ -215,6 +215,16 @@ export default function AttachedYouTubeCard({
               >
                 {badgeInfo.label}
               </span>
+              {isPlaylist && (youtube.skippedUnavailableCount ?? 0) > 0 && (
+                <span className="text-[13px] text-rpg-warning">
+                  Loaded {playlistVideos.length} of{" "}
+                  {youtube.totalPlaylistResults ??
+                    playlistVideos.length +
+                      (youtube.skippedUnavailableCount ?? 0)}{" "}
+                  videos · {youtube.skippedUnavailableCount} private/deleted
+                  skipped
+                </span>
+              )}
             </div>
           </div>
         </div>

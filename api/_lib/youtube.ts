@@ -372,17 +372,36 @@ function decodeXmlEntities(value: string): string {
     );
 }
 
+function isUnavailablePlaylistTitle(title: string): boolean {
+  const normalized = title.trim().toLowerCase();
+  return (
+    normalized === "private video" ||
+    normalized === "deleted video" ||
+    normalized === "[private video]" ||
+    normalized === "[deleted video]"
+  );
+}
+
 async function fetchPlaylistFromDataApi(
   playlistId: string,
-  dataApiKey: string
-): Promise<{ playlistTitle: string; author: string; videos: PlaylistVideo[] }> {
+  dataApiKey: string,
+  maxVideos = 500
+): Promise<{
+  playlistTitle: string;
+  author: string;
+  videos: PlaylistVideo[];
+  skippedUnavailableCount: number;
+  totalResults: number;
+}> {
   const collected: { videoId: string; title: string }[] = [];
   let channelTitle = "";
   let pageToken = "";
+  let skippedUnavailableCount = 0;
+  let totalResults = 0;
 
-  for (let page = 0; page < 7; page += 1) {
+  for (let page = 0; page < 20; page += 1) {
     const itemsResponse = await fetch(
-      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
+      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
         playlistId
       )}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}&key=${encodeURIComponent(
         dataApiKey
@@ -396,30 +415,45 @@ async function fetchPlaylistFromDataApi(
 
     const itemsData = (await itemsResponse.json()) as {
       nextPageToken?: string;
+      pageInfo?: { totalResults?: number };
       items?: {
         snippet?: {
           title?: string;
           channelTitle?: string;
           resourceId?: { videoId?: string };
         };
+        contentDetails?: { videoId?: string };
       }[];
     };
+
+    if (
+      !totalResults &&
+      typeof itemsData.pageInfo?.totalResults === "number" &&
+      Number.isFinite(itemsData.pageInfo.totalResults)
+    ) {
+      totalResults = Math.max(0, Math.floor(itemsData.pageInfo.totalResults));
+    }
 
     if (!channelTitle) {
       channelTitle = itemsData.items?.[0]?.snippet?.channelTitle ?? "";
     }
 
     for (const item of itemsData.items ?? []) {
-      const videoId = item.snippet?.resourceId?.videoId ?? "";
-      if (!videoId) continue;
-      collected.push({
-        videoId,
-        title: item.snippet?.title?.trim() || "Untitled video",
-      });
+      if (collected.length >= maxVideos) break;
+      const videoId =
+        item.contentDetails?.videoId ??
+        item.snippet?.resourceId?.videoId ??
+        "";
+      const title = item.snippet?.title?.trim() || "Untitled video";
+      if (!videoId || isUnavailablePlaylistTitle(title)) {
+        skippedUnavailableCount += 1;
+        continue;
+      }
+      collected.push({ videoId, title });
     }
 
     pageToken = itemsData.nextPageToken ?? "";
-    if (!pageToken || collected.length >= 350) break;
+    if (!pageToken || collected.length >= maxVideos) break;
   }
 
   if (collected.length === 0) {
@@ -429,7 +463,7 @@ async function fetchPlaylistFromDataApi(
   const durationById = new Map<string, number>();
   const videoIds = [...new Set(collected.map((item) => item.videoId))].slice(
     0,
-    350
+    maxVideos
   );
 
   for (let index = 0; index < videoIds.length; index += 50) {
@@ -464,13 +498,21 @@ async function fetchPlaylistFromDataApi(
       ...item,
       durationSeconds: durationById.get(item.videoId) ?? 0,
     })),
+    skippedUnavailableCount,
+    totalResults: totalResults || collected.length,
   };
 }
 
 async function fetchPlaylistFromHtml(
   playlistId: string,
-  debugErrors: string[]
-): Promise<{ playlistTitle: string; author: string; videos: PlaylistVideo[] }> {
+  debugErrors: string[],
+  maxVideos = 500
+): Promise<{
+  playlistTitle: string;
+  author: string;
+  videos: PlaylistVideo[];
+  skippedUnavailableCount: number;
+}> {
   const watchUrl = `https://www.youtube.com/playlist?list=${playlistId}`;
   const htmlResponse = await fetch(watchUrl, {
     headers: {
@@ -491,21 +533,27 @@ async function fetchPlaylistFromHtml(
   }
 
   const parsed = parsePlaylistData(initialData);
-  const videos = [...parsed.videos];
+  const videos: PlaylistVideo[] = [];
+  let skippedUnavailableCount = 0;
+
+  const seenVideoIds = new Set<string>();
+  const addVideos = (items: PlaylistVideo[]) => {
+    for (const item of items) {
+      if (!item.videoId || isUnavailablePlaylistTitle(item.title)) {
+        skippedUnavailableCount += 1;
+        continue;
+      }
+      if (seenVideoIds.has(item.videoId)) continue;
+      seenVideoIds.add(item.videoId);
+      videos.push(item);
+    }
+  };
+  addVideos(parsed.videos);
   if (videos.length === 0) {
     throw new Error(
       "Playlist page contained no playlistVideoRenderer entries."
     );
   }
-
-  const seenVideoIds = new Set(videos.map((video) => video.videoId));
-  const addVideos = (items: PlaylistVideo[]) => {
-    for (const item of items) {
-      if (!item.videoId || seenVideoIds.has(item.videoId)) continue;
-      seenVideoIds.add(item.videoId);
-      videos.push(item);
-    }
-  };
 
   const apiKey = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1];
   const clientVersion = html.match(
@@ -518,8 +566,8 @@ async function fetchPlaylistFromHtml(
     continuationToken &&
     apiKey &&
     clientVersion &&
-    videos.length < 350 &&
-    pageCount < 8
+    videos.length < maxVideos &&
+    pageCount < 20
   ) {
     try {
       const continuationResponse = await fetch(
@@ -584,6 +632,7 @@ async function fetchPlaylistFromHtml(
     playlistTitle: parsed.playlistTitle,
     author: parsed.author,
     videos,
+    skippedUnavailableCount,
   };
 }
 
@@ -636,21 +685,31 @@ export interface PlaylistResult {
 
 export async function fetchPlaylist(
   playlistId: string,
-  dataApiKey: string
+  dataApiKey: string,
+  maxVideos = 500
 ): Promise<PlaylistResult> {
+  const safeLimit = Math.min(500, Math.max(1, Math.floor(maxVideos)));
   const debugErrors: string[] = [];
   let playlistTitle = "YouTube playlist";
   let author = "Unknown channel";
   let videos: PlaylistVideo[] = [];
+  let skippedUnavailableCount = 0;
+  let totalPlaylistResults = 0;
   let source: "html" | "youtube-api" | "rss" = "rss";
 
   // 1. YouTube Data API v3 when a key is supplied.
   if (dataApiKey) {
     try {
-      const parsed = await fetchPlaylistFromDataApi(playlistId, dataApiKey);
+      const parsed = await fetchPlaylistFromDataApi(
+        playlistId,
+        dataApiKey,
+        safeLimit
+      );
       playlistTitle = parsed.playlistTitle;
       author = parsed.author || author;
       videos = parsed.videos;
+      skippedUnavailableCount = parsed.skippedUnavailableCount;
+      totalPlaylistResults = parsed.totalResults;
       source = "youtube-api";
     } catch (error) {
       debugErrors.push(
@@ -662,10 +721,15 @@ export async function fetchPlaylist(
   // 2. Public playlist HTML page + InnerTube continuations.
   if (videos.length === 0) {
     try {
-      const parsed = await fetchPlaylistFromHtml(playlistId, debugErrors);
+      const parsed = await fetchPlaylistFromHtml(
+        playlistId,
+        debugErrors,
+        safeLimit
+      );
       playlistTitle = parsed.playlistTitle;
       author = parsed.author;
       videos = parsed.videos;
+      skippedUnavailableCount = parsed.skippedUnavailableCount;
       source = "html";
     } catch (error) {
       debugErrors.push(
@@ -689,7 +753,7 @@ export async function fetchPlaylist(
     }
   }
 
-  videos = videos.slice(0, 350);
+  videos = videos.slice(0, safeLimit);
   const truncatedAt15 = source === "rss";
 
   if (videos.length === 0) {
@@ -700,6 +764,7 @@ export async function fetchPlaylist(
           debugErrors.join(" | ") || "Could not fetch YouTube playlist.",
         source,
         totalCount: 0,
+        skippedUnavailableCount,
         truncatedAt15,
         debugErrors,
       },
@@ -713,6 +778,8 @@ export async function fetchPlaylist(
       playlistTitle,
       author,
       totalCount: videos.length,
+      totalPlaylistResults: totalPlaylistResults || videos.length,
+      skippedUnavailableCount,
       truncatedAt15,
       debugErrors,
       videos: videos.map((video, index) => ({

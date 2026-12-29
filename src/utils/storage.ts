@@ -744,9 +744,10 @@ function normalizeProviderSettings(
     baseUrl:
       typeof record.baseUrl === "string"
         ? record.baseUrl
-        : providerId === "custom"
-          ? ""
-          : preset.baseUrl,
+        : preset.defaultBaseUrl,
+    ...(typeof record.proxyUrl === "string" && record.proxyUrl.trim()
+      ? { proxyUrl: record.proxyUrl.trim() }
+      : {}),
   };
 }
 
@@ -759,27 +760,61 @@ export function loadAIConfig(): AIConfig {
       const parsed = JSON.parse(raw) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const record = parsed as Record<string, unknown>;
-        const providerRecord =
+        const configsRecord =
+          record.configs &&
+          typeof record.configs === "object" &&
+          !Array.isArray(record.configs)
+            ? (record.configs as Record<string, unknown>)
+            : null;
+        const providersRecord =
           record.providers &&
           typeof record.providers === "object" &&
           !Array.isArray(record.providers)
             ? (record.providers as Record<string, unknown>)
-            : {};
+            : null;
 
         const providers = {} as Record<AIProviderId, AIProviderSettings>;
         for (const providerId of AI_PROVIDER_ORDER) {
+          const entry = configsRecord?.[providerId] ?? providersRecord?.[providerId];
           providers[providerId] = normalizeProviderSettings(
-            providerRecord[providerId],
+            entry,
             providerId,
             fallback.providers[providerId]
           );
         }
 
-        return {
-          activeProvider: isAIProviderId(record.activeProvider)
+        // Non-destructive migration of single legacy `{ provider, apiKey, model, baseUrl }` shape.
+        const singleLegacyId = isAIProviderId(record.provider)
+          ? record.provider
+          : isAIProviderId(record.activeProvider) && !configsRecord && !providersRecord
             ? record.activeProvider
-            : fallback.activeProvider,
+            : null;
+        if (singleLegacyId && !configsRecord && !providersRecord) {
+          providers[singleLegacyId] = normalizeProviderSettings(
+            record,
+            singleLegacyId,
+            providers[singleLegacyId]
+          );
+        }
+
+        const fallbackProvider = isAIProviderId(record.fallbackProvider)
+          ? record.fallbackProvider
+          : null;
+        const fallbackModel =
+          typeof record.fallbackModel === "string"
+            ? record.fallbackModel.trim()
+            : "";
+
+        const activeProvider = isAIProviderId(record.activeProvider)
+          ? record.activeProvider
+          : singleLegacyId ?? fallback.activeProvider;
+
+        return {
+          activeProvider,
           providers,
+          configs: providers,
+          fallbackProvider,
+          fallbackModel,
         };
       }
     }
@@ -800,6 +835,7 @@ export function loadAIConfig(): AIConfig {
         model: legacyModel || AI_PROVIDER_PRESETS.gemini.defaultModel,
         baseUrl: AI_PROVIDER_PRESETS.gemini.baseUrl,
       };
+      migrated.configs = migrated.providers;
       saveAIConfig(migrated);
       return migrated;
     }
@@ -811,7 +847,31 @@ export function loadAIConfig(): AIConfig {
 }
 
 export function saveAIConfig(config: AIConfig): void {
-  localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  const defaults = createDefaultAIConfig();
+  const merged = {} as Record<AIProviderId, AIProviderSettings>;
+  const sourceMap = config.configs ?? config.providers;
+  for (const providerId of AI_PROVIDER_ORDER) {
+    merged[providerId] = normalizeProviderSettings(
+      sourceMap?.[providerId] ?? config.providers?.[providerId],
+      providerId,
+      defaults.providers[providerId]
+    );
+  }
+  const normalized: AIConfig = {
+    activeProvider: isAIProviderId(config.activeProvider)
+      ? config.activeProvider
+      : defaults.activeProvider,
+    providers: merged,
+    configs: merged,
+    fallbackProvider: isAIProviderId(config.fallbackProvider)
+      ? config.fallbackProvider
+      : null,
+    fallbackModel:
+      typeof config.fallbackModel === "string"
+        ? config.fallbackModel.trim()
+        : "",
+  };
+  localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify(normalized));
 }
 
 export function getActiveProvider(config: AIConfig = loadAIConfig()): {
@@ -941,10 +1001,11 @@ export function parseBackup(raw: string): LoreTreeBackup | null {
 // ---------------------------------------------------------------------------
 
 const DB_NAME = "loretree-db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const DB_STORE = "workspace";
 const DB_WORKSPACE_KEY = "workspace";
 const PDF_BLOB_STORE = "pdf-blobs";
+export const GEN_CHECKPOINT_STORE = "gen-checkpoints";
 const MIRROR_TIMESTAMP_KEY = "loretree-workspace-mirrored-at";
 
 let cachedDb: IDBDatabase | null = null;
@@ -1007,6 +1068,10 @@ export function openLoreTreeDb(): Promise<IDBDatabase | null> {
             keyPath: "treeId",
           });
           store.createIndex("storedAt", "storedAt", { unique: false });
+        }
+        // Non-destructive v3: add resumable generation checkpoints store.
+        if (!db.objectStoreNames.contains(GEN_CHECKPOINT_STORE)) {
+          db.createObjectStore(GEN_CHECKPOINT_STORE);
         }
       };
       request.onsuccess = () => {

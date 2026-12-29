@@ -21,6 +21,7 @@ import {
   Background,
   BackgroundVariant,
   SelectionMode,
+  ViewportPortal,
   getBezierPath,
   getSmoothStepPath,
   getStraightPath,
@@ -74,7 +75,12 @@ import type { SkillChapter, SkillTree } from "../types/tree";
 import { isNodeRusty } from "../utils/review";
 import { getEdgeStyle } from "../utils/cosmetics";
 import { getTheme } from "../utils/themes";
-import type { TreeLayoutMode } from "../utils/layout";
+import {
+  computePhaseDistrictBoxes,
+  computeTreeBoundsRatio,
+  recommendInitialLayoutMode,
+  type TreeLayoutMode,
+} from "../utils/layout";
 import {
   loadMinimapPrefs,
   saveMinimapPrefs,
@@ -897,8 +903,18 @@ function TreeCanvasInner({
     null
   );
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
-  const [autoLayoutMode, setAutoLayoutMode] =
-    useState<TreeLayoutMode>("vertical");
+  const [autoLayoutState, setAutoLayoutState] = useState<{
+    treeId: string;
+    mode: TreeLayoutMode;
+  } | null>(null);
+  const autoLayoutMode =
+    autoLayoutState?.treeId === tree.id
+      ? autoLayoutState.mode
+      : recommendInitialLayoutMode(tree);
+  const setAutoLayoutMode = (mode: TreeLayoutMode) =>
+    setAutoLayoutState({ treeId: tree.id, mode });
+  const [dismissedExtremeAspectTreeId, setDismissedExtremeAspectTreeId] =
+    useState<string | null>(null);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [mapToolsOpen, setMapToolsOpen] = useState(false);
@@ -967,26 +983,21 @@ function TreeCanvasInner({
   );
 
   const treeBounds = useMemo(() => {
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-
-    for (const position of Object.values(nodePositions)) {
-      if (position.x < minX) minX = position.x;
-      if (position.y < minY) minY = position.y;
-      if (position.x > maxX) maxX = position.x;
-      if (position.y > maxY) maxY = position.y;
-    }
-
-    if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
-      return { width: 0, height: 0 };
-    }
-    return {
-      width: maxX - minX + NODE_WIDTH,
-      height: maxY - minY + NODE_HEIGHT,
-    };
+    const ratioInfo = computeTreeBoundsRatio(nodePositions);
+    return ratioInfo;
   }, [nodePositions]);
+  const phaseDistrictFrames = useMemo(
+    () =>
+      autoLayoutMode === "snake"
+        ? []
+        : computePhaseDistrictBoxes(tree, nodePositions),
+    [autoLayoutMode, nodePositions, tree],
+  );
+  const suggestedRebalanceMode: TreeLayoutMode =
+    (tree.chapters?.length ?? 0) > 0 ? "phase-grid" : "snake";
+  const showExtremeAspectHint =
+    treeBounds.isExtremeAspect &&
+    dismissedExtremeAspectTreeId !== tree.id;
 
   const isTallTree = treeBounds.height > treeBounds.width * 1.4;
   const minimapExpanded = minimapPrefs.visibility === "expanded";
@@ -2444,6 +2455,58 @@ function TreeCanvasInner({
             </div>
           </Panel>
 
+          {phaseDistrictFrames.length > 0 && (
+            <ViewportPortal>
+              <div style={{ pointerEvents: "none" }}>
+                {phaseDistrictFrames.map((box, idx) => {
+                  const phaseColor = box.colorToken
+                    ? getPhaseColor(box.colorToken)
+                    : "var(--color-rpg-border-hover)";
+                  return (
+                    <div
+                      key={box.id}
+                      style={{
+                        position: "absolute",
+                        left: box.x,
+                        top: box.y,
+                        width: box.width,
+                        height: box.height,
+                        borderColor: `color-mix(in srgb, ${phaseColor} 45%, transparent)`,
+                        backgroundColor: `color-mix(in srgb, ${phaseColor} 6%, transparent)`,
+                      }}
+                      className="rounded-2xl border border-dashed"
+                    >
+                      <div
+                        className="inline-flex max-w-[calc(100%-24px)] items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold tracking-wide shadow-sm"
+                        style={{
+                          position: "absolute",
+                          top: 12,
+                          left: 14,
+                          borderColor: `color-mix(in srgb, ${phaseColor} 55%, transparent)`,
+                          backgroundColor: `color-mix(in srgb, ${phaseColor} 14%, var(--color-rpg-panel))`,
+                          color: phaseColor,
+                        }}
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: phaseColor }}
+                        />
+                        <span className="truncate">
+                          {box.id !== "__general__"
+                            ? `Phase ${idx + 1}: ${box.title}`
+                            : box.title}
+                        </span>
+                        <span className="shrink-0 font-mono opacity-80">
+                          {box.completedCount}/{box.totalCount}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </ViewportPortal>
+          )}
+
           {canvasTexture === "dots" && (
             <Background
               variant={BackgroundVariant.Dots}
@@ -2506,6 +2569,34 @@ function TreeCanvasInner({
                   Last
                 </button>
               </div>
+              {showExtremeAspectHint && (
+                <div className="hidden items-center gap-1 rounded-lg border border-rpg-warning/45 bg-rpg-panel/95 px-2.5 py-1.5 text-[10px] font-semibold text-rpg-text shadow-lg md:flex">
+                  <span className="text-rpg-warning">
+                    Long shape ({Math.round(treeBounds.aspectRatio)}:1)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoLayoutMode(suggestedRebalanceMode);
+                      onAutoLayout(suggestedRebalanceMode);
+                      setDismissedExtremeAspectTreeId(tree.id);
+                    }}
+                    className="rounded border border-rpg-accent/40 bg-rpg-accent/15 px-1.5 py-0.5 font-bold text-rpg-accent transition hover:bg-rpg-accent/25"
+                  >
+                    {suggestedRebalanceMode === "phase-grid"
+                      ? "Phase Grid"
+                      : "Fold Long Chains"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedExtremeAspectTreeId(tree.id)}
+                    aria-label="Dismiss layout suggestion"
+                    className="text-rpg-text-dimmed hover:text-rpg-text"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
               <div className="relative hidden items-center md:flex">
                 <button
                   onClick={() => onAutoLayout(autoLayoutMode)}
@@ -2530,8 +2621,9 @@ function TreeCanvasInner({
                     <div className="absolute bottom-full right-0 z-50 mb-1 w-[176px] rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl">
                       {(
                         [
-                          ["vertical", "Vertical Tree"],
+                          ["phase-grid", "Phase Grid"],
                           ["snake", "Compact Snake"],
+                          ["vertical", "Vertical Tree"],
                           ["horizontal", "Horizontal Flow"],
                         ] as const
                       ).map(([id, label]) => (
@@ -3046,14 +3138,28 @@ function TreeCanvasInner({
                   </button>
                 </div>
 
-                <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
-                  Auto-Layout
+                <div className="mt-2 flex items-center justify-between text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                  <span>Auto-Layout</span>
+                  {showExtremeAspectHint && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoLayoutMode(suggestedRebalanceMode);
+                        onAutoLayout(suggestedRebalanceMode);
+                        setDismissedExtremeAspectTreeId(tree.id);
+                      }}
+                      className="rounded border border-rpg-accent/40 bg-rpg-accent/15 px-1.5 py-0.5 text-[8px] font-bold text-rpg-accent"
+                    >
+                      Re-balance
+                    </button>
+                  )}
                 </div>
-                <div className="mt-1 flex gap-1">
+                <div className="mt-1 grid grid-cols-2 gap-1">
                   {(
                     [
-                      ["vertical", "Vertical"],
+                      ["phase-grid", "Phase Grid"],
                       ["snake", "Snake"],
+                      ["vertical", "Vertical"],
                       ["horizontal", "Horizontal"],
                     ] as const
                   ).map(([id, label]) => (
@@ -3063,7 +3169,7 @@ function TreeCanvasInner({
                         setAutoLayoutMode(id);
                         onAutoLayout(id);
                       }}
-                      className={`flex-1 rounded-md border px-1 py-1 text-[8px] font-bold ${
+                      className={`rounded-md border px-1.5 py-1.5 text-[9px] font-bold ${
                         autoLayoutMode === id
                           ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
                           : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"

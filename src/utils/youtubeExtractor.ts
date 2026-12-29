@@ -6,7 +6,16 @@ import {
 } from "./youtube";
 
 const YOUTUBE_API_KEY_STORAGE_KEY = "youtube-data-api-key";
-const MAX_PLAYLIST_ITEMS_API = 100;
+export const DEFAULT_MAX_PLAYLIST_VIDEOS = 500;
+const PLAYLIST_FETCH_CONCURRENCY = 2;
+const VIDEOS_API_BATCH_SIZE = 50;
+
+export interface YouTubePlaylistProgress {
+  phase: "listing" | "details";
+  fetched: number;
+  total: number | null;
+  skippedUnavailable: number;
+}
 
 export interface ParsedYouTubeSourceUrl {
   videoId: string | null;
@@ -54,6 +63,10 @@ export interface ExtractedYoutubeSource {
   quality: ExtractedYoutubeQuality;
   /** Optional raw video description when fetched via middleware or Data API v3. */
   description?: string;
+  /** Reported `pageInfo.totalResults` when fetched from playlist API/middleware. */
+  totalPlaylistResults?: number;
+  /** Count of unavailable/private/deleted entries skipped cleanly while preserving order. */
+  skippedUnavailableCount?: number;
 }
 
 export interface ExtractYouTubeOptions {
@@ -65,6 +78,12 @@ export interface ExtractYouTubeOptions {
   descriptionHint?: string;
   /** Attempt transcript fetch from `/api/yt-transcript` when video lacks chapters (default true). */
   includeTranscript?: boolean;
+  /** Maximum playlist videos to load (1..500, default 500). */
+  maxVideos?: number;
+  /** Optional AbortSignal for cancelling large playlist fetches. */
+  signal?: AbortSignal;
+  /** Stream live pagination & duration-batching progress for UI status. */
+  onProgress?: (progress: YouTubePlaylistProgress) => void;
 }
 
 const ANY_YOUTUBE_URL_PATTERN =
@@ -302,18 +321,81 @@ function pickThumbnailUrl(
   return fallbackUrl;
 }
 
-async function fetchJsonSafe<T>(url: string): Promise<T | null> {
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException("YouTube fetch cancelled.", "AbortError");
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException
+    ? error.name === "AbortError"
+    : error instanceof Error && error.name === "AbortError";
+}
+
+function isUnavailablePlaylistTitle(title: string): boolean {
+  const normalized = title.trim().toLowerCase();
+  return (
+    normalized === "private video" ||
+    normalized === "deleted video" ||
+    normalized === "[private video]" ||
+    normalized === "[deleted video]"
+  );
+}
+
+async function fetchJsonSafe<T>(
+  url: string,
+  signal?: AbortSignal
+): Promise<T | null> {
+  throwIfAborted(signal);
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, signal ? { signal } : undefined);
     if (!response.ok) return null;
     const text = await response.text();
     if (!text.trim().startsWith("{") && !text.trim().startsWith("[")) {
       return null;
     }
     return JSON.parse(text) as T;
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) throw err;
     return null;
   }
+}
+
+function extractYouTubeErrorReason(rawText: string): string {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: { message?: string; errors?: Array<{ reason?: string }> };
+    };
+    return (
+      parsed.error?.message ||
+      parsed.error?.errors?.[0]?.reason ||
+      ""
+    );
+  } catch {
+    return rawText.slice(0, 140);
+  }
+}
+
+async function fetchYouTubeApiJson<T>(
+  url: string,
+  signal?: AbortSignal
+): Promise<T> {
+  throwIfAborted(signal);
+  const response = await fetch(url, signal ? { signal } : undefined);
+  const rawText = await response.text();
+  if (!response.ok) {
+    const reason = extractYouTubeErrorReason(rawText);
+    if (response.status === 403 || response.status === 429) {
+      throw new Error(
+        `YouTube Data API quota or rate limit (${response.status})${reason ? `: ${reason}` : "."}`
+      );
+    }
+    throw new Error(
+      `YouTube Data API error (${response.status})${reason ? `: ${reason}` : "."}`
+    );
+  }
+  return JSON.parse(rawText) as T;
 }
 
 interface OEmbedPayload {
@@ -533,6 +615,9 @@ async function resolveSingleVideo(
 interface MiddlewarePlaylistPayload {
   playlistTitle?: string;
   author?: string;
+  totalCount?: number;
+  totalPlaylistResults?: number;
+  skippedUnavailableCount?: number;
   videos?: Array<{
     videoId?: string;
     title?: string;
@@ -540,148 +625,168 @@ interface MiddlewarePlaylistPayload {
   }>;
 }
 
-async function resolvePlaylist(
-  playlistId: string,
-  apiKey: string
-): Promise<ExtractedYoutubeSource> {
-  const playlistUrl = `https://www.youtube.com/playlist?list=${playlistId}`;
-
-  // Tier 1: Existing local dev / serverless middleware
-  const middlewareData = await fetchJsonSafe<MiddlewarePlaylistPayload>(
-    `/api/yt-playlist?list=${encodeURIComponent(playlistId)}${
-      apiKey ? `&key=${encodeURIComponent(apiKey)}` : ""
-    }`
-  );
-  if (middlewareData && Array.isArray(middlewareData.videos) && middlewareData.videos.length > 0) {
-    const videos: ExtractedYoutubePlaylistVideo[] = middlewareData.videos
-      .filter((v): v is { videoId: string; title?: string; durationSeconds?: number } =>
-        Boolean(v && typeof v.videoId === "string" && v.videoId.trim())
-      )
-      .slice(0, MAX_PLAYLIST_ITEMS_API)
-      .map((v) => {
-        const videoId = v.videoId.trim();
-        return {
-          videoId,
-          title: v.title?.trim() || "Untitled Video",
-          durationSec:
-            typeof v.durationSeconds === "number" &&
-            Number.isFinite(v.durationSeconds)
-              ? Math.max(0, Math.floor(v.durationSeconds))
-              : 0,
-          thumbnailUrl: defaultVideoThumbnailUrl(videoId, "mq"),
-          selected: true,
-        };
-      });
-
-    if (videos.length > 0) {
-      return {
-        kind: "playlist",
-        id: playlistId,
-        title: middlewareData.playlistTitle?.trim() || "YouTube Playlist",
-        channelName: middlewareData.author?.trim() || "Unknown channel",
-        thumbnailUrl: defaultVideoThumbnailUrl(videos[0].videoId, "hq"),
-        totalDurationSec: videos.reduce((sum, v) => sum + v.durationSec, 0),
-        chapters: [],
-        videos,
-        quality: "playlist",
-      };
-    }
+function clampMaxPlaylistVideos(maxVideos?: number): number {
+  if (typeof maxVideos !== "number" || !Number.isFinite(maxVideos) || maxVideos <= 0) {
+    return DEFAULT_MAX_PLAYLIST_VIDEOS;
   }
+  return Math.min(DEFAULT_MAX_PLAYLIST_VIDEOS, Math.max(1, Math.floor(maxVideos)));
+}
 
-  // Tier 2: YouTube Data API v3 (full pagination up to 100 videos + durations + descriptions)
-  if (apiKey) {
-    const playlistMeta = await fetchJsonSafe<{
+async function resolvePlaylistViaDataApi(
+  playlistId: string,
+  apiKey: string,
+  maxVideos: number,
+  options: ExtractYouTubeOptions
+): Promise<ExtractedYoutubeSource> {
+  const { signal, onProgress } = options;
+  throwIfAborted(signal);
+
+  const playlistMeta = await fetchJsonSafe<{
+    items?: Array<{
+      snippet?: {
+        title?: string;
+        channelTitle?: string;
+        thumbnails?: unknown;
+      };
+    }>;
+  }>(
+    `https://www.googleapis.com/youtube/v3/playlists?part=snippet&id=${encodeURIComponent(
+      playlistId
+    )}&key=${encodeURIComponent(apiKey)}`,
+    signal
+  );
+
+  const collected: Array<{
+    videoId: string;
+    title: string;
+    fallbackThumb: string;
+  }> = [];
+  const seenVideoIds = new Set<string>();
+  let playlistTitle = playlistMeta?.items?.[0]?.snippet?.title?.trim() ?? "";
+  let channelName =
+    playlistMeta?.items?.[0]?.snippet?.channelTitle?.trim() ?? "";
+  let playlistThumb = pickThumbnailUrl(
+    playlistMeta?.items?.[0]?.snippet?.thumbnails,
+    ""
+  );
+  let pageToken = "";
+  let skippedUnavailableCount = 0;
+  let totalPlaylistResults: number | null = null;
+  const maxPages = Math.ceil(maxVideos / 50) + 5;
+
+  for (
+    let page = 0;
+    page < maxPages && collected.length < maxVideos;
+    page += 1
+  ) {
+    throwIfAborted(signal);
+    const itemsData = await fetchYouTubeApiJson<{
+      nextPageToken?: string;
+      pageInfo?: { totalResults?: number };
       items?: Array<{
         snippet?: {
           title?: string;
           channelTitle?: string;
+          videoOwnerChannelTitle?: string;
           thumbnails?: unknown;
+          resourceId?: { videoId?: string };
         };
+        contentDetails?: { videoId?: string };
       }>;
     }>(
-      `https://www.googleapis.com/youtube/v3/playlists?part=snippet&id=${encodeURIComponent(
+      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
         playlistId
-      )}&key=${encodeURIComponent(apiKey)}`
+      )}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}&key=${encodeURIComponent(
+        apiKey
+      )}`,
+      signal
     );
 
-    const collected: Array<{ videoId: string; title: string; fallbackThumb: string }> =
-      [];
-    let playlistTitle =
-      playlistMeta?.items?.[0]?.snippet?.title?.trim() ?? "";
-    let channelName =
-      playlistMeta?.items?.[0]?.snippet?.channelTitle?.trim() ?? "";
-    let playlistThumb = pickThumbnailUrl(
-      playlistMeta?.items?.[0]?.snippet?.thumbnails,
-      ""
-    );
-    let pageToken = "";
-
-    for (let page = 0; page < 4 && collected.length < MAX_PLAYLIST_ITEMS_API; page += 1) {
-      const itemsData = await fetchJsonSafe<{
-        nextPageToken?: string;
-        items?: Array<{
-          snippet?: {
-            title?: string;
-            channelTitle?: string;
-            videoOwnerChannelTitle?: string;
-            thumbnails?: unknown;
-            resourceId?: { videoId?: string };
-          };
-          contentDetails?: { videoId?: string };
-        }>;
-      }>(
-        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
-          playlistId
-        )}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}&key=${encodeURIComponent(
-          apiKey
-        )}`
+    if (
+      totalPlaylistResults === null &&
+      typeof itemsData.pageInfo?.totalResults === "number" &&
+      Number.isFinite(itemsData.pageInfo.totalResults)
+    ) {
+      totalPlaylistResults = Math.max(
+        0,
+        Math.floor(itemsData.pageInfo.totalResults)
       );
-
-      if (!itemsData || !Array.isArray(itemsData.items)) break;
-
-      for (const entry of itemsData.items) {
-        if (collected.length >= MAX_PLAYLIST_ITEMS_API) break;
-        const videoId =
-          entry.contentDetails?.videoId?.trim() ||
-          entry.snippet?.resourceId?.videoId?.trim() ||
-          "";
-        if (!videoId) continue;
-
-        if (!channelName) {
-          channelName =
-            entry.snippet?.videoOwnerChannelTitle?.trim() ||
-            entry.snippet?.channelTitle?.trim() ||
-            "";
-        }
-        const entryTitle = entry.snippet?.title?.trim() || "Untitled Video";
-        if (entryTitle === "Private video" || entryTitle === "Deleted video") {
-          continue;
-        }
-        collected.push({
-          videoId,
-          title: entryTitle,
-          fallbackThumb: pickThumbnailUrl(
-            entry.snippet?.thumbnails,
-            defaultVideoThumbnailUrl(videoId, "mq")
-          ),
-        });
-      }
-
-      if (!itemsData.nextPageToken) break;
-      pageToken = itemsData.nextPageToken;
     }
 
-    if (collected.length > 0) {
-      const detailsById = new Map<
-        string,
-        { durationSec: number; description: string; thumbnailUrl?: string }
-      >();
+    if (!Array.isArray(itemsData.items)) break;
 
-      for (let i = 0; i < collected.length; i += 50) {
-        const batchIds = collected
-          .slice(i, i + 50)
-          .map((item) => item.videoId)
-          .join(",");
+    for (const entry of itemsData.items) {
+      if (collected.length >= maxVideos) break;
+      const videoId =
+        entry.contentDetails?.videoId?.trim() ||
+        entry.snippet?.resourceId?.videoId?.trim() ||
+        "";
+      const entryTitle = entry.snippet?.title?.trim() || "Untitled Video";
+      if (!videoId || isUnavailablePlaylistTitle(entryTitle)) {
+        skippedUnavailableCount += 1;
+        continue;
+      }
+      if (!channelName) {
+        channelName =
+          entry.snippet?.videoOwnerChannelTitle?.trim() ||
+          entry.snippet?.channelTitle?.trim() ||
+          "";
+      }
+      if (seenVideoIds.has(videoId)) continue;
+      seenVideoIds.add(videoId);
+      collected.push({
+        videoId,
+        title: entryTitle,
+        fallbackThumb: pickThumbnailUrl(
+          entry.snippet?.thumbnails,
+          defaultVideoThumbnailUrl(videoId, "mq")
+        ),
+      });
+    }
+
+    const effectiveTotal =
+      totalPlaylistResults !== null
+        ? Math.min(maxVideos, totalPlaylistResults)
+        : null;
+    onProgress?.({
+      phase: "listing",
+      fetched: collected.length,
+      total: effectiveTotal,
+      skippedUnavailable: skippedUnavailableCount,
+    });
+
+    if (!itemsData.nextPageToken || collected.length >= maxVideos) break;
+    pageToken = itemsData.nextPageToken;
+  }
+
+  if (collected.length === 0) {
+    throw new Error("No available videos were found in this playlist.");
+  }
+
+  const detailsById = new Map<
+    string,
+    { durationSec: number; description: string; thumbnailUrl?: string }
+  >();
+
+  // Strict 50-ID batching for `videos.list`, lightly throttled at max 2 concurrent calls.
+  const batches: string[][] = [];
+  for (let i = 0; i < collected.length; i += VIDEOS_API_BATCH_SIZE) {
+    batches.push(
+      collected.slice(i, i + VIDEOS_API_BATCH_SIZE).map((item) => item.videoId)
+    );
+  }
+
+  let detailsLoaded = 0;
+  for (
+    let i = 0;
+    i < batches.length;
+    i += PLAYLIST_FETCH_CONCURRENCY
+  ) {
+    throwIfAborted(signal);
+    const wave = batches.slice(i, i + PLAYLIST_FETCH_CONCURRENCY);
+    await Promise.all(
+      wave.map(async (batchIds) => {
+        const joinedIds = batchIds.join(",");
         const videosData = await fetchJsonSafe<{
           items?: Array<{
             id?: string;
@@ -690,8 +795,9 @@ async function resolvePlaylist(
           }>;
         }>(
           `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(
-            batchIds
-          )}&key=${encodeURIComponent(apiKey)}`
+            joinedIds
+          )}&key=${encodeURIComponent(apiKey)}`,
+          signal
         );
 
         for (const v of videosData?.items ?? []) {
@@ -707,42 +813,154 @@ async function resolvePlaylist(
             ),
           });
         }
-      }
+        detailsLoaded = Math.min(
+          collected.length,
+          detailsLoaded + batchIds.length
+        );
+      })
+    );
+    onProgress?.({
+      phase: "details",
+      fetched: detailsLoaded,
+      total: collected.length,
+      skippedUnavailable: skippedUnavailableCount,
+    });
+  }
 
-      const videos: ExtractedYoutubePlaylistVideo[] = collected.map((item) => {
-        const detail = detailsById.get(item.videoId);
-        return {
-          videoId: item.videoId,
-          title: item.title,
-          durationSec: detail?.durationSec ?? 0,
-          thumbnailUrl: detail?.thumbnailUrl || item.fallbackThumb,
-          selected: true,
-          ...(detail?.description ? { description: detail.description } : {}),
-        };
+  const videos: ExtractedYoutubePlaylistVideo[] = collected.map((item) => {
+    const detail = detailsById.get(item.videoId);
+    return {
+      videoId: item.videoId,
+      title: item.title,
+      durationSec: detail?.durationSec ?? 0,
+      thumbnailUrl: detail?.thumbnailUrl || item.fallbackThumb,
+      selected: true,
+      ...(detail?.description ? { description: detail.description } : {}),
+    };
+  });
+
+  if (!playlistThumb) {
+    playlistThumb = defaultVideoThumbnailUrl(videos[0].videoId, "hq");
+  }
+  if (!playlistTitle) {
+    playlistTitle = "YouTube Playlist";
+  }
+
+  return {
+    kind: "playlist",
+    id: playlistId,
+    title: playlistTitle,
+    channelName: channelName || "Unknown channel",
+    thumbnailUrl: playlistThumb,
+    totalDurationSec: videos.reduce((sum, v) => sum + v.durationSec, 0),
+    chapters: [],
+    videos,
+    quality: "playlist",
+    totalPlaylistResults: totalPlaylistResults ?? videos.length,
+    ...(skippedUnavailableCount > 0 ? { skippedUnavailableCount } : {}),
+  };
+}
+
+async function resolvePlaylist(
+  playlistId: string,
+  apiKey: string,
+  options: ExtractYouTubeOptions
+): Promise<ExtractedYoutubeSource> {
+  const { signal, onProgress } = options;
+  const maxVideos = clampMaxPlaylistVideos(options.maxVideos);
+  const playlistUrl = `https://www.youtube.com/playlist?list=${playlistId}`;
+  let dataApiError: Error | null = null;
+
+  // Prefer direct YouTube Data API v3 first when an API key is available so
+  // large playlists stream live pageInfo.totalResults progress and support abort.
+  if (apiKey) {
+    try {
+      return await resolvePlaylistViaDataApi(
+        playlistId,
+        apiKey,
+        maxVideos,
+        options
+      );
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      dataApiError =
+        error instanceof Error
+          ? error
+          : new Error("YouTube Data API playlist fetch failed.");
+    }
+  }
+
+  // Fallback / keyless path: local dev or Vercel serverless `/api/yt-playlist`
+  const middlewareData = await fetchJsonSafe<MiddlewarePlaylistPayload>(
+    `/api/yt-playlist?list=${encodeURIComponent(playlistId)}&limit=${maxVideos}${
+      apiKey ? `&key=${encodeURIComponent(apiKey)}` : ""
+    }`,
+    signal
+  );
+  if (
+    middlewareData &&
+    Array.isArray(middlewareData.videos) &&
+    middlewareData.videos.length > 0
+  ) {
+    let localSkipped = middlewareData.skippedUnavailableCount ?? 0;
+    const seenIds = new Set<string>();
+    const videos: ExtractedYoutubePlaylistVideo[] = [];
+
+    for (const v of middlewareData.videos) {
+      if (videos.length >= maxVideos) break;
+      const videoId = typeof v?.videoId === "string" ? v.videoId.trim() : "";
+      const title = v?.title?.trim() || "Untitled Video";
+      if (!videoId || isUnavailablePlaylistTitle(title)) {
+        localSkipped += 1;
+        continue;
+      }
+      if (seenIds.has(videoId)) continue;
+      seenIds.add(videoId);
+      videos.push({
+        videoId,
+        title,
+        durationSec:
+          typeof v.durationSeconds === "number" &&
+          Number.isFinite(v.durationSeconds)
+            ? Math.max(0, Math.floor(v.durationSeconds))
+            : 0,
+        thumbnailUrl: defaultVideoThumbnailUrl(videoId, "mq"),
+        selected: true,
       });
+    }
 
-      if (!playlistThumb) {
-        playlistThumb = defaultVideoThumbnailUrl(videos[0].videoId, "hq");
-      }
-      if (!playlistTitle) {
-        playlistTitle = "YouTube Playlist";
-      }
-
+    if (videos.length > 0) {
+      onProgress?.({
+        phase: "details",
+        fetched: videos.length,
+        total:
+          middlewareData.totalPlaylistResults ??
+          middlewareData.totalCount ??
+          videos.length,
+        skippedUnavailable: localSkipped,
+      });
       return {
         kind: "playlist",
         id: playlistId,
-        title: playlistTitle,
-        channelName: channelName || "Unknown channel",
-        thumbnailUrl: playlistThumb,
+        title: middlewareData.playlistTitle?.trim() || "YouTube Playlist",
+        channelName: middlewareData.author?.trim() || "Unknown channel",
+        thumbnailUrl: defaultVideoThumbnailUrl(videos[0].videoId, "hq"),
         totalDurationSec: videos.reduce((sum, v) => sum + v.durationSec, 0),
         chapters: [],
         videos,
         quality: "playlist",
+        totalPlaylistResults:
+          middlewareData.totalPlaylistResults ?? videos.length,
+        ...(localSkipped > 0 ? { skippedUnavailableCount: localSkipped } : {}),
       };
     }
   }
 
-  // Tier 3: Zero-key public oEmbed fallback
+  if (dataApiError) {
+    throw dataApiError;
+  }
+
+  // Zero-key public oEmbed fallback
   const oembed = await fetchPublicOEmbed(playlistUrl);
   if (oembed) {
     return {
@@ -759,7 +977,7 @@ async function resolvePlaylist(
   }
 
   throw new Error(
-    "Could not fetch YouTube playlist metadata from local API, Data API v3, or public oEmbed."
+    "Could not fetch YouTube playlist metadata from Data API v3, local API, or public oEmbed."
   );
 }
 
@@ -786,7 +1004,7 @@ export async function extractYouTubeSource(
   const apiKey = (options.apiKey ?? readSavedYouTubeApiKey()).trim();
 
   if (targetKind === "playlist" && parsed.playlistId) {
-    return resolvePlaylist(parsed.playlistId, apiKey);
+    return resolvePlaylist(parsed.playlistId, apiKey, options);
   }
 
   if (parsed.videoId) {

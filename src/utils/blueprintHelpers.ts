@@ -1,6 +1,7 @@
 // Pure helpers for Blueprint Review (phase colors, node pruning, rename,
 // readable math rendering, compact source chip labels) and guardrail scoping.
 import type { SkillChapter, SkillNode, SkillTree } from "../types/tree";
+import { computeLongestLinearChain, pruneTreePrerequisites } from "./layout";
 import { PHASE_PALETTE, getPhasePaletteToken } from "./phaseColors";
 import { formatTimestamp, parseYouTubeUrl } from "./youtube";
 import type { AIProviderId } from "./providers";
@@ -562,4 +563,171 @@ export function evaluateGenerationGuardrail(
     geminiInlineFallback: false,
     message: `Large upload detected (~${summary.totalEstimatedTokens.toLocaleString()} tokens): multi-section synthesis will run cleanly, or narrow chapters to speed up generation.`,
   };
+}
+
+export interface BlueprintChainHealth {
+  longestChainLength: number;
+  isLongChain: boolean;
+  chainNodeIds: string[];
+}
+
+export function inspectBlueprintChainHealth(
+  tree: Pick<SkillTree, "nodes" | "edges">
+): BlueprintChainHealth {
+  const { length, chainNodeIds } = computeLongestLinearChain(tree);
+  return {
+    longestChainLength: length,
+    isLongChain: length > 8,
+    chainNodeIds,
+  };
+}
+
+const PRACTICE_OR_VARIANT_TITLE_RE =
+  /\b(?:leetcode|lc|problem|question|exercise|practice|example|solution|walkthrough|drill|quiz|homework|hw|case study|coding|implementation|q\d+|#\d+|part\s*[2-9]|part\s+[ivx]+)\b/i;
+
+function findLongChainsForBreaking(
+  tree: Pick<SkillTree, "nodes" | "edges">,
+  minLength = 6
+): string[][] {
+  const ids = new Set(tree.nodes.map((n) => n.id));
+  const parents = new Map<string, string[]>(tree.nodes.map((n) => [n.id, []]));
+  const children = new Map<string, string[]>(tree.nodes.map((n) => [n.id, []]));
+  const seen = new Set<string>();
+
+  const link = (source: string, target: string) => {
+    if (source === target || !ids.has(source) || !ids.has(target)) return;
+    const key = `${source}->${target}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    children.get(source)?.push(target);
+    parents.get(target)?.push(source);
+  };
+
+  for (const edge of tree.edges) link(edge.source, edge.target);
+  for (const node of tree.nodes) {
+    for (const p of node.prerequisites) link(p, node.id);
+  }
+
+  const assigned = new Set<string>();
+  const chains: string[][] = [];
+
+  for (const node of tree.nodes) {
+    if (assigned.has(node.id)) continue;
+    const out = children.get(node.id) ?? [];
+    if (out.length !== 1) continue;
+    const par = parents.get(node.id) ?? [];
+    const parChildren = par.length === 1 ? (children.get(par[0]) ?? []) : [];
+    if (par.length === 1 && parChildren.length === 1) continue;
+
+    const chain = [node.id];
+    const localVisited = new Set([node.id]);
+    let curr = node.id;
+    while (true) {
+      const nexts = children.get(curr) ?? [];
+      if (nexts.length !== 1) break;
+      const nextId = nexts[0];
+      if (assigned.has(nextId) || localVisited.has(nextId)) break;
+      if ((parents.get(nextId) ?? []).length !== 1) break;
+      chain.push(nextId);
+      localVisited.add(nextId);
+      curr = nextId;
+    }
+
+    if (chain.length >= minLength) {
+      for (const id of chain) assigned.add(id);
+      chains.push(chain);
+    }
+  }
+
+  return chains;
+}
+
+/**
+ * Re-parents consecutive practice/example/sequential nodes inside any unbranched
+ * linear chain (>= 6 nodes) into parallel sibling branches of 2-4 nodes off
+ * their nearest concept parent, turning long vertical/horizontal noodles into a
+ * balanced branching DAG while preserving DAG order and avoiding cycles.
+ */
+export function breakLinearChainsIntoParallelBranches(
+  tree: SkillTree,
+  minChainLength = 6
+): { tree: SkillTree; rewiredCount: number } {
+  const chains = findLongChainsForBreaking(tree, minChainLength);
+  if (chains.length === 0) {
+    return { tree, rewiredCount: 0 };
+  }
+
+  const nodeMap = new Map(tree.nodes.map((node) => [node.id, node]));
+  const nextPrereqs = new Map<string, string[]>(
+    tree.nodes.map((node) => [node.id, [...node.prerequisites]])
+  );
+  let rewiredCount = 0;
+
+  for (const chain of chains) {
+    // Re-parent interior segments between chain[0] and chain[last]:
+    // Keep anchor = chain[0], allow up to 3 parallel branches per anchor,
+    // advancing anchor to a concept node or milestone when sibling capacity fills.
+    let currentAnchor = chain[0];
+    let branchesOnAnchor: string[] = [];
+
+    for (let i = 1; i < chain.length; i += 1) {
+      const nodeId = chain[i];
+      const node = nodeMap.get(nodeId);
+      if (!node) continue;
+
+      const isFinalInChain = i === chain.length - 1;
+      const looksPractice = PRACTICE_OR_VARIANT_TITLE_RE.test(node.title);
+      const anchorFull = branchesOnAnchor.length >= 3;
+
+      if (isFinalInChain && branchesOnAnchor.length >= 2) {
+        // Converge active parallel branches into the tail/capstone node of the chain.
+        const mergeParents = branchesOnAnchor.slice(0, 3);
+        nextPrereqs.set(nodeId, mergeParents);
+        rewiredCount += 1;
+        currentAnchor = nodeId;
+        branchesOnAnchor = [];
+        continue;
+      }
+
+      if (!looksPractice && branchesOnAnchor.length >= 2) {
+        // New concept milestone: depends on up to 3 completed sibling branches,
+        // becoming the fresh foundation anchor for the next group.
+        nextPrereqs.set(nodeId, branchesOnAnchor.slice(0, 3));
+        rewiredCount += 1;
+        currentAnchor = nodeId;
+        branchesOnAnchor = [];
+        continue;
+      }
+
+      if (anchorFull) {
+        // Keep fanout <= 3–4 by rotating anchor to the first completed branch
+        // before attaching more sibling branches.
+        const nextAnchor = branchesOnAnchor[0];
+        nextPrereqs.set(nodeId, [nextAnchor]);
+        if (nextAnchor !== chain[i - 1]) rewiredCount += 1;
+        currentAnchor = nextAnchor;
+        branchesOnAnchor = [nodeId];
+        continue;
+      }
+
+      if (currentAnchor !== chain[i - 1]) {
+        nextPrereqs.set(nodeId, [currentAnchor]);
+        rewiredCount += 1;
+      } else {
+        nextPrereqs.set(nodeId, [currentAnchor]);
+      }
+      branchesOnAnchor.push(nodeId);
+    }
+  }
+
+  const updatedNodes = tree.nodes.map((node) => ({
+    ...node,
+    prerequisites: nextPrereqs.get(node.id) ?? node.prerequisites,
+  }));
+
+  const cleaned = pruneTreePrerequisites({
+    ...tree,
+    nodes: updatedNodes,
+  });
+  return { tree: cleaned, rewiredCount };
 }

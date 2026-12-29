@@ -20,15 +20,53 @@ import {
   PHASE_PALETTE_IDS,
   getPhasePaletteToken,
 } from "./phaseColors";
-import { assignDistinctPhaseColors } from "./blueprintHelpers";
+import {
+  assignDistinctPhaseColors,
+  breakLinearChainsIntoParallelBranches,
+} from "./blueprintHelpers";
+import { DEFAULT_MAX_PLAYLIST_VIDEOS } from "./youtubeExtractor";
 import {
   AI_PROVIDER_PRESETS,
+  AI_PROVIDER_REGISTRY,
   type AIProviderId,
   type AIProviderSettings,
+  isProviderConfigured,
   isVisionCapableModel,
   providerSupportsMultimodal,
   providerSupportsNativePdf,
+  resolveProviderBaseUrl,
 } from "./providers";
+import {
+  classifyProviderError,
+  classifyTimeoutError,
+  computeRetryDelayMs,
+  DEFAULT_INTER_PHASE_PACING_MS,
+  GenerationPausedError,
+  isPauseRequested,
+  MAX_TRANSIENT_RETRIES,
+  parseRetryDelaySeconds,
+  runInterruptibleCountdown,
+  throwIfPaused,
+  waitInterPhasePacing,
+  type ClassifiedProviderError,
+  type GenerationRuntimeContext,
+  type ProviderSelection,
+} from "./aiResilience";
+import {
+  getFirstIncompletePhaseIndex,
+  saveGenerationCheckpoint,
+  type CheckpointOutlinePhase,
+  type GenerationCheckpoint,
+} from "./generationCheckpoint";
+import { buildLocalPhaseOutline } from "./localTreeBuilder";
+
+export {
+  classifyProviderError,
+  computeRetryDelayMs,
+  GenerationPausedError,
+  parseRetryDelaySeconds,
+  type GenerationRuntimeContext,
+};
 import { renderPdfPagesToImages, isPdfSmallEnoughForInline } from "./pdfVision";
 import {
   generateTreeFromLargePdfIfNeeded,
@@ -341,7 +379,7 @@ export async function fetchYouTubePlaylistContext(
 
   try {
     const response = await fetch(
-      `/api/yt-playlist?list=${encodeURIComponent(playlistId)}${
+      `/api/yt-playlist?list=${encodeURIComponent(playlistId)}&limit=${DEFAULT_MAX_PLAYLIST_VIDEOS}${
         apiKey ? `&key=${encodeURIComponent(apiKey)}` : ""
       }`
     );
@@ -403,10 +441,24 @@ export async function fetchYouTubePlaylistContext(
 
   try {
     const collected: { videoId: string; title: string }[] = [];
+    const seenIds = new Set<string>();
     let channelTitle = "";
     let pageToken = "";
+    const isUnavailable = (t: string) => {
+      const n = t.trim().toLowerCase();
+      return (
+        n === "private video" ||
+        n === "deleted video" ||
+        n === "[private video]" ||
+        n === "[deleted video]"
+      );
+    };
 
-    for (let page = 0; page < 7; page += 1) {
+    for (
+      let page = 0;
+      page < 20 && collected.length < DEFAULT_MAX_PLAYLIST_VIDEOS;
+      page += 1
+    ) {
       const itemsResponse = await fetch(
         `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&maxResults=50&playlistId=${encodeURIComponent(
           playlistId
@@ -437,22 +489,24 @@ export async function fetchYouTubePlaylistContext(
       }
 
       for (const item of itemsData.items ?? []) {
+        if (collected.length >= DEFAULT_MAX_PLAYLIST_VIDEOS) break;
         const videoId =
           item.contentDetails?.videoId ??
           item.snippet?.resourceId?.videoId ??
           "";
-        if (!videoId) continue;
-        collected.push({
-          videoId,
-          title: item.snippet?.title?.trim() || "Untitled video",
-        });
+        const title = item.snippet?.title?.trim() || "Untitled video";
+        if (!videoId || isUnavailable(title) || seenIds.has(videoId)) {
+          continue;
+        }
+        seenIds.add(videoId);
+        collected.push({ videoId, title });
       }
 
       pageToken = itemsData.nextPageToken ?? "";
-      if (!pageToken || collected.length >= MAX_TREE_NODES) break;
+      if (!pageToken || collected.length >= DEFAULT_MAX_PLAYLIST_VIDEOS) break;
     }
 
-    const items = collected.slice(0, MAX_TREE_NODES);
+    const items = collected.slice(0, DEFAULT_MAX_PLAYLIST_VIDEOS);
     if (items.length === 0) {
       throw new Error("YouTube Data API returned no playlist videos.");
     }
@@ -603,7 +657,9 @@ Rules:
 - List ONLY direct immediate parents in prerequisites. Never repeat a root or grandparent id when a closer parent already implies it.
 - Keep 1-2 prerequisites per node. Use at most 3 only for the final capstone.
 - Keep at most 3 direct children per node. No node may fan out into 6-7 outgoing lines.
-- Build logical parallel branches when the topics allow it, then merge them into the capstone.
+- NEVER output a long straight linear chain of more than 4–5 sequential prerequisites (A → B → C → D → E → F...). Organize large courses and playlists into distinct topical Phase Zones.
+- Within each Phase Zone, create a real branching DAG: place core concept/theory lessons as foundation nodes, and branch practice problems, LeetCode questions, examples, or sub-variants in PARALLEL (2–4 sibling branches) off their parent concept node rather than chaining every single practice video end-to-end.
+- Connect Phase Zones through milestone/capstone nodes (or allow independent topic phases like Trees vs. Graphs to branch from shared foundations like Recursion/Arrays) so the skill tree forms a wide, balanced RPG map.
 - Every prerequisite relationship must also appear as an edge (source = prerequisite, target = dependent node).
 - Use realistic XP values that increase with difficulty, roughly 60 to 500.
 - Every node must use status "Locked", notes "", and links [].
@@ -796,13 +852,42 @@ interface OpenAICompatibleResponse {
   }[];
 }
 
+interface AnthropicResponse {
+  content?: Array<{
+    type?: string;
+    text?: string;
+  }>;
+}
+
+export function stripThinkingTags(raw: string): string {
+  // Strip <think>...</think> reasoning blocks emitted by reasoning models
+  // (Nemotron, Kimi, DeepSeek-R1, Qwen-Thinking) before extracting JSON.
+  let cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (/^\s*<think>/i.test(cleaned)) {
+    const firstJsonIdx = cleaned.search(/[[{]/);
+    if (firstJsonIdx !== -1) {
+      cleaned = cleaned.slice(firstJsonIdx).trim();
+    }
+  }
+  return cleaned;
+}
+
 function parseJsonResponse(raw: string): unknown {
-  const withoutFence = raw
-    .trim()
+  const withoutThink = stripThinkingTags(raw);
+  const withoutFence = withoutThink
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/```$/, "")
     .trim();
-  return JSON.parse(withoutFence);
+  try {
+    return JSON.parse(withoutFence);
+  } catch {
+    const firstBrace = withoutFence.indexOf("{");
+    const lastBrace = withoutFence.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(withoutFence.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error("Invalid JSON");
+  }
 }
 
 interface StructuredJsonRequest {
@@ -814,10 +899,145 @@ interface StructuredJsonRequest {
   temperature?: number;
 }
 
+class ProviderHttpError extends Error {
+  classified: ClassifiedProviderError;
+  constructor(classified: ClassifiedProviderError) {
+    super(classified.userMessage);
+    this.name = "ProviderHttpError";
+    this.classified = classified;
+  }
+}
+
+export function formatCompactPlaylistLine(video: {
+  index: number;
+  title: string;
+  durationSeconds?: number;
+  durationSec?: number;
+}): string {
+  const cleanTitle = video.title.replace(/\|/g, "-").replace(/\s+/g, " ").trim();
+  const dur = video.durationSeconds ?? video.durationSec ?? 0;
+  const minLabel = dur > 0 ? `${Math.max(1, Math.round(dur / 60))}m` : "0m";
+  return `${video.index}|${cleanTitle}|${minLabel}`;
+}
+
+export function formatUltraMinimalOutlineLine(video: {
+  index: number;
+  title: string;
+}): string {
+  const cleaned = video.title
+    .replace(/\|/g, "-")
+    .replace(/\s*\([^)]*(?:official|full course|hindi|english|playlist)[^)]*\)\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const shortTitle =
+    cleaned.length > 55 ? `${cleaned.slice(0, 52).trimEnd()}...` : cleaned;
+  return `${video.index}|${shortTitle}`;
+}
+
+export function compressPlaylistVideosForPrompt(videos: PlaylistVideo[]): string {
+  return videos.map((v) => formatCompactPlaylistLine(v)).join("\n");
+}
+
+export function estimateCompressedPlaylistTokens(
+  videos: Array<{
+    index?: number;
+    title: string;
+    durationSeconds?: number;
+    durationSec?: number;
+  }>
+): number {
+  if (videos.length === 0) return 0;
+  const text = videos
+    .map((v, i) =>
+      formatCompactPlaylistLine({
+        index: v.index ?? i + 1,
+        title: v.title,
+        durationSeconds: v.durationSeconds,
+        durationSec: v.durationSec,
+      })
+    )
+    .join("\n");
+  return Math.ceil(text.length / 4);
+}
+
+/**
+ * Hydrate compact `"v": [42]` video index references locally into full
+ * YouTube URLs, IDs, titles, and durations right after parsing AI JSON.
+ */
+export function hydrateCompactSkillPayload(
+  rawParsed: unknown,
+  videosByIndex: Map<number, PlaylistVideo>
+): unknown {
+  if (!isRecord(rawParsed) || !Array.isArray(rawParsed.nodes)) {
+    return rawParsed;
+  }
+
+  const nextNodes = rawParsed.nodes.map((rawNode) => {
+    if (!isRecord(rawNode)) return rawNode;
+    const rawRefs = Array.isArray(rawNode.v)
+      ? rawNode.v
+      : typeof rawNode.v === "number"
+        ? [rawNode.v]
+        : [];
+    const indices = rawRefs
+      .map((val) => Number(val))
+      .filter((n) => Number.isInteger(n) && videosByIndex.has(n));
+
+    if (indices.length === 0) return rawNode;
+
+    const primary = videosByIndex.get(indices[0])!;
+    const primaryUrl = `https://www.youtube.com/watch?v=${primary.videoId}`;
+    const extraLinks = indices
+      .slice(1)
+      .map((idx) => videosByIndex.get(idx))
+      .filter((vid): vid is PlaylistVideo => Boolean(vid))
+      .map((vid) => ({
+        label: vid.title,
+        url: `https://www.youtube.com/watch?v=${vid.videoId}`,
+      }));
+
+    const cloned: Record<string, unknown> = { ...rawNode };
+    delete cloned.v;
+
+    if (typeof cloned.videoId !== "string" || !cloned.videoId.trim()) {
+      cloned.videoId = primary.videoId;
+    }
+    if (typeof cloned.videoUrl !== "string" || !cloned.videoUrl.trim()) {
+      cloned.videoUrl = primaryUrl;
+    }
+    if (typeof cloned.videoTitle !== "string" || !cloned.videoTitle.trim()) {
+      cloned.videoTitle = primary.title;
+    }
+    if (typeof cloned.resourceUrl !== "string" || !cloned.resourceUrl.trim()) {
+      cloned.resourceUrl = primaryUrl;
+    }
+    if (typeof cloned.videoStartSec !== "number") {
+      cloned.videoStartSec = 0;
+    }
+    if (
+      typeof cloned.videoEndSec !== "number" &&
+      primary.durationSeconds > 0
+    ) {
+      cloned.videoEndSec = primary.durationSeconds;
+    }
+    if (extraLinks.length > 0) {
+      const existingLinks = Array.isArray(cloned.links) ? cloned.links : [];
+      cloned.links = [...existingLinks, ...extraLinks];
+    }
+    return cloned;
+  });
+
+  return {
+    ...rawParsed,
+    nodes: nextNodes,
+  };
+}
+
 async function requestGeminiJson(
   request: StructuredJsonRequest,
   settings: AIProviderSettings,
-  model: string
+  model: string,
+  signal?: AbortSignal
 ): Promise<unknown> {
   const apiKey = settings.apiKey.trim();
   if (!apiKey) {
@@ -837,6 +1057,7 @@ async function requestGeminiJson(
     fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal,
       body: JSON.stringify({
         systemInstruction: {
           parts: [{ text: request.systemPrompt }],
@@ -884,16 +1105,26 @@ Native YouTube video input was unavailable. Use the title and channel metadata a
     if (/maxOutputTokens|max_output_tokens|output.?tokens?/i.test(detail)) {
       response = await send(activeParts, false, 8192);
     } else {
-      throw new Error(
-        `Gemini request failed (400). ${detail.slice(0, 240) || "Check your API key."}`
+      throw new ProviderHttpError(
+        classifyProviderError(
+          400,
+          detail,
+          "Gemini",
+          response.headers?.get("Retry-After")
+        )
       );
     }
   }
 
   if (!response.ok) {
-    const detail = (await response.text()).slice(0, 240);
-    throw new Error(
-      `Gemini request failed (${response.status}). ${detail || "Check your API key."}`
+    const detail = await response.text();
+    throw new ProviderHttpError(
+      classifyProviderError(
+        response.status,
+        detail,
+        "Gemini",
+        response.headers?.get("Retry-After")
+      )
     );
   }
 
@@ -914,100 +1145,117 @@ Native YouTube video input was unavailable. Use the title and channel metadata a
   }
 }
 
-async function requestOpenAICompatibleJson(
+function formatProviderNetworkError(
   providerId: AIProviderId,
+  providerLabel: string,
+  err: unknown
+): Error {
+  const preset = AI_PROVIDER_REGISTRY[providerId];
+  const isNetworkBlock =
+    err instanceof TypeError ||
+    (err instanceof Error && /failed to fetch|network|cors/i.test(err.message));
+  if (isNetworkBlock && preset.browserCorsMode === "proxy-recommended") {
+    return new Error(
+      `${providerLabel} blocked the direct browser request (CORS). In local dev (npm run dev) it routes through /api/nvidia-nim; on static builds, enter a custom CORS proxy URL in AI Settings or switch to a direct-CORS provider (Gemini, OpenRouter, Groq, or Cerebras).`
+    );
+  }
+  if (isNetworkBlock) {
+    return new Error(
+      `Could not reach ${providerLabel} (${
+        err instanceof Error ? err.message : "network or CORS error"
+      }). Check your internet connection, Base URL, or CORS proxy.`
+    );
+  }
+  return err instanceof Error ? err : new Error(`${providerLabel} request failed.`);
+}
+
+async function requestAnthropicJson(
   settings: AIProviderSettings,
-  request: StructuredJsonRequest
+  request: StructuredJsonRequest,
+  signal?: AbortSignal
 ): Promise<unknown> {
-  const preset = AI_PROVIDER_PRESETS[providerId];
+  const preset = AI_PROVIDER_REGISTRY.anthropic;
   const apiKey = settings.apiKey.trim();
-  if (preset.requiresApiKey && !apiKey) {
+  if (!apiKey) {
     throw new Error(`${preset.label} API key is missing in Settings.`);
   }
 
-  const baseUrl = (settings.baseUrl || preset.baseUrl).replace(/\/+$/, "");
-  if (!baseUrl) {
-    throw new Error(
-      "Set a Base URL for the Custom provider (for example http://localhost:11434/v1)."
-    );
-  }
-
+  const baseUrl =
+    resolveProviderBaseUrl("anthropic", settings) || preset.defaultBaseUrl;
   const model = settings.model.trim() || preset.defaultModel;
-  if (!model) {
-    throw new Error("Set a model name for the Custom provider in Settings.");
+  const requestedMaxTokens = Math.min(32768, request.maxOutputTokens ?? 4096);
+
+  const contentBlocks: Array<Record<string, unknown>> = [
+    { type: "text", text: request.userText },
+  ];
+  for (const img of request.userImageParts ?? []) {
+    const match = img.image_url.url.match(/^data:([^;]+);base64,(.+)$/i);
+    if (match) {
+      contentBlocks.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: match[1],
+          data: match[2],
+        },
+      });
+    }
   }
 
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  if (providerId === "openrouter") headers["X-Title"] = "LoreTree";
-
-  const requestedMaxTokens = Math.min(
-    32768,
-    request.maxOutputTokens ?? 4096
-  );
-
-  const userContent: string | Array<{ type: string; text?: string; image_url?: { url: string } }> =
-    request.userImageParts?.length
-      ? [{ type: "text", text: request.userText }, ...request.userImageParts]
-      : request.userText;
-
-  const body: Record<string, unknown> = {
-    model,
-    messages: [
-      { role: "system", content: request.systemPrompt },
-      { role: "user", content: userContent },
-    ],
-    temperature: request.temperature ?? 0.7,
-    max_tokens: requestedMaxTokens,
-    response_format: { type: "json_object" },
-  };
-
-  const send = (payload: Record<string, unknown>) =>
-    fetch(`${baseUrl}/chat/completions`, {
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/messages`, {
       method: "POST",
-      headers,
-      body: JSON.stringify(payload),
+      headers: {
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      signal,
+      body: JSON.stringify({
+        model,
+        max_tokens: requestedMaxTokens,
+        temperature: request.temperature ?? 0.7,
+        system: request.systemPrompt,
+        messages: [
+          {
+            role: "user",
+            content:
+              contentBlocks.length === 1 ? request.userText : contentBlocks,
+          },
+        ],
+      }),
     });
-
-  let response = await send(body);
-
-  if (response.status === 400) {
-    const detail = await response.text();
-    let adjusted = { ...body };
-    let retried = false;
-
-    if (/response_format/i.test(detail)) {
-      delete adjusted.response_format;
-      retried = true;
-    }
+  } catch (err) {
     if (
-      requestedMaxTokens > 8192 &&
-      /max_tokens|max_completion_tokens|token/i.test(detail)
+      (err instanceof DOMException && err.name === "AbortError") ||
+      (err instanceof Error && err.name === "AbortError")
     ) {
-      adjusted = { ...adjusted, max_tokens: 8192 };
-      retried = true;
+      throw err;
     }
-
-    if (retried) {
-      response = await send(adjusted);
-    } else {
-      throw new Error(
-        `${preset.label} request failed (400). ${detail.slice(0, 240)}`
-      );
-    }
+    throw formatProviderNetworkError("anthropic", preset.label, err);
   }
 
   if (!response.ok) {
-    const detail = (await response.text()).slice(0, 240);
-    throw new Error(
-      `${preset.label} request failed (${response.status}). ${detail || "Check your provider settings."}`
+    const detail = await response.text();
+    throw new ProviderHttpError(
+      classifyProviderError(
+        response.status,
+        detail,
+        preset.label,
+        response.headers?.get("Retry-After")
+      )
     );
   }
 
-  const data = (await response.json()) as OpenAICompatibleResponse;
-  const raw = data.choices?.[0]?.message?.content?.trim();
+  const data = (await response.json()) as AnthropicResponse;
+  const raw = (data.content ?? [])
+    .filter((block) => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text ?? "")
+    .join("")
+    .trim();
+
   if (!raw) {
     throw new Error(`${preset.label} returned an empty response. Try again.`);
   }
@@ -1019,18 +1267,909 @@ async function requestOpenAICompatibleJson(
   }
 }
 
-export async function requestStructuredJson(
-  request: StructuredJsonRequest
-): Promise<unknown> {
-  const { id, settings } = getActiveProvider();
-  const preset = AI_PROVIDER_PRESETS[id];
-  const model = settings.model.trim() || preset.defaultModel;
+export const NVIDIA_FIRST_BYTE_TIMEOUT_MS = 35_000;
+export const NVIDIA_IDLE_CHUNK_TIMEOUT_MS = 45_000;
 
-  if (id === "gemini") {
-    return requestGeminiJson(request, settings, model);
+function isNvidiaStreamingProvider(providerId: AIProviderId): boolean {
+  return providerId === "nvidia";
+}
+
+function assertNonHtmlProviderResponse(
+  response: Response,
+  providerId: AIProviderId,
+  providerLabel: string,
+  baseUrl: string
+): void {
+  const contentType = response.headers?.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("text/html")) {
+    if (providerId === "nvidia" || baseUrl.startsWith("/api/nvidia-nim")) {
+      throw new Error(
+        "NVIDIA dev proxy not active — restart `npm run dev` locally or set a CORS Proxy URL in AI Settings."
+      );
+    }
+    throw new Error(
+      `${providerLabel} returned an HTML page instead of API JSON. Check your Base URL or CORS proxy setting.`
+    );
+  }
+}
+
+async function readNvidiaSseContent(
+  response: Response,
+  idleTimeoutMs: number,
+  parentSignal: AbortSignal | undefined,
+  onTimeout: () => void
+): Promise<string> {
+  if (!response.body) {
+    const rawText = await response.text();
+    return extractTextFromSseOrJson(rawText);
   }
 
-  return requestOpenAICompatibleJson(id, settings, request);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let sseBuffer = "";
+  let accumulatedContent = "";
+  let rawFallbackText = "";
+  let sawSseDataLine = false;
+
+  while (true) {
+    if (parentSignal?.aborted) {
+      await reader.cancel().catch(() => {});
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const readResult = await new Promise<ReadableStreamReadResult<Uint8Array>>(
+      (resolve, reject) => {
+        const onAbort = () => {
+          if (idleTimer) clearTimeout(idleTimer);
+          void reader.cancel().catch(() => {});
+          reject(new DOMException("Aborted", "AbortError"));
+        };
+        parentSignal?.addEventListener("abort", onAbort, { once: true });
+
+        idleTimer = setTimeout(() => {
+          onTimeout();
+          void reader.cancel().catch(() => {});
+          reject(new DOMException("Stream idle timeout", "AbortError"));
+        }, idleTimeoutMs);
+
+        reader
+          .read()
+          .then((res) => {
+            if (idleTimer) clearTimeout(idleTimer);
+            parentSignal?.removeEventListener("abort", onAbort);
+            resolve(res);
+          })
+          .catch((err) => {
+            if (idleTimer) clearTimeout(idleTimer);
+            parentSignal?.removeEventListener("abort", onAbort);
+            reject(err);
+          });
+      }
+    );
+
+    if (readResult.done) break;
+    const chunkText = decoder.decode(readResult.value, { stream: true });
+    rawFallbackText += chunkText;
+    sseBuffer += chunkText;
+
+    const lines = sseBuffer.split(/\r?\n/);
+    sseBuffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith("data:")) continue;
+      sawSseDataLine = true;
+      const payloadStr = trimmed.slice(5).trim();
+      if (!payloadStr || payloadStr === "[DONE]") continue;
+      try {
+        const parsedChunk = JSON.parse(payloadStr) as {
+          choices?: Array<{
+            delta?: { content?: string | null; reasoning_content?: string | null };
+            message?: { content?: string | null };
+          }>;
+        };
+        const choice = parsedChunk.choices?.[0];
+        const deltaContent = choice?.delta?.content;
+        if (typeof deltaContent === "string" && deltaContent.length > 0) {
+          accumulatedContent += deltaContent;
+        } else if (typeof choice?.message?.content === "string") {
+          accumulatedContent += choice.message.content;
+        }
+      } catch {
+        // Ignore partial or heartbeat SSE JSON lines cleanly.
+      }
+    }
+  }
+
+  const trailing = decoder.decode();
+  if (trailing) {
+    rawFallbackText += trailing;
+    sseBuffer += trailing;
+  }
+  for (const line of sseBuffer.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    sawSseDataLine = true;
+    const payloadStr = trimmed.slice(5).trim();
+    if (!payloadStr || payloadStr === "[DONE]") continue;
+    try {
+      const parsedChunk = JSON.parse(payloadStr) as {
+        choices?: Array<{
+          delta?: { content?: string | null };
+          message?: { content?: string | null };
+        }>;
+      };
+      const choice = parsedChunk.choices?.[0];
+      if (typeof choice?.delta?.content === "string") {
+        accumulatedContent += choice.delta.content;
+      } else if (typeof choice?.message?.content === "string") {
+        accumulatedContent += choice.message.content;
+      }
+    } catch {
+      // Ignore trailing non-JSON SSE fragment.
+    }
+  }
+
+  if (sawSseDataLine) {
+    return accumulatedContent.trim();
+  }
+  return extractTextFromSseOrJson(rawFallbackText);
+}
+
+function extractTextFromSseOrJson(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("data:")) {
+    let out = "";
+    for (const line of trimmed.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t.startsWith("data:")) continue;
+      const body = t.slice(5).trim();
+      if (!body || body === "[DONE]") continue;
+      try {
+        const chunk = JSON.parse(body) as {
+          choices?: Array<{
+            delta?: { content?: string | null };
+            message?: { content?: string | null };
+          }>;
+        };
+        const c = chunk.choices?.[0];
+        if (typeof c?.delta?.content === "string") out += c.delta.content;
+        else if (typeof c?.message?.content === "string") out += c.message.content;
+      } catch {
+        // Ignore malformed line
+      }
+    }
+    if (out.trim()) return out.trim();
+  }
+  try {
+    const data = JSON.parse(trimmed) as OpenAICompatibleResponse;
+    return data.choices?.[0]?.message?.content?.trim() ?? "";
+  } catch {
+    return trimmed;
+  }
+}
+
+async function requestOpenAICompatibleJson(
+  providerId: AIProviderId,
+  settings: AIProviderSettings,
+  request: StructuredJsonRequest,
+  runtimeCtx?: GenerationRuntimeContext
+): Promise<unknown> {
+  const signal = runtimeCtx?.signal;
+  const preset = AI_PROVIDER_REGISTRY[providerId];
+  const apiKey = settings.apiKey.trim();
+  if (preset.apiKeyRequired && !apiKey) {
+    throw new Error(`${preset.label} API key is missing in Settings.`);
+  }
+
+  const baseUrl = resolveProviderBaseUrl(providerId, settings);
+  if (!baseUrl) {
+    throw new Error(
+      `Set a Base URL for ${preset.label} (for example http://localhost:11434/v1).`
+    );
+  }
+
+  const model = settings.model.trim() || preset.defaultModel;
+  if (!model) {
+    throw new Error(`Set a model name for ${preset.label} in Settings.`);
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  // For Ollama / Local or key-optional endpoints, omit Authorization when empty.
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (providerId === "openrouter") headers["X-Title"] = "LoreTree";
+
+  const requestedMaxTokens = Math.min(
+    32768,
+    request.maxOutputTokens ?? 4096
+  );
+  const useStreaming = isNvidiaStreamingProvider(providerId);
+  const firstByteTimeoutMs =
+    runtimeCtx?.firstByteTimeoutMs ?? NVIDIA_FIRST_BYTE_TIMEOUT_MS;
+  const idleChunkTimeoutMs =
+    runtimeCtx?.idleChunkTimeoutMs ?? NVIDIA_IDLE_CHUNK_TIMEOUT_MS;
+
+  const userContent:
+    | string
+    | Array<{ type: string; text?: string; image_url?: { url: string } }> =
+    request.userImageParts?.length
+      ? [{ type: "text", text: request.userText }, ...request.userImageParts]
+      : request.userText;
+
+  // Model-safe parameter hygiene:
+  // - Cerebras rejects `n > 1` or combined `tools` + `response_format`.
+  // - NVIDIA NIM uses SSE `stream: true`; never inject `enable_thinking: false`
+  //   on `deepseek-v4` models or unsupported `reasoning_budget`/`reasoning_effort` flags.
+  const messages = [
+    { role: "system", content: request.systemPrompt },
+    { role: "user", content: userContent },
+  ];
+  const minimalOpenAIPayload: Record<string, unknown> = {
+    model,
+    messages,
+    temperature: request.temperature ?? 0.7,
+    max_tokens: requestedMaxTokens,
+    ...(useStreaming ? { stream: true } : {}),
+  };
+  const body: Record<string, unknown> = {
+    ...minimalOpenAIPayload,
+    ...(providerId === "cerebras" || providerId === "nvidia"
+      ? {}
+      : { response_format: { type: "json_object" } }),
+  };
+
+  const timeoutState: {
+    hit: { phase: "first-byte" | "idle-chunk"; timeoutSec: number } | null;
+  } = { hit: null };
+
+  const send = async (payload: Record<string, unknown>): Promise<Response> => {
+    const attemptController = new AbortController();
+    const onParentAbort = () => attemptController.abort();
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+
+    let firstByteTimer: ReturnType<typeof setTimeout> | null = null;
+    if (useStreaming) {
+      firstByteTimer = setTimeout(() => {
+        timeoutState.hit = {
+          phase: "first-byte",
+          timeoutSec: Math.max(1, Math.round(firstByteTimeoutMs / 1000)),
+        };
+        attemptController.abort();
+      }, firstByteTimeoutMs);
+    }
+
+    try {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers,
+        signal: attemptController.signal,
+        body: JSON.stringify(payload),
+      });
+      if (firstByteTimer) clearTimeout(firstByteTimer);
+      signal?.removeEventListener("abort", onParentAbort);
+      return res;
+    } catch (err) {
+      if (firstByteTimer) clearTimeout(firstByteTimer);
+      signal?.removeEventListener("abort", onParentAbort);
+      if (timeoutState.hit) {
+        throw new ProviderHttpError(
+          classifyTimeoutError(
+            preset.label,
+            timeoutState.hit.phase,
+            timeoutState.hit.timeoutSec
+          )
+        );
+      }
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError")
+      ) {
+        throw err;
+      }
+      throw formatProviderNetworkError(providerId, preset.label, err);
+    }
+  };
+
+  let response = await send(body);
+  assertNonHtmlProviderResponse(response, providerId, preset.label, baseUrl);
+
+  if (response.status === 400) {
+    const detail = await response.text();
+    let adjusted = { ...body };
+    let retried = false;
+
+    if (
+      /chat_template_kwargs|reasoning|enable_thinking|extra_body/i.test(detail)
+    ) {
+      adjusted = {
+        ...minimalOpenAIPayload,
+        ...(requestedMaxTokens > 8192 ? { max_tokens: 8192 } : {}),
+      };
+      retried = true;
+    } else if (/response_format/i.test(detail) && "response_format" in adjusted) {
+      delete adjusted.response_format;
+      retried = true;
+    } else if (
+      requestedMaxTokens > 8192 &&
+      /max_tokens|max_completion_tokens|token/i.test(detail)
+    ) {
+      adjusted = { ...adjusted, max_tokens: 8192 };
+      retried = true;
+    }
+
+    if (retried) {
+      timeoutState.hit = null;
+      response = await send(adjusted);
+      assertNonHtmlProviderResponse(response, providerId, preset.label, baseUrl);
+    } else {
+      throw new ProviderHttpError(
+        classifyProviderError(
+          400,
+          detail,
+          preset.label,
+          response.headers?.get("Retry-After")
+        )
+      );
+    }
+  }
+
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new ProviderHttpError(
+      classifyProviderError(
+        response.status,
+        detail,
+        preset.label,
+        response.headers?.get("Retry-After")
+      )
+    );
+  }
+
+  let raw: string;
+  const okContentType =
+    response.headers?.get("content-type")?.toLowerCase() ?? "";
+  if (useStreaming || okContentType.includes("text/event-stream")) {
+    try {
+      raw = await readNvidiaSseContent(
+        response,
+        idleChunkTimeoutMs,
+        signal,
+        () => {
+          timeoutState.hit = {
+            phase: "idle-chunk",
+            timeoutSec: Math.max(1, Math.round(idleChunkTimeoutMs / 1000)),
+          };
+        }
+      );
+    } catch (err) {
+      if (timeoutState.hit) {
+        throw new ProviderHttpError(
+          classifyTimeoutError(
+            preset.label,
+            timeoutState.hit.phase,
+            timeoutState.hit.timeoutSec
+          )
+        );
+      }
+      throw err;
+    }
+  } else {
+    const data = (await response.json()) as OpenAICompatibleResponse;
+    raw = data.choices?.[0]?.message?.content?.trim() ?? "";
+  }
+
+  if (!raw) {
+    throw new Error(`${preset.label} returned an empty response. Try again.`);
+  }
+
+  try {
+    return parseJsonResponse(raw);
+  } catch {
+    throw new Error(`${preset.label} returned invalid JSON. Try again.`);
+  }
+}
+
+export async function fetchProviderModels(
+  providerId: AIProviderId,
+  settings: AIProviderSettings,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const preset = AI_PROVIDER_REGISTRY[providerId];
+  if (!preset.supportsLiveModelFetch) {
+    return preset.presetModels.map((m) => m.id);
+  }
+
+  const apiKey = settings.apiKey.trim();
+  if (preset.apiKeyRequired && !apiKey) {
+    throw new Error(`Enter your ${preset.label} API key first to fetch models.`);
+  }
+
+  const baseUrl = resolveProviderBaseUrl(providerId, settings);
+  if (!baseUrl) {
+    throw new Error(`Set a Base URL for ${preset.label} before fetching models.`);
+  }
+
+  const headers: Record<string, string> = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (providerId === "openrouter") headers["X-Title"] = "LoreTree";
+
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/models`, {
+      method: "GET",
+      headers,
+      signal,
+    });
+  } catch (err) {
+    throw formatProviderNetworkError(providerId, preset.label, err);
+  }
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    if (response.status === 401) {
+      throw new Error(`401 Invalid API Key for ${preset.label}.`);
+    }
+    if (response.status === 403 && providerId === "nvidia") {
+      throw new Error(
+        "403 Missing Public API permission (check build.nvidia.com org settings)."
+      );
+    }
+    throw new Error(
+      `${preset.label} model list failed (${response.status}). ${detail.slice(0, 160)}`
+    );
+  }
+
+  const data = (await response.json()) as {
+    data?: Array<{ id?: string }>;
+    models?: Array<{ id?: string; name?: string }>;
+  };
+
+  const rawList = Array.isArray(data.data)
+    ? data.data.map((m) => m.id)
+    : Array.isArray(data.models)
+      ? data.models.map((m) => m.id ?? m.name)
+      : [];
+
+  const unique = Array.from(
+    new Set(
+      rawList
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        .map((id) => id.trim())
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  return unique;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+  label: string;
+  detail?: string;
+}
+
+export async function testProviderConnection(
+  providerId: AIProviderId,
+  settings: AIProviderSettings
+): Promise<ConnectionTestResult> {
+  const preset = AI_PROVIDER_REGISTRY[providerId];
+  const apiKey = settings.apiKey.trim();
+  const model = settings.model.trim() || preset.defaultModel;
+
+  if (preset.apiKeyRequired && !apiKey) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      label: `${preset.label} API key required`,
+    };
+  }
+
+  const baseUrl = resolveProviderBaseUrl(providerId, settings);
+  if (!baseUrl || !model) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      label: "Base URL and Model required",
+    };
+  }
+
+  const startedAt =
+    typeof performance !== "undefined" ? performance.now() : Date.now();
+  const elapsed = () =>
+    Math.max(
+      1,
+      Math.round(
+        (typeof performance !== "undefined" ? performance.now() : Date.now()) -
+          startedAt
+      )
+    );
+
+  let testTimedOut = false;
+  const controller = new AbortController();
+  const timeoutMs = 15_000;
+  const timer = setTimeout(() => {
+    testTimedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const timeoutDiagnostic =
+    providerId === "nvidia"
+      ? "504 / Timeout — NVIDIA hosted model degraded or timing out; try meta/llama-3.1-8b-instruct or switch to Gemini / Groq / Cerebras / OpenRouter"
+      : `504 / Timeout — ${preset.label} did not respond within 15s`;
+
+  try {
+    let response: Response;
+    if (preset.protocol === "gemini") {
+      const endpoint = getGeminiEndpoint(model);
+      response = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Reply with OK." }] }],
+          generationConfig: { maxOutputTokens: 8, temperature: 0 },
+        }),
+      });
+    } else if (preset.protocol === "anthropic") {
+      response = await fetch(`${baseUrl}/messages`, {
+        method: "POST",
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          max_tokens: 8,
+          temperature: 0,
+          messages: [{ role: "user", content: "Reply with OK." }],
+        }),
+      });
+    } else {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      if (providerId === "openrouter") headers["X-Title"] = "LoreTree";
+      const useStreamPing = isNvidiaStreamingProvider(providerId);
+      response = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "Reply with OK." }],
+          max_tokens: 8,
+          temperature: 0,
+          ...(useStreamPing ? { stream: true } : {}),
+        }),
+      });
+    }
+
+    const contentType =
+      response.headers?.get("content-type")?.toLowerCase() ?? "";
+    if (contentType.includes("text/html")) {
+      clearTimeout(timer);
+      return {
+        ok: false,
+        latencyMs: elapsed(),
+        label:
+          providerId === "nvidia" || baseUrl.startsWith("/api/nvidia-nim")
+            ? "NVIDIA dev proxy inactive (restart npm run dev or set CORS proxy)"
+            : "Proxy / Base URL returned HTML instead of API JSON",
+      };
+    }
+
+    if (response.ok) {
+      if (
+        isNvidiaStreamingProvider(providerId) &&
+        (contentType.includes("text/event-stream") || response.body)
+      ) {
+        try {
+          await readNvidiaSseContent(
+            response,
+            timeoutMs,
+            controller.signal,
+            () => {
+              testTimedOut = true;
+            }
+          );
+        } catch (streamErr) {
+          clearTimeout(timer);
+          if (testTimedOut) {
+            return {
+              ok: false,
+              status: 504,
+              latencyMs: elapsed(),
+              label: timeoutDiagnostic,
+            };
+          }
+          throw streamErr;
+        }
+      }
+      clearTimeout(timer);
+      const latencyMs = elapsed();
+      return {
+        ok: true,
+        status: response.status,
+        latencyMs,
+        label: `Connected (${latencyMs}ms)`,
+      };
+    }
+
+    clearTimeout(timer);
+    const latencyMs = elapsed();
+    const detail = (await response.text().catch(() => "")).slice(0, 200);
+    if (response.status === 401) {
+      return {
+        ok: false,
+        status: 401,
+        latencyMs,
+        label: "401 Invalid API Key",
+        detail,
+      };
+    }
+    if (response.status === 403) {
+      return {
+        ok: false,
+        status: 403,
+        latencyMs,
+        label:
+          providerId === "nvidia"
+            ? "403 Missing Public API permission — check Public API Endpoints entitlement on build.nvidia.com"
+            : "403 Access Forbidden",
+        detail,
+      };
+    }
+    if (response.status === 504) {
+      return {
+        ok: false,
+        status: 504,
+        latencyMs,
+        label: timeoutDiagnostic,
+        detail,
+      };
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 500) {
+      return {
+        ok: false,
+        status: response.status,
+        latencyMs,
+        label: `${preset.label} ${
+          response.status === 503
+            ? "overloaded (503)"
+            : response.status === 502
+              ? "bad gateway (502)"
+              : "server error (500)"
+        }`,
+        detail,
+      };
+    }
+    if (response.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        latencyMs,
+        label: "429 Quota/Rate Limit",
+        detail,
+      };
+    }
+    if (response.status === 402) {
+      return {
+        ok: false,
+        status: 402,
+        latencyMs,
+        label: "402 Credits Depleted",
+        detail,
+      };
+    }
+    return {
+      ok: false,
+      status: response.status,
+      latencyMs,
+      label: `HTTP ${response.status} Error`,
+      detail,
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    const latencyMs = elapsed();
+    if (testTimedOut) {
+      return {
+        ok: false,
+        status: 504,
+        latencyMs,
+        label: timeoutDiagnostic,
+      };
+    }
+    const isCorsOrNetwork =
+      err instanceof TypeError ||
+      (err instanceof Error && /failed to fetch|network|cors/i.test(err.message));
+    return {
+      ok: false,
+      latencyMs,
+      label: isCorsOrNetwork
+        ? "CORS Blocked (proxy needed)"
+        : err instanceof Error
+          ? err.message
+          : "Connection failed",
+    };
+  }
+}
+
+export async function requestStructuredJson(
+  request: StructuredJsonRequest,
+  runtimeCtx?: GenerationRuntimeContext,
+  phaseHint?: string
+): Promise<unknown> {
+  let activeSelection: ProviderSelection =
+    runtimeCtx?.activeProvider ?? getActiveProvider();
+
+  const tryFailover = (status: number, summaryReason: string): boolean => {
+    const fb = runtimeCtx?.fallbackProvider;
+    if (
+      !runtimeCtx ||
+      !fb ||
+      !isProviderConfigured(fb.id, fb.settings)
+    ) {
+      return false;
+    }
+    const fromId = activeSelection.id;
+    const fromLabel = AI_PROVIDER_PRESETS[fromId].label;
+    const toLabel = AI_PROVIDER_PRESETS[fb.id].label;
+    const toModel =
+      fb.settings.model.trim() || AI_PROVIDER_PRESETS[fb.id].defaultModel;
+
+    runtimeCtx.activeProvider = fb;
+    runtimeCtx.fallbackProvider = null;
+    activeSelection = fb;
+
+    const note = `${fromLabel} busy (${status}) — seamlessly continuing ${
+      phaseHint || "remaining work"
+    } via ${toLabel}...`;
+    runtimeCtx.onStatus?.(note);
+    runtimeCtx.onProviderSwitched?.({
+      fromId,
+      toId: fb.id,
+      toModel,
+      reason: summaryReason,
+    });
+    return true;
+  };
+
+  while (true) {
+    const preset = AI_PROVIDER_PRESETS[activeSelection.id];
+    const model = activeSelection.settings.model.trim() || preset.defaultModel;
+    let attempt = 0;
+
+    while (true) {
+      throwIfPaused(runtimeCtx, true);
+
+      try {
+        if (preset.protocol === "gemini") {
+          return await requestGeminiJson(
+            request,
+            activeSelection.settings,
+            model,
+            runtimeCtx?.signal
+          );
+        }
+        if (preset.protocol === "anthropic") {
+          return await requestAnthropicJson(
+            activeSelection.settings,
+            request,
+            runtimeCtx?.signal
+          );
+        }
+        return await requestOpenAICompatibleJson(
+          activeSelection.id,
+          activeSelection.settings,
+          request,
+          runtimeCtx
+        );
+      } catch (err) {
+        if (
+          isPauseRequested(runtimeCtx) ||
+          (err instanceof DOMException && err.name === "AbortError") ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          throw new GenerationPausedError(
+            "Generation paused. Your completed progress is saved — resume anytime.",
+            {
+              reason: "user-paused",
+              checkpointSaved: true,
+              providerId: activeSelection.id,
+            }
+          );
+        }
+
+        if (err instanceof GenerationPausedError) {
+          throw err;
+        }
+
+        if (err instanceof ProviderHttpError) {
+          const { classified } = err;
+          if (classified.kind === "daily_quota") {
+            if (tryFailover(classified.status, classified.userMessage)) {
+              break; // Switch to fallback provider outer loop cleanly.
+            }
+            throw new GenerationPausedError(classified.userMessage, {
+              reason: "daily-quota",
+              checkpointSaved: true,
+              providerId: activeSelection.id,
+              status: classified.status,
+            });
+          }
+
+          if (
+            classified.kind === "transient_rate_or_demand" ||
+            classified.kind === "gateway_timeout"
+          ) {
+            if (runtimeCtx) runtimeCtx.hadRateLimitWarning = true;
+            const maxRetries = classified.maxRetries ?? MAX_TRANSIENT_RETRIES;
+            const scheduleSec =
+              runtimeCtx?.backoffScheduleSec ?? classified.retryScheduleSec;
+            const minServerDelaySec =
+              classified.kind === "gateway_timeout" &&
+              !runtimeCtx?.backoffScheduleSec
+                ? 5
+                : 2;
+
+            if (attempt < maxRetries) {
+              const delayMs = computeRetryDelayMs(
+                attempt,
+                classified.retryAfterSec,
+                scheduleSec,
+                runtimeCtx?.rng,
+                minServerDelaySec
+              );
+              const nextAttempt = attempt + 1;
+              const prefix = phaseHint ? `${phaseHint}: ` : "";
+              const label =
+                classified.shortLabel ??
+                (classified.status === 503
+                  ? "Model overloaded (503)"
+                  : `${preset.label} rate limit (${classified.status})`);
+              await runInterruptibleCountdown(
+                delayMs,
+                (sec) =>
+                  `${prefix}${label} — retrying in ${sec}s (attempt ${nextAttempt}/${maxRetries})...`,
+                runtimeCtx
+              );
+              attempt = nextAttempt;
+              continue;
+            }
+
+            if (tryFailover(classified.status, classified.userMessage)) {
+              break;
+            }
+            throw new GenerationPausedError(
+              `${classified.userMessage} Retried ${maxRetries} times without success. Progress is saved — switch providers or resume later.`,
+              {
+                reason:
+                  classified.kind === "gateway_timeout"
+                    ? "gateway-timeout"
+                    : "transient-exhausted",
+                checkpointSaved: true,
+                providerId: activeSelection.id,
+                status: classified.status,
+              }
+            );
+          }
+
+          throw new Error(classified.userMessage, { cause: err });
+        }
+
+        throw err;
+      }
+    }
+  }
 }
 
 function slugifyPlaylistTitle(value: string): string {
@@ -1064,38 +2203,440 @@ function parsePrerequisiteIndex(value: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
+interface PlaylistPhaseGroup {
+  id: string;
+  title: string;
+  colorToken: string;
+  videos: PlaylistVideo[];
+}
+
+function deterministicPhasePartition(
+  videos: PlaylistVideo[],
+  maxVideosPerPhase: number
+): PlaylistPhaseGroup[] {
+  const safeCap = Math.max(8, maxVideosPerPhase);
+  const groups: PlaylistPhaseGroup[] = [];
+  const totalPhases = Math.max(1, Math.ceil(videos.length / safeCap));
+
+  for (let p = 0; p < totalPhases; p += 1) {
+    const start = p * safeCap;
+    const chunk = videos.slice(start, start + safeCap);
+    if (chunk.length === 0) continue;
+    groups.push({
+      id: `phase-${groups.length + 1}`,
+      title: `Module ${groups.length + 1} (Videos ${chunk[0].index}–${chunk[chunk.length - 1].index})`,
+      colorToken: getPhasePaletteToken(groups.length),
+      videos: chunk,
+    });
+  }
+  return groups;
+}
+
+async function partitionPlaylistIntoPhases(
+  playlist: YouTubePlaylistContext,
+  videos: PlaylistVideo[],
+  maxVideosPerPhase = 35,
+  onNotice?: (message: string) => void,
+  runtimeCtx?: GenerationRuntimeContext,
+  options?: {
+    fastLocalOutline?: boolean;
+  }
+): Promise<{ groups: PlaylistPhaseGroup[]; usedLocalFallback: boolean }> {
+  if (videos.length <= 12) {
+    return {
+      groups: [
+        {
+          id: "phase-1",
+          title: playlist.title,
+          colorToken: getPhasePaletteToken(0),
+          videos,
+        },
+      ],
+      usedLocalFallback: false,
+    };
+  }
+
+  const buildLocalGroups = (cap: number): PlaylistPhaseGroup[] => {
+    const outline = buildLocalPhaseOutline(videos, cap);
+    const groups = groupsFromPhaseOutline(outline, videos);
+    return groups.length > 0
+      ? groups
+      : deterministicPhasePartition(videos, cap);
+  };
+
+  if (options?.fastLocalOutline && videos.length >= 30) {
+    const localGroups = buildLocalGroups(Math.min(maxVideosPerPhase, 30));
+    onNotice?.(
+      `Fast Local Phase Outline mapped ${videos.length} videos into ${localGroups.length} topical Phase Zones.`
+    );
+    return { groups: localGroups, usedLocalFallback: true };
+  }
+
+  onNotice?.(
+    `Pass 1/2: Mapping ${videos.length} playlist videos into topical Phase Zones...`
+  );
+
+  const isHugePlaylist = videos.length > 80;
+  const indexListText = isHugePlaylist
+    ? videos.map((v) => formatUltraMinimalOutlineLine(v)).join("\n")
+    : videos.length > 30
+      ? compressPlaylistVideosForPrompt(videos)
+      : videos
+          .map(
+            (v) =>
+              `${v.index}. ${v.title}${v.durationSeconds > 0 ? ` (${Math.max(1, Math.round(v.durationSeconds / 60))}m)` : ""}`
+          )
+          .join("\n");
+
+  const systemPrompt = `You are organizing a ${videos.length}-video YouTube playlist into logical topical Phase Zones.
+
+Return ONLY a JSON object with this shape:
+{
+  "phases": [
+    { "title": "Foundations & Arrays", "videoIndexes": [1, 2, 3] }
+  ]
+}
+
+Rules:
+- Partition EVERY video index from the list into topical phases cleanly in curriculum order.
+- Target roughly 8 to ${maxVideosPerPhase} videos per phase (split broad sections cleanly so no single phase has too many videos).
+- Give each phase a short, specific, descriptive topic title (2–5 words).
+- Never omit or invent video indexes.`;
+
+  try {
+    const outlineMaxTokens = isHugePlaylist
+      ? Math.min(2048, Math.max(768, videos.length * 6))
+      : Math.min(32768, Math.max(4096, videos.length * 16));
+
+    const parsed = await requestStructuredJson(
+      {
+        systemPrompt,
+        userText: `Playlist: "${playlist.title}" by ${playlist.author}\nTotal videos: ${videos.length}\n\nVideos${
+          isHugePlaylist
+            ? " (idx|shortTitle)"
+            : videos.length > 30
+              ? " (index|title|duration)"
+              : ""
+        }:\n${indexListText}`,
+        maxOutputTokens: outlineMaxTokens,
+        temperature: 0.4,
+      },
+      runtimeCtx,
+      "Pass 1/2 (Phase Outline)"
+    );
+
+    const rawPhases =
+      isRecord(parsed) && Array.isArray(parsed.phases) ? parsed.phases : [];
+    const byIndex = new Map(videos.map((v) => [v.index, v]));
+    const assigned = new Set<number>();
+    const rawGroups: Array<{ title: string; videos: PlaylistVideo[] }> = [];
+
+    for (const raw of rawPhases) {
+      if (!isRecord(raw)) continue;
+      const title =
+        typeof raw.title === "string" && raw.title.trim()
+          ? raw.title.trim()
+          : `Phase ${rawGroups.length + 1}`;
+      const rawIndexes = Array.isArray(raw.videoIndexes)
+        ? raw.videoIndexes
+        : [];
+      const members: PlaylistVideo[] = [];
+      for (const candidate of rawIndexes) {
+        const idx = Number(candidate);
+        if (!Number.isInteger(idx) || assigned.has(idx)) continue;
+        const vid = byIndex.get(idx);
+        if (!vid) continue;
+        assigned.add(idx);
+        members.push(vid);
+      }
+      if (members.length > 0) {
+        rawGroups.push({ title, videos: members });
+      }
+    }
+
+    // Slot any omitted videos cleanly into nearest groups by index order.
+    const missing = videos.filter((v) => !assigned.has(v.index));
+    if (missing.length > 0) {
+      if (rawGroups.length === 0) {
+        return {
+          groups: buildLocalGroups(maxVideosPerPhase),
+          usedLocalFallback: true,
+        };
+      }
+      for (const v of missing) {
+        let bestGroup = rawGroups[0];
+        let bestDistance = Infinity;
+        for (const g of rawGroups) {
+          const avg =
+            g.videos.reduce((s, item) => s + item.index, 0) / g.videos.length;
+          const dist = Math.abs(avg - v.index);
+          if (dist < bestDistance) {
+            bestDistance = dist;
+            bestGroup = g;
+          }
+        }
+        bestGroup.videos.push(v);
+      }
+      for (const g of rawGroups) {
+        g.videos.sort((a, b) => a.index - b.index);
+      }
+    }
+
+    // Split any oversized phase cleanly so batches never exceed maxVideosPerPhase.
+    const splitGroups: PlaylistPhaseGroup[] = [];
+    for (const group of rawGroups) {
+      if (group.videos.length <= maxVideosPerPhase) {
+        splitGroups.push({
+          id: `phase-${splitGroups.length + 1}`,
+          title: group.title,
+          colorToken: getPhasePaletteToken(splitGroups.length),
+          videos: group.videos,
+        });
+      } else {
+        const parts = Math.ceil(group.videos.length / maxVideosPerPhase);
+        const perPart = Math.ceil(group.videos.length / parts);
+        for (let i = 0; i < parts; i += 1) {
+          const slice = group.videos.slice(i * perPart, (i + 1) * perPart);
+          if (slice.length === 0) continue;
+          splitGroups.push({
+            id: `phase-${splitGroups.length + 1}`,
+            title:
+              parts > 1
+                ? `${group.title} (${i + 1}/${parts})`
+                : group.title,
+            colorToken: getPhasePaletteToken(splitGroups.length),
+            videos: slice,
+          });
+        }
+      }
+    }
+
+    if (splitGroups.length > 0) {
+      return { groups: splitGroups, usedLocalFallback: false };
+    }
+  } catch (err) {
+    if (
+      err instanceof GenerationPausedError &&
+      (err.reason === "user-paused" || err.reason === "daily-quota")
+    ) {
+      throw err;
+    }
+    const reducedCap = Math.min(maxVideosPerPhase, 28);
+    const localGroups = buildLocalGroups(reducedCap);
+    onNotice?.(
+      `Pass 1/2 timed out or unavailable — switched automatically to Local Phase Outline (${localGroups.length} topical phases) and continuing with smaller batches...`
+    );
+    return { groups: localGroups, usedLocalFallback: true };
+  }
+
+  return {
+    groups: buildLocalGroups(maxVideosPerPhase),
+    usedLocalFallback: true,
+  };
+}
+
+function phaseOutlineFromGroups(
+  groups: PlaylistPhaseGroup[]
+): CheckpointOutlinePhase[] {
+  return groups.map((group) => {
+    const indexes = group.videos.map((v) => v.index);
+    const range =
+      indexes.length > 0
+        ? `${indexes[0]}–${indexes[indexes.length - 1]}`
+        : undefined;
+    return {
+      id: group.id,
+      title: group.title,
+      colorToken: group.colorToken,
+      videoIndexes: indexes,
+      ...(range ? { videoRangeLabel: range } : {}),
+    };
+  });
+}
+
+function groupsFromPhaseOutline(
+  outline: CheckpointOutlinePhase[],
+  videos: PlaylistVideo[]
+): PlaylistPhaseGroup[] {
+  const byIndex = new Map(videos.map((v) => [v.index, v]));
+  return outline
+    .map((phase, idx) => ({
+      id: phase.id || `phase-${idx + 1}`,
+      title: phase.title || `Phase ${idx + 1}`,
+      colorToken: phase.colorToken || getPhasePaletteToken(idx),
+      videos: (phase.videoIndexes ?? [])
+        .map((n) => byIndex.get(n))
+        .filter((v): v is PlaylistVideo => Boolean(v)),
+    }))
+    .filter((g) => g.videos.length > 0);
+}
+
 async function generateEnrichedPlaylistTree(
   playlist: YouTubePlaylistContext,
-  videos: PlaylistVideo[]
+  videos: PlaylistVideo[],
+  onNotice?: (message: string) => void,
+  runtimeCtx?: GenerationRuntimeContext,
+  checkpointState?: {
+    checkpoint: GenerationCheckpoint;
+    onCheckpointSaved?: (checkpoint: GenerationCheckpoint) => void;
+  }
 ): Promise<SkillTree> {
   const makeNodeId = (video: PlaylistVideo) =>
     `v${video.index}-${slugifyPlaylistTitle(video.title).slice(0, 36)}`;
 
-  const nodes: SkillNode[] = videos.map((video, position) => ({
-    id: makeNodeId(video),
-    title: video.title,
-    description: `Study "${video.title}" from ${playlist.title}.`,
-    xp: defaultPlaylistXp(video.durationSeconds),
-    prerequisites:
-      position === 0 ? [] : [makeNodeId(videos[position - 1])],
-    status: "Locked",
-    notes: "",
-    links: [],
-    resourceUrl: `https://www.youtube.com/watch?v=${video.videoId}`,
-  }));
+  const nodes: SkillNode[] = videos.map((video) => {
+    const watchUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
+    return {
+      id: makeNodeId(video),
+      title: video.title,
+      description: `Study "${video.title}" from ${playlist.title}.`,
+      xp: defaultPlaylistXp(video.durationSeconds),
+      prerequisites: [],
+      status: "Locked",
+      notes: "",
+      links: [],
+      resourceUrl: watchUrl,
+      videoUrl: watchUrl,
+      videoId: video.videoId,
+      videoTitle: video.title,
+      videoStartSec: 0,
+      ...(video.durationSeconds > 0
+        ? { videoEndSec: video.durationSeconds }
+        : {}),
+    };
+  });
 
   const nodeIdByIndex = new Map(
     videos.map((video) => [video.index, makeNodeId(video)])
   );
+  const nodeIndexById = new Map(
+    nodes.map((node, i) => [node.id, i])
+  );
 
-  const chunkSize = 20;
-  const handledIndexes = new Set<number>();
+  const activeCheckpoint = checkpointState?.checkpoint;
+  const savedNodeById = new Map(
+    (activeCheckpoint?.accumulatedSkills ?? []).map((n) => [n.id, n])
+  );
+  for (let i = 0; i < nodes.length; i += 1) {
+    const prev = savedNodeById.get(nodes[i].id);
+    if (prev) nodes[i] = prev;
+  }
 
-  for (let offset = 0; offset < videos.length; offset += chunkSize) {
-    const chunk = videos.slice(offset, offset + chunkSize);
-    const chunkIndexes = new Set(chunk.map((video) => video.index));
+  // Pass 1: Partition into topical Phase Zones (<= 30 videos per phase),
+  // reusing saved outline if resuming.
+  const providerCap =
+    runtimeCtx &&
+    (runtimeCtx.activeProvider.id === "nvidia" ||
+      runtimeCtx.activeProvider.id === "ollama" ||
+      runtimeCtx.activeProvider.id === "custom")
+      ? 26
+      : 30;
+  let phases: PlaylistPhaseGroup[];
+  if (activeCheckpoint && activeCheckpoint.outlinePhases.length > 0) {
+    phases = groupsFromPhaseOutline(activeCheckpoint.outlinePhases, videos);
+  } else {
+    try {
+      const partitionResult = await partitionPlaylistIntoPhases(
+        playlist,
+        videos,
+        providerCap,
+        onNotice,
+        runtimeCtx,
+        { fastLocalOutline: activeCheckpoint?.fastLocalOutline }
+      );
+      phases = partitionResult.groups;
+    } catch (err) {
+      if (activeCheckpoint) {
+        activeCheckpoint.lastError =
+          err instanceof Error ? err.message : "Phase outline paused.";
+        activeCheckpoint.pausedByUser =
+          err instanceof GenerationPausedError && err.reason === "user-paused";
+        await saveGenerationCheckpoint(activeCheckpoint);
+        checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+      }
+      throw err;
+    }
+  }
 
-    const systemPrompt = `You are enriching a YouTube playlist study tree.
+  const chaptersSnapshot: SkillChapter[] = phases.map((phase, idx) => ({
+    id: phase.id,
+    title: phase.title,
+    colorToken: phase.colorToken || getPhasePaletteToken(idx),
+    nodeIds: phase.videos
+      .map((v) => nodeIdByIndex.get(v.index))
+      .filter((id): id is string => Boolean(id)),
+  }));
+
+  const persistProgress = async (extra?: Partial<GenerationCheckpoint>) => {
+    if (!activeCheckpoint) return;
+    activeCheckpoint.outlinePhases = phaseOutlineFromGroups(phases);
+    activeCheckpoint.accumulatedSkills = nodes;
+    activeCheckpoint.accumulatedChapters = chaptersSnapshot;
+    if (runtimeCtx) {
+      const m =
+        runtimeCtx.activeProvider.settings.model.trim() ||
+        AI_PROVIDER_PRESETS[runtimeCtx.activeProvider.id].defaultModel;
+      activeCheckpoint.providerUsed = {
+        providerId: runtimeCtx.activeProvider.id,
+        model: m,
+      };
+    }
+    if (extra) Object.assign(activeCheckpoint, extra);
+    await saveGenerationCheckpoint(activeCheckpoint);
+    checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+  };
+
+  if (activeCheckpoint && activeCheckpoint.outlinePhases.length === 0) {
+    await persistProgress({ lastError: undefined, pausedByUser: false });
+  }
+
+  const completedSet = new Set(activeCheckpoint?.completedPhaseIndices ?? []);
+  let videosProcessed = 0;
+  let previousPhaseMilestones: number[] = [];
+  let executedBatchInRun = 0;
+
+  for (let pIdx = 0; pIdx < phases.length; pIdx += 1) {
+    const phase = phases[pIdx];
+    const phaseIndexSet = new Set(phase.videos.map((v) => v.index));
+    const phaseNodeIds = phase.videos
+      .map((v) => nodeIdByIndex.get(v.index))
+      .filter((id): id is string => Boolean(id));
+
+    if (completedSet.has(pIdx)) {
+      videosProcessed = Math.min(videos.length, videosProcessed + phase.videos.length);
+      const tail = phase.videos.slice(-2).map((v) => v.index);
+      previousPhaseMilestones = [...previousPhaseMilestones.slice(-2), ...tail];
+      continue;
+    }
+
+    const allowedEarlierSet = new Set(previousPhaseMilestones);
+    const batchSize = 35;
+    const handledInPhase = new Set<number>();
+
+    for (let offset = 0; offset < phase.videos.length; offset += batchSize) {
+      const chunk = phase.videos.slice(offset, offset + batchSize);
+      const chunkIndexes = new Set(chunk.map((v) => v.index));
+      videosProcessed = Math.min(videos.length, videosProcessed + chunk.length);
+
+      if (executedBatchInRun > 0) {
+        await waitInterPhasePacing(
+          `Phase ${pIdx + 1}/${phases.length}`,
+          runtimeCtx
+        );
+      }
+      executedBatchInRun += 1;
+
+      onNotice?.(
+        `Building Phase ${pIdx + 1} of ${phases.length}: ${phase.title} (${videosProcessed} / ${videos.length} videos)...`
+      );
+
+      const earlierContextLines = previousPhaseMilestones
+        .map((idx) => videos.find((v) => v.index === idx))
+        .filter((v): v is PlaylistVideo => Boolean(v))
+        .map((v) => `${v.index}. ${v.title}`)
+        .join("\n");
+
+      const systemPrompt = `You are organizing Phase ${pIdx + 1} ("${phase.title}") of a branching YouTube study tree.
 
 Return ONLY a JSON object with this shape:
 {
@@ -1109,116 +2650,209 @@ Return ONLY a JSON object with this shape:
   ]
 }
 
-Rules:
-- Return exactly one item for every video index in this batch.
-- Never omit an index.
-- summary must be concise and specific to that video title.
-- xp must be an integer from 50 to 120, scaled lightly by duration.
-- prerequisites may be earlier video indexes as numbers, numeric strings, or ids like "node-2" / "video-2".
-- Never reference the current index or a later index.
-- List ONLY direct immediate parents. Never repeat a root or grandparent index when a closer parent already implies it.
-- Keep 1-2 prerequisites per node (at most 3 for a final capstone).
-- Keep at most 3 direct children per node. Never fan out 6-7 wide.
-- Put intro/overview videos first as 1-2 root nodes.
-- Distribute the playlist evenly across 2-4 balanced parallel topic tracks, roughly 4-8 nodes deep each. Never fan out 7 wide and then chain 20 videos in one vertical tail.
-- Split distinct concepts or algorithms into those parallel branches instead of chaining episode 1 -> 2 -> 3 linearly. For example, branch Selection Sort, Bubble Sort, Insertion Sort, and Count Sort off an intro/comparison node.
-- Only chain strictly sequential pairs within a branch, such as Theory -> Practice or Template-1 -> Template-2.
-- Converge related branches into final review/capstone nodes where appropriate.
-- Do not return nodes, ids, titles, or URLs; TypeScript already owns those.`;
+Anti-Noodle DAG Rules:
+- Return exactly one item for every video index in this batch. Never omit an index.
+- NEVER output a long straight linear chain of more than 4–5 sequential prerequisites (A -> B -> C -> D -> E -> F...).
+- Place core concept/theory videos as foundation nodes in this phase, and branch practice problems, LeetCode questions, examples, or sub-variants in PARALLEL (2–4 sibling branches) off their parent concept node rather than chaining every single practice video end-to-end.
+- Keep at most 3–4 direct children per node and 1–2 direct immediate parents per node.
+- Prerequisites may reference earlier indexes in this phase${earlierContextLines ? ` OR foundation/milestone indexes from earlier phases (${previousPhaseMilestones.join(", ")})` : ""}. Never create cycles or reference a later index inside this phase.
+- Write clean readable Unicode math symbols instead of raw backticked LaTeX.
+- Do not return ids, titles, or URLs; TypeScript already owns those.`;
 
-    const userText = `Playlist: "${playlist.title}" by ${playlist.author}
-Batch: ${offset + 1}-${offset + chunk.length} of ${videos.length}
-Videos in this batch (index | title | durationSeconds):
-${chunk
-  .map(
-    (video) =>
-      `${video.index}. ${video.title} | ${video.durationSeconds}s`
-  )
-  .join("\n")}
+      const userText = `Playlist: "${playlist.title}" by ${playlist.author}
+Phase ${pIdx + 1}/${phases.length}: "${phase.title}"
+${earlierContextLines ? `Previous Phase Milestone Indexes:\n${earlierContextLines}\n\n` : ""}Videos (index|title|duration):
+${chunk.map((v) => formatCompactPlaylistLine(v)).join("\n")}
 
 Return items only for these indexes: ${[...chunkIndexes].join(", ")}.`;
 
-    try {
-      const parsed = await requestStructuredJson({
-        systemPrompt,
-        userText,
-        maxOutputTokens: 8192,
-        temperature: 0.6,
-      });
-
-      const rawItems =
-        isRecord(parsed) && Array.isArray(parsed.items)
-          ? parsed.items
-          : Array.isArray(parsed)
-            ? parsed
-            : [];
-
-      for (const raw of rawItems) {
-        if (!isRecord(raw)) continue;
-
-        const index = Number(raw.index);
-        if (!Number.isInteger(index) || !chunkIndexes.has(index)) continue;
-
-        const nodeIndex = nodes.findIndex(
-          (node) => node.id === nodeIdByIndex.get(index)
+      try {
+        const parsed = await requestStructuredJson(
+          {
+            systemPrompt,
+            userText,
+            maxOutputTokens: Math.min(32768, Math.max(4096, chunk.length * 160)),
+            temperature: 0.55,
+          },
+          runtimeCtx,
+          `Phase ${pIdx + 1}/${phases.length}`
         );
-        if (nodeIndex === -1) continue;
 
-        const summary =
-          typeof raw.summary === "string" ? raw.summary.trim() : "";
-        const xp =
-          typeof raw.xp === "number" && Number.isFinite(raw.xp)
-            ? Math.min(120, Math.max(50, Math.floor(raw.xp)))
+        const rawItems =
+          isRecord(parsed) && Array.isArray(parsed.items)
+            ? parsed.items
+            : Array.isArray(parsed)
+              ? parsed
+              : [];
+
+        for (const raw of rawItems) {
+          if (!isRecord(raw)) continue;
+          const index = Number(raw.index);
+          if (!Number.isInteger(index) || !chunkIndexes.has(index)) continue;
+
+          const nodeId = nodeIdByIndex.get(index);
+          const nodeIndex = nodeId ? (nodeIndexById.get(nodeId) ?? -1) : -1;
+          if (nodeIndex === -1) continue;
+
+          const summary =
+            typeof raw.summary === "string" ? raw.summary.trim() : "";
+          const xp =
+            typeof raw.xp === "number" && Number.isFinite(raw.xp)
+              ? Math.min(120, Math.max(50, Math.floor(raw.xp)))
+              : null;
+
+          const rawPrerequisites = Array.isArray(raw.prerequisites)
+            ? raw.prerequisites
             : null;
+          const prerequisiteIndexes = (rawPrerequisites ?? [])
+            .map(parsePrerequisiteIndex)
+            .filter(
+              (val): val is number =>
+                val !== null &&
+                val !== index &&
+                ((phaseIndexSet.has(val) && val < index) ||
+                  allowedEarlierSet.has(val))
+            );
 
-        const rawPrerequisites = Array.isArray(raw.prerequisites)
-          ? raw.prerequisites
-          : null;
-        const hasPrerequisiteField = rawPrerequisites !== null;
-        const prerequisiteIndexes = (rawPrerequisites ?? [])
-          .map(parsePrerequisiteIndex)
-          .filter(
-            (value): value is number =>
-              value !== null && value >= 1 && value < index
-          );
-        const prerequisiteIds = [
-          ...new Set(
-            prerequisiteIndexes
-              .map((value) => nodeIdByIndex.get(value))
-              .filter((id): id is string => Boolean(id))
-          ),
-        ];
+          const prerequisiteIds = [
+            ...new Set(
+              prerequisiteIndexes
+                .map((val) => nodeIdByIndex.get(val))
+                .filter((id): id is string => Boolean(id))
+            ),
+          ];
 
-        nodes[nodeIndex] = {
-          ...nodes[nodeIndex],
-          ...(summary ? { description: summary } : {}),
-          ...(xp !== null ? { xp } : {}),
-          ...(hasPrerequisiteField
-            ? { prerequisites: prerequisiteIds }
-            : {}),
-        };
-        handledIndexes.add(index);
+          nodes[nodeIndex] = {
+            ...nodes[nodeIndex],
+            ...(summary ? { description: summary } : {}),
+            ...(xp !== null ? { xp } : {}),
+            ...(rawPrerequisites !== null
+              ? { prerequisites: prerequisiteIds }
+              : {}),
+          };
+          handledInPhase.add(index);
+        }
+      } catch (err) {
+        if (err instanceof GenerationPausedError) {
+          await persistProgress({
+            lastError: err.message,
+            pausedByUser: err.reason === "user-paused",
+          });
+          throw err;
+        }
+        if (err instanceof Error && !/invalid json/i.test(err.message)) {
+          await persistProgress({
+            lastError: err.message,
+            pausedByUser: false,
+          });
+          throw err;
+        }
+        // JSON parse glitches fall back cleanly to deterministic branching below.
       }
-    } catch {
-      // Keep deterministic defaults for this batch.
     }
+
+    // Deterministic branching fallback inside the phase for skipped items or
+    // overly linear chains.
+    for (let pos = 0; pos < phase.videos.length; pos += 1) {
+      const vid = phase.videos[pos];
+      if (handledInPhase.has(vid.index)) continue;
+      const nIdx = nodeIndexById.get(nodeIdByIndex.get(vid.index) ?? "") ?? -1;
+      if (nIdx === -1) continue;
+
+      if (pos === 0) {
+        if (
+          previousPhaseMilestones.length > 0 &&
+          nodes[nIdx].prerequisites.length === 0
+        ) {
+          const parentId = nodeIdByIndex.get(
+            previousPhaseMilestones[previousPhaseMilestones.length - 1]
+          );
+          if (parentId)
+            nodes[nIdx] = { ...nodes[nIdx], prerequisites: [parentId] };
+        }
+      } else if (nodes[nIdx].prerequisites.length === 0) {
+        const anchorPos = Math.max(0, Math.floor((pos - 1) / 3) * 3);
+        const anchorId = phaseNodeIds[anchorPos];
+        if (anchorId && anchorId !== nodes[nIdx].id) {
+          nodes[nIdx] = { ...nodes[nIdx], prerequisites: [anchorId] };
+        }
+      }
+    }
+
+    // Connect phase root cleanly to previous phase capstone if disconnected
+    if (
+      pIdx > 0 &&
+      previousPhaseMilestones.length > 0 &&
+      phaseNodeIds.length > 0
+    ) {
+      const phaseIdSet = new Set(phaseNodeIds);
+      const hasExternalParent = phaseNodeIds.some((id) => {
+        const idx = nodeIndexById.get(id);
+        return (
+          idx !== undefined &&
+          nodes[idx].prerequisites.some((p) => !phaseIdSet.has(p))
+        );
+      });
+      if (!hasExternalParent) {
+        const firstIdx = nodeIndexById.get(phaseNodeIds[0]);
+        const prevAnchorId = nodeIdByIndex.get(
+          previousPhaseMilestones[previousPhaseMilestones.length - 1]
+        );
+        if (firstIdx !== undefined && prevAnchorId) {
+          nodes[firstIdx] = {
+            ...nodes[firstIdx],
+            prerequisites: [prevAnchorId],
+          };
+        }
+      }
+    }
+
+    // Enforce anti-noodle inside this phase using the shared chain breaker
+    const phaseIdSet = new Set(phaseNodeIds);
+    const localSubtree: SkillTree = {
+      id: `${playlist.playlistId}-${phase.id}`,
+      title: phase.title,
+      nodes: phaseNodeIds
+        .map((id) => nodes[nodeIndexById.get(id)!])
+        .filter(Boolean)
+        .map((n) => ({
+          ...n,
+          prerequisites: n.prerequisites.filter((p) => phaseIdSet.has(p)),
+        })),
+      edges: [],
+    };
+    const broken = breakLinearChainsIntoParallelBranches(localSubtree, 6);
+    if (broken.rewiredCount > 0) {
+      const localPrereqs = new Map(
+        broken.tree.nodes.map((n) => [n.id, n.prerequisites])
+      );
+      for (const id of phaseNodeIds) {
+        const idx = nodeIndexById.get(id);
+        if (idx === undefined) continue;
+        const externalPrereqs = nodes[idx].prerequisites.filter(
+          (p) => !phaseIdSet.has(p)
+        );
+        nodes[idx] = {
+          ...nodes[idx],
+          prerequisites: [
+            ...new Set([...externalPrereqs, ...(localPrereqs.get(id) ?? [])]),
+          ],
+        };
+      }
+    }
+
+    if (activeCheckpoint && !completedSet.has(pIdx)) {
+      completedSet.add(pIdx);
+      activeCheckpoint.completedPhaseIndices = Array.from(completedSet).sort(
+        (a, b) => a - b
+      );
+      await persistProgress({ lastError: undefined, pausedByUser: false });
+    }
+
+    const tail = phase.videos.slice(-2).map((v) => v.index);
+    previousPhaseMilestones = [...previousPhaseMilestones.slice(-2), ...tail];
   }
 
-  // Only fill a sequential prerequisite when the AI skipped an index
-  // entirely. Invalid/self/forward refs are intentionally dropped instead of
-  // collapsing the whole playlist back into a straight line.
-  for (const video of videos) {
-    if (handledIndexes.has(video.index)) continue;
-
-    const nodeId = nodeIdByIndex.get(video.index);
-    const position = nodes.findIndex((node) => node.id === nodeId);
-    if (position > 0 && nodes[position].prerequisites.length === 0) {
-      nodes[position] = {
-        ...nodes[position],
-        prerequisites: [nodes[position - 1].id],
-      };
-    }
-  }
   if (nodes.length > 0) {
     nodes[0] = { ...nodes[0], prerequisites: [] };
   }
@@ -1239,13 +2873,314 @@ Return items only for these indexes: ${[...chunkIndexes].join(", ")}.`;
     title: `${playlist.title} Study Path`,
     nodes,
     edges,
+    chapters: chaptersSnapshot,
   });
 
   if (!tree) {
     throw new Error("Could not build the playlist tree. Try again.");
   }
 
-  return markCapstoneBoss(pruneTreePrerequisites(tree));
+  return markCapstoneBoss(
+    assignDistinctPhaseColors(pruneTreePrerequisites(tree))
+  );
+}
+
+async function generateBatchedConceptPlaylistTree(
+  playlist: YouTubePlaylistContext,
+  videos: PlaylistVideo[],
+  params: {
+    minNodes?: number;
+    maxNodes: number;
+    documentType: PdfDocumentType;
+    customInstructions: string;
+    extraSourceText?: string;
+    sourceFileNames: string[];
+    videoSources: VideoMetadataSource[];
+    onNotice?: (message: string) => void;
+    runtimeCtx?: GenerationRuntimeContext;
+    checkpointState?: {
+      checkpoint: GenerationCheckpoint;
+      onCheckpointSaved?: (checkpoint: GenerationCheckpoint) => void;
+    };
+  }
+): Promise<SkillTree> {
+  const activeCheckpoint = params.checkpointState?.checkpoint;
+  const providerId = params.runtimeCtx?.activeProvider.id;
+  const batchPhaseCap =
+    providerId === "nvidia" ||
+    providerId === "ollama" ||
+    providerId === "custom"
+      ? 28
+      : 45;
+  let phases: PlaylistPhaseGroup[];
+  if (activeCheckpoint && activeCheckpoint.outlinePhases.length > 0) {
+    phases = groupsFromPhaseOutline(activeCheckpoint.outlinePhases, videos);
+  } else {
+    try {
+      const partitionResult = await partitionPlaylistIntoPhases(
+        playlist,
+        videos,
+        batchPhaseCap,
+        params.onNotice,
+        params.runtimeCtx,
+        { fastLocalOutline: activeCheckpoint?.fastLocalOutline }
+      );
+      phases = partitionResult.groups;
+    } catch (err) {
+      if (activeCheckpoint) {
+        activeCheckpoint.lastError =
+          err instanceof Error ? err.message : "Phase outline paused.";
+        activeCheckpoint.pausedByUser =
+          err instanceof GenerationPausedError && err.reason === "user-paused";
+        await saveGenerationCheckpoint(activeCheckpoint);
+        params.checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+      }
+      throw err;
+    }
+  }
+
+  const mergedNodes: SkillNode[] = [
+    ...(activeCheckpoint?.accumulatedSkills ?? []),
+  ];
+  const mergedChapters: SkillChapter[] = [
+    ...(activeCheckpoint?.accumulatedChapters ?? []),
+  ];
+  const seenNodeIds = new Set<string>(mergedNodes.map((n) => n.id));
+  const previousCapstones: Array<{ id: string; title: string }> =
+    mergedChapters
+      .slice(-2)
+      .map((ch) => {
+        const lastId = ch.nodeIds[ch.nodeIds.length - 1];
+        const found = mergedNodes.find((n) => n.id === lastId);
+        return found ? { id: found.id, title: found.title } : null;
+      })
+      .filter((x): x is { id: string; title: string } => Boolean(x));
+
+  const persistProgress = async (extra?: Partial<GenerationCheckpoint>) => {
+    if (!activeCheckpoint) return;
+    activeCheckpoint.outlinePhases = phaseOutlineFromGroups(phases);
+    activeCheckpoint.accumulatedSkills = [...mergedNodes];
+    activeCheckpoint.accumulatedChapters = [...mergedChapters];
+    if (params.runtimeCtx) {
+      const m =
+        params.runtimeCtx.activeProvider.settings.model.trim() ||
+        AI_PROVIDER_PRESETS[params.runtimeCtx.activeProvider.id].defaultModel;
+      activeCheckpoint.providerUsed = {
+        providerId: params.runtimeCtx.activeProvider.id,
+        model: m,
+      };
+    }
+    if (extra) Object.assign(activeCheckpoint, extra);
+    await saveGenerationCheckpoint(activeCheckpoint);
+    params.checkpointState?.onCheckpointSaved?.({ ...activeCheckpoint });
+  };
+
+  if (activeCheckpoint && activeCheckpoint.outlinePhases.length === 0) {
+    await persistProgress({ lastError: undefined, pausedByUser: false });
+  }
+
+  const completedSet = new Set(activeCheckpoint?.completedPhaseIndices ?? []);
+  const useCompactRefs = videos.length > 30;
+  let videosProcessed = 0;
+  let executedPhaseInRun = 0;
+
+  for (let pIdx = 0; pIdx < phases.length; pIdx += 1) {
+    const phase = phases[pIdx];
+    videosProcessed = Math.min(videos.length, videosProcessed + phase.videos.length);
+
+    if (completedSet.has(pIdx)) {
+      continue;
+    }
+
+    if (executedPhaseInRun > 0) {
+      await waitInterPhasePacing(
+        `Phase ${pIdx + 1}/${phases.length}`,
+        params.runtimeCtx
+      );
+    }
+    executedPhaseInRun += 1;
+
+    params.onNotice?.(
+      `Building Phase ${pIdx + 1} of ${phases.length}: ${phase.title} (${videosProcessed} / ${videos.length} videos)...`
+    );
+
+    const proportion = phase.videos.length / Math.max(1, videos.length);
+    const phaseMax = Math.max(4, Math.round(params.maxNodes * proportion));
+    const phaseMin =
+      params.minNodes !== undefined
+        ? Math.min(phaseMax, Math.max(3, Math.round(params.minNodes * proportion)))
+        : undefined;
+
+    const batchVideoLines = useCompactRefs
+      ? compressPlaylistVideosForPrompt(phase.videos)
+      : phase.videos
+          .map(
+            (v) =>
+              `${v.index}. ${v.title} | videoId=${v.videoId} | videoUrl=https://www.youtube.com/watch?v=${v.videoId} | durationSeconds=${v.durationSeconds}`
+          )
+          .join("\n");
+
+    const prevCapsText =
+      previousCapstones.length > 0
+        ? `\nPrevious Phase Foundations/Milestones (you may reference these IDs as cross-phase prerequisites):\n${previousCapstones
+            .map((c) => `- "${c.id}": ${c.title}`)
+            .join("\n")}`
+        : "";
+
+    const compactFieldInstruction = useCompactRefs
+      ? `- TOKEN-DIET MODE: Do NOT repeat videoUrl, videoId, videoTitle, videoStartSec, or videoEndSec. Instead include "v": [<integer video index>] on each skill node (plus concise 1-sentence description). LoreTree hydrates all URLs and timestamps locally.`
+      : `- Attach exact videoUrl, videoId, videoTitle, videoStartSec, videoEndSec (and resourceUrl) to every video-sourced skill.`;
+
+    const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${buildRangeConstraintNote(phaseMin, phaseMax)}${documentTypeRuleAppendix(params.documentType)}${multiSourceRuleAppendix(params.sourceFileNames)}
+
+Batched Phase Rules:
+- This is Phase ${pIdx + 1} of ${phases.length}: "${phase.title}" for playlist "${playlist.title}".
+- Build a wide branching DAG (NO long linear chains > 4-5 nodes; branch parallel practice/examples off core concepts).
+- Include exactly one milestone/capstone node for this phase depending on the phase's branches.
+${compactFieldInstruction}`;
+
+    const userText = `Playlist: "${playlist.title}" by ${playlist.author}
+Phase ${pIdx + 1}/${phases.length}: "${phase.title}"
+Videos (${phase.videos.length}${useCompactRefs ? ", format: idx|title|durationMin" : ""}):
+${batchVideoLines}${prevCapsText}${
+      params.extraSourceText
+        ? `\n\nAdditional Reference Notes / Syllabus:\n${params.extraSourceText.slice(0, 3000)}`
+        : ""
+    }${
+      params.customInstructions
+        ? `\n\nCustom instructions:\n${params.customInstructions}`
+        : ""
+    }`;
+
+    let parsed: unknown;
+    try {
+      parsed = await requestStructuredJson(
+        {
+          systemPrompt,
+          userText,
+          maxOutputTokens: Math.min(65536, Math.max(8192, phaseMax * 180)),
+          temperature: 0.65,
+        },
+        params.runtimeCtx,
+        `Phase ${pIdx + 1}/${phases.length}`
+      );
+    } catch (err) {
+      await persistProgress({
+        lastError: err instanceof Error ? err.message : "Phase generation paused.",
+        pausedByUser:
+          err instanceof GenerationPausedError && err.reason === "user-paused",
+      });
+      throw err;
+    }
+
+    const phaseVideoByIndex = new Map(phase.videos.map((v) => [v.index, v]));
+    const hydrated = useCompactRefs
+      ? hydrateCompactSkillPayload(parsed, phaseVideoByIndex)
+      : parsed;
+
+    const normalized = normalizeSkillTree(hydrated);
+    if (normalized && normalized.nodes.length > 0) {
+      const idRemap = new Map<string, string>();
+      const phasePrefix = `p${pIdx + 1}`;
+      for (const node of normalized.nodes) {
+        let nextId = `${phasePrefix}-${node.id}`;
+        let suffix = 2;
+        while (seenNodeIds.has(nextId)) {
+          nextId = `${phasePrefix}-${node.id}-${suffix}`;
+          suffix += 1;
+        }
+        seenNodeIds.add(nextId);
+        idRemap.set(node.id, nextId);
+      }
+
+      const prevCapsIdSet = new Set(previousCapstones.map((c) => c.id));
+      const remappedNodes: SkillNode[] = normalized.nodes.map((node) => {
+        const remappedPrereqs = node.prerequisites
+          .map((prereq) =>
+            prevCapsIdSet.has(prereq) ? prereq : idRemap.get(prereq)
+          )
+          .filter((id): id is string => Boolean(id));
+
+        return {
+          ...node,
+          id: idRemap.get(node.id) ?? node.id,
+          prerequisites: [...new Set(remappedPrereqs)],
+          isBoss: false,
+        };
+      });
+
+      if (
+        pIdx > 0 &&
+        previousCapstones.length > 0 &&
+        !remappedNodes.some((n) =>
+          n.prerequisites.some((pr) => prevCapsIdSet.has(pr))
+        )
+      ) {
+        const rootCandidate =
+          remappedNodes.find((n) => n.prerequisites.length === 0) ??
+          remappedNodes[0];
+        if (rootCandidate) {
+          rootCandidate.prerequisites = [
+            previousCapstones[previousCapstones.length - 1].id,
+          ];
+        }
+      }
+
+      const broken = breakLinearChainsIntoParallelBranches(
+        {
+          id: `${playlist.playlistId}-${phase.id}`,
+          title: phase.title,
+          nodes: remappedNodes,
+          edges: [],
+        },
+        6
+      );
+
+      const finalPhaseNodes = broken.tree.nodes;
+      mergedNodes.push(...finalPhaseNodes);
+      mergedChapters.push({
+        id: phase.id,
+        title: phase.title,
+        colorToken: phase.colorToken,
+        nodeIds: finalPhaseNodes.map((n) => n.id),
+      });
+
+      const lastNode = finalPhaseNodes[finalPhaseNodes.length - 1];
+      if (lastNode) {
+        previousCapstones.push({ id: lastNode.id, title: lastNode.title });
+        if (previousCapstones.length > 4) previousCapstones.shift();
+      }
+    }
+
+    if (activeCheckpoint && !completedSet.has(pIdx)) {
+      completedSet.add(pIdx);
+      activeCheckpoint.completedPhaseIndices = Array.from(completedSet).sort(
+        (a, b) => a - b
+      );
+      await persistProgress({ lastError: undefined, pausedByUser: false });
+    }
+  }
+
+  if (mergedNodes.length === 0) {
+    throw new Error(
+      "Could not generate skills from this large playlist. Try adjusting your Min–Max count or provider."
+    );
+  }
+
+  const rebuilt = pruneTreePrerequisites({
+    id: `yt-playlist-${playlist.playlistId}`,
+    title: `${playlist.title} Roadmap`,
+    nodes: mergedNodes,
+    edges: [],
+    chapters: mergedChapters,
+  });
+
+  return finalizeMultiSourceTree(
+    assignDistinctPhaseColors(rebuilt),
+    params.sourceFileNames,
+    [],
+    params.videoSources
+  );
 }
 
 function markCapstoneBoss(tree: SkillTree): SkillTree {
@@ -1925,6 +3860,82 @@ export interface GenerateTreeOptions {
   // Document-type preset for generation style.
   documentType?: PdfDocumentType;
   customInstructions?: string;
+  // Explicit playlist generation style: every video 1:1 or AI-curated concept roadmap.
+  playlistMode?: "auto" | "concept-roadmap" | "every-video";
+  /** AbortSignal to cancel/pause active requests. */
+  signal?: AbortSignal;
+  /** Polled by pacing/retry loops so clicking Pause halts cleanly without discarding progress. */
+  shouldPause?: () => boolean;
+  /** Resume an interrupted multi-phase checkpoint without re-running completed phases. */
+  resumeCheckpoint?: GenerationCheckpoint;
+  /** Optional provider/model override (e.g., from the Switch Provider & Resume banner). */
+  providerOverride?: ProviderSelection;
+  /** Called whenever a checkpoint is saved or updated on error/pause. */
+  onCheckpointSaved?: (checkpoint: GenerationCheckpoint) => void;
+  /** Called when automatic backup failover switches provider mid-job. */
+  onProviderSwitched?: (info: {
+    fromId: AIProviderId;
+    toId: AIProviderId;
+    toModel: string;
+    reason: string;
+  }) => void;
+  /** Override inter-phase cooldown in ms (defaults to 2800ms in browser, 0ms in Vitest unless provided). */
+  pacingDelayMs?: number;
+  /** Override countdown tick interval in ms (defaults to 250ms). */
+  tickIntervalMs?: number;
+  /** Override retry backoff delays in seconds (defaults to per-error schedule). */
+  backoffScheduleSec?: number[];
+  /** Use fast local topic clustering (<20ms) for Pass 1/2 playlist Phase Outline. */
+  fastLocalOutline?: boolean;
+}
+
+function createGenerationRuntimeContext(
+  options: GenerateTreeOptions
+): GenerationRuntimeContext {
+  const aiConfig = loadAIConfig();
+  const primary: ProviderSelection = options.providerOverride ?? {
+    id: aiConfig.activeProvider,
+    settings: aiConfig.providers[aiConfig.activeProvider],
+  };
+
+  let fallback: ProviderSelection | null = null;
+  if (
+    aiConfig.fallbackProvider &&
+    aiConfig.fallbackProvider !== primary.id
+  ) {
+    const fbBase = aiConfig.providers[aiConfig.fallbackProvider];
+    const fbModel =
+      aiConfig.fallbackModel?.trim() || fbBase.model;
+    const fbSettings: AIProviderSettings = { ...fbBase, model: fbModel };
+    if (isProviderConfigured(aiConfig.fallbackProvider, fbSettings)) {
+      fallback = { id: aiConfig.fallbackProvider, settings: fbSettings };
+    }
+  }
+
+  const envMeta =
+    typeof import.meta !== "undefined"
+      ? (import.meta as { env?: Record<string, unknown> }).env
+      : undefined;
+  const nodeEnv = (
+    globalThis as { process?: { env?: Record<string, unknown> } }
+  ).process?.env;
+  const isTestEnv = Boolean(
+    envMeta?.VITEST || envMeta?.MODE === "test" || nodeEnv?.VITEST
+  );
+
+  return {
+    signal: options.signal,
+    shouldPause: options.shouldPause,
+    onStatus: options.onNotice,
+    activeProvider: primary,
+    fallbackProvider: fallback,
+    onProviderSwitched: options.onProviderSwitched,
+    hadRateLimitWarning: false,
+    basePacingMs:
+      options.pacingDelayMs ?? (isTestEnv ? 0 : DEFAULT_INTER_PHASE_PACING_MS),
+    tickIntervalMs: options.tickIntervalMs,
+    backoffScheduleSec: options.backoffScheduleSec,
+  };
 }
 
 function normalizeTitleKey(value: string): string {
@@ -2269,6 +4280,7 @@ export interface ExpandBlueprintOptions {
   documentType?: PdfDocumentType;
   customInstructions?: string;
   pdfInput?: PdfGenerationInput;
+  runtimeCtx?: GenerationRuntimeContext;
 }
 
 /**
@@ -2393,13 +4405,17 @@ ${customInstructions ? `Custom instructions:\n${customInstructions}\n\n` : ""}So
     }
   }
 
-  const parsed = await requestStructuredJson({
-    systemPrompt,
-    userText,
-    geminiParts,
-    maxOutputTokens: Math.min(65536, Math.max(6144, targetAdd * 220)),
-    temperature: 0.7,
-  });
+  const parsed = await requestStructuredJson(
+    {
+      systemPrompt,
+      userText,
+      geminiParts,
+      maxOutputTokens: Math.min(65536, Math.max(6144, targetAdd * 220)),
+      temperature: 0.7,
+    },
+    options.runtimeCtx,
+    "Blueprint Expansion"
+  );
 
   return mergeExpandedNodes(
     tree,
@@ -2539,22 +4555,33 @@ export async function generateSkillTreeFromText(
   sourceText: string,
   options: GenerateTreeOptions = {}
 ): Promise<SkillTree> {
-  const trimmedText = sourceText.trim();
-  if (!trimmedText) {
+  const resumeCp = options.resumeCheckpoint;
+  const effectiveRawText =
+    sourceText.trim() || resumeCp?.resumePayload.sourceText.trim() || "";
+  if (!effectiveRawText) {
     throw new Error("Paste a syllabus or playlist before generating.");
   }
 
+  const trimmedText = effectiveRawText;
+  const runtimeCtx = createGenerationRuntimeContext(options);
+
   const playlistLink =
-    options.scopedYouTube || options.disableImplicitUrlDetection
+    options.scopedYouTube ||
+    resumeCp?.resumePayload.playlist ||
+    options.disableImplicitUrlDetection
       ? null
       : parseYouTubePlaylistUrl(trimmedText);
   const youtubeLink =
-    options.scopedYouTube || options.disableImplicitUrlDetection || playlistLink
+    options.scopedYouTube ||
+    resumeCp?.resumePayload.playlist ||
+    options.disableImplicitUrlDetection ||
+    playlistLink
       ? null
       : findYouTubeUrl(trimmedText);
   let youtube: YouTubeMetadata | null = null;
   let videoId = "";
-  let playlist: YouTubePlaylistContext | null = null;
+  let playlist: YouTubePlaylistContext | null =
+    resumeCp?.resumePayload.playlist ?? null;
 
   if (options.scopedYouTube) {
     if (options.scopedYouTube.kind === "playlist") {
@@ -2647,20 +4674,30 @@ export async function generateSkillTreeFromText(
           0
         ) / playlistVideos.length
       : 0;
+  const requestedPlaylistMode = options.playlistMode ?? "auto";
   const oneVideoPerNode =
     Boolean(playlist) &&
-    averageDurationSeconds <= 30 * 60 &&
-    (options.minNodes === undefined || options.minNodes <= playlistVideos.length);
+    (requestedPlaylistMode === "every-video"
+      ? true
+      : requestedPlaylistMode === "concept-roadmap"
+        ? false
+        : averageDurationSeconds <= 30 * 60 &&
+          (options.minNodes === undefined ||
+            options.minNodes <= playlistVideos.length));
   const longLectureMode =
     Boolean(playlist) && averageDurationSeconds > 45 * 60;
 
+  // Never silently cap at 100 or 350 for large playlists: support all videos up
+  // to DEFAULT_MAX_PLAYLIST_VIDEOS (500).
   const videoLimit = oneVideoPerNode
-    ? Math.min(
-        MAX_TREE_NODES,
-        playlistVideos.length,
-        maxNodes ?? MAX_TREE_NODES
-      )
-    : Math.min(MAX_TREE_NODES, playlistVideos.length);
+    ? requestedPlaylistMode === "every-video"
+      ? Math.min(DEFAULT_MAX_PLAYLIST_VIDEOS, playlistVideos.length)
+      : Math.min(
+          DEFAULT_MAX_PLAYLIST_VIDEOS,
+          playlistVideos.length,
+          maxNodes ?? DEFAULT_MAX_PLAYLIST_VIDEOS
+        )
+    : Math.min(DEFAULT_MAX_PLAYLIST_VIDEOS, playlistVideos.length);
   const cappedVideos = playlistVideos.slice(0, videoLimit);
   const playlistCapped = playlistVideos.length > cappedVideos.length;
 
@@ -2729,8 +4766,132 @@ export async function generateSkillTreeFromText(
       ? Math.min(nodeLimit, Math.max(1, Math.round(options.minNodes)))
       : undefined;
 
+  const documentType =
+    options.pdfInput?.documentType ??
+    options.documentType ??
+    resumeCp?.generationStyle ??
+    "concept-roadmap";
+  const customInstructions =
+    options.pdfInput?.customInstructions ??
+    options.customInstructions ??
+    resumeCp?.resumePayload.customInstructions ??
+    "";
+
+  const allPdfEntries: AdditionalPdfInput[] = options.pdfInput
+    ? [
+        {
+          file: options.pdfInput.file,
+          pageNumbers: options.pdfInput.pageNumbers,
+          quality: options.pdfInput.quality,
+        },
+        ...(options.pdfInput.additionalPdfs ?? []),
+      ]
+    : [];
+  const pdfFileNames = allPdfEntries.map((entry) => entry.file.name);
+  const sourceFileNames =
+    options.sourceFileNames && options.sourceFileNames.length > 0
+      ? options.sourceFileNames
+      : resumeCp?.resumePayload.sourceFileNames.length
+        ? resumeCp.resumePayload.sourceFileNames
+        : pdfFileNames;
+
+  const resolvedVideoSourcesForCheckpoint: VideoMetadataSource[] = (() => {
+    const map = new Map<string, VideoMetadataSource>();
+    for (const v of resumeCp?.resumePayload.videoSources ?? []) {
+      map.set(v.videoId, {
+        videoId: v.videoId,
+        title: v.title ?? "",
+        durationSec: v.durationSec ?? 0,
+      });
+    }
+    for (const v of options.videoSources ?? []) {
+      map.set(v.videoId, v);
+    }
+    if (youtube && videoId) {
+      map.set(videoId, {
+        videoId,
+        title: youtube.title,
+        durationSec: youtube.durationSeconds ?? 0,
+      });
+    }
+    for (const pv of playlistVideos) {
+      if (!map.has(pv.videoId)) {
+        map.set(pv.videoId, {
+          videoId: pv.videoId,
+          title: pv.title,
+          durationSec: pv.durationSeconds,
+        });
+      }
+    }
+    return Array.from(map.values());
+  })();
+
+  const activeProviderModel =
+    runtimeCtx.activeProvider.settings.model.trim() ||
+    AI_PROVIDER_PRESETS[runtimeCtx.activeProvider.id].defaultModel;
+
+  const activeCheckpoint: GenerationCheckpoint = resumeCp
+    ? {
+        ...resumeCp,
+        providerUsed: {
+          providerId: runtimeCtx.activeProvider.id,
+          model: activeProviderModel,
+        },
+        lastError: undefined,
+        pausedByUser: false,
+      }
+    : {
+        jobId: `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        sourceKind: playlist
+          ? oneVideoPerNode
+            ? "playlist-every-video"
+            : "playlist-concept"
+          : "single-pass",
+        sourceSummary: playlist
+          ? `${playlist.title} (${cappedVideos.length} videos)`
+          : youtube
+            ? youtube.title
+            : sourceFileNames[0] || "Custom Syllabus",
+        resumePayload: {
+          sourceText: trimmedText,
+          customInstructions,
+          ...(playlist ? { playlist } : {}),
+          ...(playlistVideos.length > 0 ? { playlistVideos: cappedVideos } : {}),
+          sourceFileNames,
+          videoSources: resolvedVideoSourcesForCheckpoint,
+        },
+        ...(minLimit !== undefined ? { minSkills: minLimit } : {}),
+        maxSkills: playlist && oneVideoPerNode ? cappedVideos.length : nodeLimit,
+        autoExpandUnderMin: options.autoExpandUnderMin !== false,
+        generationStyle: documentType,
+        playlistMode: requestedPlaylistMode,
+        fastLocalOutline: Boolean(options.fastLocalOutline),
+        outlinePhases: [],
+        completedPhaseIndices: [],
+        accumulatedSkills: [],
+        accumulatedChapters: [],
+        completedExpandPasses: 0,
+        providerUsed: {
+          providerId: runtimeCtx.activeProvider.id,
+          model: activeProviderModel,
+        },
+      };
+
+  const checkpointState = {
+    checkpoint: activeCheckpoint,
+    onCheckpointSaved: options.onCheckpointSaved,
+  };
+
   if (playlist && oneVideoPerNode) {
-    const enriched = await generateEnrichedPlaylistTree(playlist, cappedVideos);
+    const enriched = await generateEnrichedPlaylistTree(
+      playlist,
+      cappedVideos,
+      options.onNotice,
+      runtimeCtx,
+      checkpointState
+    );
     options.onGenerationStats?.({
       requestedMax: cappedVideos.length,
       generatedCount: enriched.nodes.length,
@@ -2782,12 +4943,15 @@ YouTube-specific rules:
       }`
     : "";
 
-  const playlistVideoLines = cappedVideos
-    .map(
-      (video) =>
-        `${video.index}. ${video.title} | videoId=${video.videoId} | duration=${video.durationSeconds}s`
-    )
-    .join("\n");
+  const useCompactSingleShotPlaylist = cappedVideos.length > 30;
+  const playlistVideoLines = useCompactSingleShotPlaylist
+    ? compressPlaylistVideosForPrompt(cappedVideos)
+    : cappedVideos
+        .map(
+          (video) =>
+            `${video.index}. ${video.title} | videoId=${video.videoId} | duration=${video.durationSeconds}s`
+        )
+        .join("\n");
 
   const playlistRules = playlist
     ? oneVideoPerNode
@@ -2812,32 +4976,17 @@ YouTube playlist mode: GROUPED LECTURES.
         )} minutes long.${longLectureMode ? " These are long lectures, so use chapter-level synthesis." : ""}
 - Group related videos into coherent skill nodes (or granular chapter sub-skills to satisfy the skill count contract).
 - Follow the node count requirement below carefully.
-- Prefer milestones and capstones that summarize multi-video arcs, setting videoUrl, videoId, videoTitle, videoStartSec, and videoEndSec on nodes.`
+${
+  useCompactSingleShotPlaylist
+    ? `- TOKEN-DIET MODE: Do NOT repeat videoUrl, videoId, videoTitle, videoStartSec, or videoEndSec. Instead attach "v": [<videoIndex>] and a concise 1-sentence description on each skill.`
+    : `- Prefer milestones and capstones that summarize multi-video arcs, setting videoUrl, videoId, videoTitle, videoStartSec, and videoEndSec on nodes.`
+}`
     : "";
 
   const nodeLimitRules =
     playlist && oneVideoPerNode
       ? ""
       : buildRangeConstraintNote(minLimit, nodeLimit);
-
-  const documentType = options.pdfInput?.documentType ?? options.documentType ?? "concept-roadmap";
-  const customInstructions = options.pdfInput?.customInstructions ?? options.customInstructions ?? "";
-
-  const allPdfEntries: AdditionalPdfInput[] = options.pdfInput
-    ? [
-        {
-          file: options.pdfInput.file,
-          pageNumbers: options.pdfInput.pageNumbers,
-          quality: options.pdfInput.quality,
-        },
-        ...(options.pdfInput.additionalPdfs ?? []),
-      ]
-    : [];
-  const pdfFileNames = allPdfEntries.map((entry) => entry.file.name);
-  const sourceFileNames =
-    options.sourceFileNames && options.sourceFileNames.length > 0
-      ? options.sourceFileNames
-      : pdfFileNames;
 
   const systemPrompt = `${SKILL_TREE_SYSTEM_PROMPT}${youtubeRules}${playlistRules}${nodeLimitRules}${documentTypeRuleAppendix(documentType)}${multiSourceRuleAppendix(sourceFileNames)}`;
   const chapterText =
@@ -2859,11 +5008,18 @@ ${
   playlistCapped
     ? `Showing ${cappedVideos.length} of ${playlist.videos.length} videos.\n`
     : ""
-}Videos (index | title | videoId | durationSeconds):
+}Videos (${useCompactSingleShotPlaylist ? "idx|title|durationMin" : "index | title | videoId | durationSeconds"}):
 ${playlistVideoLines}`
     : "";
-  const descriptionExcerpt =
-    youtube?.description.trim().slice(0, 1800) ?? "";
+  // Token-diet for long (>45m) chaptered single videos: brief chapter titles only,
+  // skipping verbose multi-paragraph descriptions when chapters exist.
+  const isLongChapteredVideo =
+    Boolean(youtube) &&
+    chapters.length > 0 &&
+    (youtube?.durationSeconds ?? 0) > 45 * 60;
+  const descriptionExcerpt = isLongChapteredVideo
+    ? ""
+    : (youtube?.description.trim().slice(0, 1800) ?? "");
   const metadataText = youtube
     ? `
 
@@ -2906,8 +5062,8 @@ URL: ${youtube.url}${
     | undefined;
   let pdfNotice: string | undefined;
 
-  const { id: activeProviderId, settings: activePdfSettings } =
-    getActiveProvider();
+  const activeProviderId = runtimeCtx.activeProvider.id;
+  const activePdfSettings = runtimeCtx.activeProvider.settings;
   const activePreset = AI_PROVIDER_PRESETS[activeProviderId];
   const activeModel =
     activePdfSettings.model.trim() || activePreset.defaultModel;
@@ -3067,8 +5223,9 @@ URL: ${youtube.url}${
       !(playlist && oneVideoPerNode) &&
       workingTree.nodes.length < minLimit
     ) {
+      const startingExpandPass = (activeCheckpoint.completedExpandPasses ?? 0) + 1;
       for (
-        let pass = 1;
+        let pass = startingExpandPass;
         pass <= 2 && workingTree.nodes.length < minLimit;
         pass += 1
       ) {
@@ -3077,6 +5234,7 @@ URL: ${youtube.url}${
           minLimit - workingTree.nodes.length
         );
         if (needed <= 0) break;
+        await waitInterPhasePacing(`Expansion Pass ${pass}/2`, runtimeCtx);
         options.onNotice?.(
           `Generated ${workingTree.nodes.length}/${minLimit} skills — expanding remaining ${needed} granular skills across uncovered topics...`
         );
@@ -3091,11 +5249,28 @@ URL: ${youtube.url}${
             documentType,
             customInstructions,
             pdfInput: options.pdfInput,
+            runtimeCtx,
           });
           if (expanded.addedCount === 0) break;
           workingTree = pruneTreePrerequisites(expanded.tree);
-        } catch {
-          // Never crash if expansion fails or hits provider limits; return best tree.
+          activeCheckpoint.accumulatedSkills = workingTree.nodes;
+          activeCheckpoint.accumulatedChapters = workingTree.chapters ?? [];
+          activeCheckpoint.completedExpandPasses = pass;
+          activeCheckpoint.lastError = undefined;
+          activeCheckpoint.pausedByUser = false;
+          await saveGenerationCheckpoint(activeCheckpoint);
+          options.onCheckpointSaved?.({ ...activeCheckpoint });
+        } catch (err) {
+          if (err instanceof GenerationPausedError) {
+            activeCheckpoint.accumulatedSkills = workingTree.nodes;
+            activeCheckpoint.accumulatedChapters = workingTree.chapters ?? [];
+            activeCheckpoint.lastError = err.message;
+            activeCheckpoint.pausedByUser = err.reason === "user-paused";
+            await saveGenerationCheckpoint(activeCheckpoint);
+            options.onCheckpointSaved?.({ ...activeCheckpoint });
+            throw err;
+          }
+          // Non-fatal single-pass glitches break cleanly with best tree.
           break;
         }
       }
@@ -3116,6 +5291,29 @@ URL: ${youtube.url}${
     return markCapstoneBoss(workingTree);
   };
 
+  if (playlist && !oneVideoPerNode && cappedVideos.length > 50) {
+    const batchedTree = await generateBatchedConceptPlaylistTree(
+      playlist,
+      cappedVideos,
+      {
+        minNodes: minLimit,
+        maxNodes: nodeLimit,
+        documentType,
+        customInstructions,
+        extraSourceText: options.disableImplicitUrlDetection
+          ? undefined
+          : trimmedText,
+        sourceFileNames,
+        videoSources: resolvedVideoSources,
+        onNotice: options.onNotice,
+        runtimeCtx,
+        checkpointState,
+      }
+    );
+    const finalizedBatched = await finalizeAndAutoExpand(batchedTree);
+    return finalizedBatched;
+  }
+
   if (shouldChunkSmartText) {
     const primaryPages = options.pdfInput?.pageNumbers ?? [1];
     const primaryQuality = options.pdfInput?.quality ?? "high";
@@ -3135,27 +5333,41 @@ URL: ${youtube.url}${
       forceChunking: geminiInlineExceeded,
       onNotice: options.onNotice,
       onGenerationStats: options.onGenerationStats,
+      runtimeCtx,
+      checkpointState,
     });
     if (chunkedTree) {
       return finalizeAndAutoExpand(chunkedTree);
     }
   }
 
-  const parsed = await requestStructuredJson({
-    systemPrompt,
-    userText: textPart,
-    userImageParts: pdfUserImageParts,
-    geminiParts,
-    maxOutputTokens: singleShotMaxTokens,
-    temperature: 0.7,
-  });
+  const parsed = await requestStructuredJson(
+    {
+      systemPrompt,
+      userText: textPart,
+      userImageParts: pdfUserImageParts,
+      geminiParts,
+      maxOutputTokens: singleShotMaxTokens,
+      temperature: 0.7,
+    },
+    runtimeCtx,
+    "Skill Tree Generation"
+  );
 
   // Surface non-blocking PDF notices (e.g. text-only provider fallback).
   if (pdfNotice) {
     options.onNotice?.(pdfNotice);
   }
 
-  let tree = normalizeSkillTree(parsed);
+  const hydratedSingleShot =
+    playlist && useCompactSingleShotPlaylist
+      ? hydrateCompactSkillPayload(
+          parsed,
+          new Map(cappedVideos.map((v) => [v.index, v]))
+        )
+      : parsed;
+
+  let tree = normalizeSkillTree(hydratedSingleShot);
   if (!tree) {
     throw new Error(
       "The AI returned JSON that is not a valid SkillTree (it needs an id, title, and nodes)."
@@ -3185,13 +5397,17 @@ CORRECTION REQUIRED:
 - Converge the branches into a capstone with multiple prerequisites.
 - Do not give every node exactly one parent and one child.`;
 
-    const repairedParsed = await requestStructuredJson({
-      systemPrompt: repairPrompt,
-      userText: textPart,
-      geminiParts,
-      maxOutputTokens: singleShotMaxTokens,
-      temperature: 0.7,
-    });
+    const repairedParsed = await requestStructuredJson(
+      {
+        systemPrompt: repairPrompt,
+        userText: textPart,
+        geminiParts,
+        maxOutputTokens: singleShotMaxTokens,
+        temperature: 0.7,
+      },
+      runtimeCtx,
+      "Branching Repair"
+    );
     const repaired = normalizeSkillTree(repairedParsed);
     if (repaired) tree = repaired;
   }
@@ -3250,6 +5466,57 @@ CORRECTION REQUIRED:
   }
 
   return finalizeAndAutoExpand(tree);
+}
+
+/**
+ * Resume an interrupted multi-phase generation job directly from its saved
+ * checkpoint (continuing at the first incomplete phase on either the current
+ * or switched provider).
+ */
+export async function resumeGenerationFromCheckpoint(
+  checkpoint: GenerationCheckpoint,
+  options: Omit<GenerateTreeOptions, "resumeCheckpoint"> = {}
+): Promise<SkillTree> {
+  const nextIdx = getFirstIncompletePhaseIndex(checkpoint);
+  const totalPhases = checkpoint.outlinePhases.length;
+  if (totalPhases > 0 && nextIdx < totalPhases) {
+    options.onNotice?.(
+      `Resuming at Phase ${nextIdx + 1} of ${totalPhases}...`
+    );
+  }
+
+  const { resumePayload } = checkpoint;
+  const scopedPlaylist: ScopedYouTubeGenerationInput | undefined =
+    resumePayload.playlist
+      ? {
+          kind: "playlist",
+          playlistId: resumePayload.playlist.playlistId,
+          title: resumePayload.playlist.title,
+          channelName: resumePayload.playlist.author,
+          videos: resumePayload.playlist.videos,
+        }
+      : undefined;
+
+  return generateSkillTreeFromText(resumePayload.sourceText, {
+    ...options,
+    resumeCheckpoint: checkpoint,
+    minNodes: checkpoint.minSkills,
+    maxNodes: checkpoint.maxSkills,
+    autoExpandUnderMin: checkpoint.autoExpandUnderMin,
+    documentType: checkpoint.generationStyle,
+    customInstructions: resumePayload.customInstructions,
+    sourceFileNames: resumePayload.sourceFileNames,
+    videoSources: resumePayload.videoSources.map((v) => ({
+      videoId: v.videoId,
+      title: v.title ?? "",
+      durationSec: v.durationSec ?? 0,
+    })),
+    playlistMode: checkpoint.playlistMode,
+    fastLocalOutline: checkpoint.fastLocalOutline,
+    disableImplicitUrlDetection: Boolean(scopedPlaylist),
+    largeDocChunking: checkpoint.sourceKind === "large-doc",
+    ...(scopedPlaylist ? { scopedYouTube: scopedPlaylist } : {}),
+  });
 }
 
 export interface QuizQuestion {
