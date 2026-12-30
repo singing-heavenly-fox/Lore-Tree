@@ -183,7 +183,13 @@ select {
   color-scheme: dark;
 }
 
-.react-flow__node {
+.react-flow__node,
+.react-flow__node-skillNode,
+.react-flow__node-skill {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  box-shadow: none !important;
   transition: none !important;
 }
 
@@ -1629,8 +1635,73 @@ ol.md-list {
 /* will-change only while something is actually moving. */
 [data-fx-paused="true"] .atmos-dot,
 [data-fx-paused="true"] .atmosphere-glow,
-[data-fx-paused="true"] .atmosphere-glow-b {
+[data-fx-paused="true"] .atmosphere-glow-b,
+[data-viewport-moving="true"] .atmos-dot,
+[data-viewport-moving="true"] .atmosphere-glow,
+[data-viewport-moving="true"] .atmosphere-glow-b {
   will-change: auto;
+}
+
+/* Pan/zoom motion gate: dedicate 100% of GPU/CPU frame budget to panning & zooming. */
+[data-viewport-moving="true"] .atmosphere-glow,
+[data-viewport-moving="true"] .atmosphere-glow-b,
+[data-viewport-moving="true"] .atmosphere-compass,
+[data-viewport-moving="true"] .atmos-dot,
+[data-viewport-moving="true"] .conduit-dash-flow,
+[data-viewport-moving="true"] .conduit-beam-shimmer,
+[data-viewport-moving="true"] .conduit-energy-flow,
+[data-viewport-moving="true"] .conduit-trace-flow,
+[data-viewport-moving="true"] .conduit-next-flow,
+[data-viewport-moving="true"] .fog-mist-layer,
+[data-viewport-moving="true"] .geo-anim,
+[data-viewport-moving="true"] .geo-facet,
+[data-viewport-moving="true"] .node-unlock-pulse::after {
+  animation-play-state: paused !important;
+}
+
+[data-viewport-moving="true"] .react-flow__edges {
+  pointer-events: none !important;
+}
+
+[data-viewport-moving="true"] .geo-pattern,
+[data-viewport-moving="true"] .fog-mist-layer {
+  mix-blend-mode: normal !important;
+}
+
+/* Pure-CSS Sub-Pixel Zoom-LOD: hide tiny micro-elements when zoomed far out (< 0.36x)
+   while keeping card border, fill, title, phase tint, Fog veil, and trace ring 100% intact. */
+[data-zoom-tier="low"] .skill-node-desc,
+[data-zoom-tier="low"] .skill-node-meta,
+[data-zoom-tier="low"] .skill-node-corner,
+[data-zoom-tier="low"] .skill-node-rune,
+[data-zoom-tier="low"] .react-flow__edge-textwrapper,
+[data-zoom-tier="low"] .conduit-edge-label,
+[data-zoom-tier="low"] .conduit-edge-ornament {
+  display: none !important;
+}
+
+[data-zoom-tier="low"] .conduit-dash-flow,
+[data-zoom-tier="low"] .conduit-beam-shimmer,
+[data-zoom-tier="low"] .conduit-energy-flow,
+[data-zoom-tier="low"] .geo-anim,
+[data-zoom-tier="low"] .geo-facet {
+  animation-play-state: paused !important;
+}
+
+/* Lightweight layout/style isolation with zero per-card composite layer explosion. */
+.skill-node-card {
+  contain: layout style;
+  transition: opacity 150ms ease, border-color 150ms ease;
+}
+
+/* Shared SVG data-URI mask pattern tiles (zero per-card inline <defs>). */
+.geo-mask-tile {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-color: currentColor;
+  -webkit-mask-repeat: repeat;
+  mask-repeat: repeat;
 }
 
 .react-flow__node.dragging {
@@ -1834,28 +1905,24 @@ ol.md-list {
   background:
     radial-gradient(
       120% 90% at 22% 18%,
-      color-mix(in srgb, var(--fog-mist) 72%, transparent),
-      transparent 64%
+      color-mix(in srgb, var(--fog-mist) 52%, transparent),
+      transparent 68%
     ),
-    linear-gradient(var(--fog-core), var(--fog-core));
-  opacity: 0.55;
+    color-mix(in srgb, var(--bg-canvas, var(--color-rpg-bg)) 26%, transparent);
+  opacity: 0.48;
 }
 
 [data-theme-mode="light"] .fog-veil {
-  opacity: 0.4;
+  opacity: 0.34;
 }
 
 .fog-veil--frontier {
-  opacity: 0.22;
+  opacity: 0.2;
   background:
     radial-gradient(
       110% 90% at 25% 20%,
-      color-mix(in srgb, var(--fog-mist) 55%, transparent),
-      transparent 68%
-    ),
-    linear-gradient(
-      color-mix(in srgb, var(--fog-core) 60%, transparent),
-      transparent
+      color-mix(in srgb, var(--fog-mist) 42%, transparent),
+      transparent 70%
     );
 }
 
@@ -1944,38 +2011,82 @@ ol.md-list {
   animation-play-state: paused !important;
 }
 
-/* Smooth, opacity-only trace ring (no box-shadow animation). */
+/* Smooth, opacity-only trace ring + Zero-React-Render imperative Path Trace. */
 .trace-ring {
   position: absolute;
-  inset: -2px;
+  inset: 0;
   border-radius: inherit;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 220ms ease;
-  box-shadow: 0 0 0 2px var(--trace-ring-color, var(--accent-primary));
+  transition: opacity 180ms ease;
+  box-shadow: inset 0 0 0 2px var(--trace-ring-color, var(--accent-primary));
 }
 
 .phase-focus-ring {
   position: absolute;
-  inset: -3px;
+  inset: 0;
   border-radius: inherit;
   pointer-events: none;
   z-index: 0;
 }
 
-[data-trace="ancestor"] .trace-ring {
+.trace-next-badge {
+  display: none;
+}
+
+[data-trace="next"] .trace-next-badge,
+.react-flow__node[data-trace="next"] .trace-next-badge {
+  display: inline-flex;
+}
+
+[data-trace-active="true"] .react-flow__node {
+  transition: opacity 180ms ease;
+}
+
+[data-trace-active="true"] .react-flow__node:not([data-trace="target"]):not([data-trace="ancestor"]):not([data-trace="next"]) {
+  opacity: 0.25 !important;
+}
+
+[data-trace-active="true"] .react-flow__edge {
+  transition: opacity 180ms ease;
+}
+
+[data-trace-active="true"] .react-flow__edge:not([data-trace="ancestor"]):not([data-trace="next"]) {
+  opacity: 0.25 !important;
+}
+
+.react-flow__edge[data-trace="ancestor"] .react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--tier-mastered) 55%, var(--accent-primary)) !important;
+  stroke-width: 3.2px !important;
+  stroke-dasharray: 10 8 !important;
+  opacity: 1 !important;
+  animation: conduit-trace-flow 1.5s linear infinite;
+}
+
+.react-flow__edge[data-trace="next"] .react-flow__edge-path {
+  stroke: var(--accent-warm) !important;
+  stroke-width: 2.4px !important;
+  stroke-dasharray: 4 6 !important;
+  opacity: 1 !important;
+  animation: conduit-next-flow 2.2s linear infinite;
+}
+
+[data-trace="ancestor"] .trace-ring,
+.react-flow__node[data-trace="ancestor"] .trace-ring {
   opacity: 1;
   --trace-ring-color: var(--tier-accent, var(--accent-secondary));
 }
 
-[data-trace="target"] .trace-ring {
+[data-trace="target"] .trace-ring,
+.react-flow__node[data-trace="target"] .trace-ring {
   opacity: 1;
   box-shadow:
-    0 0 0 2px var(--accent-primary),
-    0 0 18px color-mix(in srgb, var(--accent-primary) 35%, transparent);
+    inset 0 0 0 2px var(--accent-primary),
+    inset 0 0 18px color-mix(in srgb, var(--accent-primary) 35%, transparent);
 }
 
-[data-trace="next"] .trace-ring {
+[data-trace="next"] .trace-ring,
+.react-flow__node[data-trace="next"] .trace-ring {
   opacity: 1;
   border: 2px dashed var(--accent-warm);
   box-shadow: none;

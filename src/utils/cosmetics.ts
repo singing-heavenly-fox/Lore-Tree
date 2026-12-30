@@ -46,7 +46,7 @@ const FRAME_STYLES: Record<string, FrameStyle> = {
   },
   "gilded-royal": {
     container:
-      "border-rpg-warning ring-2 ring-rpg-warning/30 ring-offset-2 ring-offset-rpg-bg",
+      "border-rpg-warning shadow-[0_0_16px_color-mix(in_srgb,var(--color-rpg-warning)_25%,transparent)]",
     style: { borderRadius: "2rem 2rem 0.5rem 0.5rem" },
     runes: false,
     shape: "arch",

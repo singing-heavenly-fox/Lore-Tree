@@ -2,6 +2,7 @@
 import {
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -16,7 +17,6 @@ import {
   BaseEdge,
   EdgeLabelRenderer,
   Controls,
-  MiniMap,
   Panel,
   Background,
   BackgroundVariant,
@@ -31,6 +31,7 @@ import {
   type Edge,
   type EdgeProps,
   type Connection,
+  type Viewport,
 } from "@xyflow/react";
 import {
   BookOpen,
@@ -63,6 +64,7 @@ import {
 } from "lucide-react";
 import CanvasAtmosphere from "./CanvasAtmosphere";
 import GeometricPatternLayer from "./GeometricPatternLayer";
+import RadarMiniMap, { type RadarMiniMapHandle } from "./RadarMiniMap";
 import SkillNodeComponent, {
   type FogZone,
   type TraceRole,
@@ -94,7 +96,7 @@ import {
   type CanvasTexture,
   type VisualPrefs,
 } from "../utils/visualPrefs";
-import { computePathTrace, edgeTraceId } from "../utils/graphTrace";
+import { computePathTrace } from "../utils/graphTrace";
 import { getPhaseColor, getPhaseSymbol } from "../utils/phaseColors";
 import type { SoundscapePrefs } from "../utils/soundFx";
 import { MUSIC_TRACKS } from "../data/musicTracks";
@@ -450,14 +452,6 @@ function FilterDropdown({
 
 const NODE_TYPES = { skillNode: SkillNodeComponent };
 
-function getMinimapNodeColor(node: Node): string {
-  const skill = (node.data as NodeData).node;
-  if (isNodeRusty(skill)) return "var(--color-rpg-warning)";
-  if (skill.status === "Completed") return "var(--color-rpg-success)";
-  if (skill.status === "Available") return "var(--color-rpg-accent)";
-  return "var(--color-rpg-text-dim)";
-}
-
 const MINIMAP_STYLE_CONFIG: Record<
   MinimapStylePreset,
   {
@@ -516,8 +510,70 @@ type ConduitEdgeData = {
   fxEnabled?: boolean;
   locked?: boolean;
   glow?: boolean;
+  interactive?: boolean;
   trace?: "ancestor" | "next" | null;
 };
+
+const PerfHudOverlay = memo(function PerfHudOverlay({
+  shellRef,
+  getCanvasRenders,
+}: {
+  shellRef: { current: HTMLDivElement | null };
+  getCanvasRenders: () => number;
+}) {
+  const [stats, setStats] = useState({
+    fps: 60,
+    ms: 16.7,
+    domNodes: 0,
+    renders: 0,
+  });
+
+  useEffect(() => {
+    let frame = 0;
+    let frames = 0;
+    let lastSample = performance.now();
+    let lastFrame = lastSample;
+    let maxFrameMs = 0;
+
+    const tick = (now: number) => {
+      const dt = now - lastFrame;
+      lastFrame = now;
+      if (dt > maxFrameMs) maxFrameMs = dt;
+      frames += 1;
+
+      if (now - lastSample >= 500) {
+        const elapsed = now - lastSample;
+        const fps = Math.round((frames * 1000) / Math.max(1, elapsed));
+        const domNodes =
+          shellRef.current?.querySelectorAll(".react-flow__node").length ?? 0;
+        setStats({
+          fps,
+          ms: Number(maxFrameMs.toFixed(1)),
+          domNodes,
+          renders: getCanvasRenders(),
+        });
+        frames = 0;
+        maxFrameMs = 0;
+        lastSample = now;
+      }
+      frame = requestAnimationFrame(tick);
+    };
+
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [shellRef, getCanvasRenders]);
+
+  return (
+    <div
+      role="status"
+      aria-label="Canvas performance telemetry"
+      className="pointer-events-none absolute bottom-3 left-3 z-[80] rounded-lg border border-rpg-border bg-rpg-panel px-2.5 py-1.5 font-mono text-[11px] text-rpg-text shadow-lg tabular-nums"
+    >
+      {stats.fps} FPS · {stats.ms}ms max · {stats.domNodes} nodes ·{" "}
+      {stats.renders} renders
+    </div>
+  );
+});
 
 // Module-level caches keyed by tree id + a render-relevant signature. They let
 // memoized node/edge components keep shallow-equal props across parent renders
@@ -525,6 +581,7 @@ type ConduitEdgeData = {
 const NODE_DATA_CACHE = new Map<string, { key: string; data: NodeData }>();
 const EDGE_DATA_CACHE = new Map<string, ConduitEdgeData>();
 const EDGE_STYLE_CACHE = new Map<string, CSSProperties>();
+const EDGE_PATH_CACHE = new Map<string, [string, number, number, number, number]>();
 
 function ConduitEdge({
   id,
@@ -547,6 +604,10 @@ function ConduitEdge({
   const trace = edgeData?.trace ?? null;
 
   const [edgePath, labelX, labelY] = useMemo(() => {
+    const pathKey = `${cosmetic.type}|${sourceX.toFixed(1)}|${sourceY.toFixed(1)}|${targetX.toFixed(1)}|${targetY.toFixed(1)}|${sourcePosition}|${targetPosition}`;
+    const cached = EDGE_PATH_CACHE.get(pathKey);
+    if (cached) return cached;
+
     const common = {
       sourceX,
       sourceY,
@@ -555,10 +616,16 @@ function ConduitEdge({
       targetY,
       targetPosition,
     };
-    if (cosmetic.type === "straight") return getStraightPath(common);
-    if (cosmetic.type === "smoothstep")
-      return getSmoothStepPath({ ...common, borderRadius: 18 });
-    return getBezierPath(common);
+    const result =
+      cosmetic.type === "straight"
+        ? getStraightPath(common)
+        : cosmetic.type === "smoothstep"
+          ? getSmoothStepPath({ ...common, borderRadius: 18 })
+          : getBezierPath(common);
+
+    if (EDGE_PATH_CACHE.size > 1200) EDGE_PATH_CACHE.clear();
+    EDGE_PATH_CACHE.set(pathKey, result);
+    return result;
   }, [
     sourceX,
     sourceY,
@@ -590,6 +657,8 @@ function ConduitEdge({
   const energyClass =
     fxEnabled && cosmetic.flowEnergy ? "conduit-energy-flow" : undefined;
 
+  const primaryInteractionWidth = selected ? 16 : edgeData?.interactive ? 10 : 0;
+
   return (
     <>
       {/* Layered translucent strokes replace expensive SVG filters. */}
@@ -612,6 +681,7 @@ function ConduitEdge({
           <BaseEdge
             id={id}
             path={edgePath}
+            interactionWidth={primaryInteractionWidth}
             className={motionClass}
             style={{ ...style, transform: "translateY(-2px)" }}
           />
@@ -643,6 +713,7 @@ function ConduitEdge({
         <BaseEdge
           id={id}
           path={edgePath}
+          interactionWidth={primaryInteractionWidth}
           className={motionClass}
           style={style}
         />
@@ -665,7 +736,7 @@ function ConduitEdge({
       )}
 
       {cosmetic.orbs && fxEnabled && (
-        <>
+        <g className="conduit-edge-ornament">
           <circle
             r="2.2"
             fill="var(--color-rpg-accent)"
@@ -701,11 +772,11 @@ function ConduitEdge({
               path={edgePath}
             />
           </circle>
-        </>
+        </g>
       )}
 
       {cosmetic.comet && fxEnabled && (
-        <g opacity={locked ? 0.35 : 1}>
+        <g className="conduit-edge-ornament" opacity={locked ? 0.35 : 1}>
           <animateMotion
             dur="2.8s"
             repeatCount="indefinite"
@@ -846,8 +917,14 @@ function TreeCanvasInner({
   onMusicVolumeChange,
   onUnlockMusic,
 }: TreeCanvasProps) {
-  const { fitView, setCenter } = useReactFlow();
+  const { fitView, setCenter, getViewport, zoomTo } = useReactFlow();
   const isMobile = useIsMobile();
+  const canvasShellRef = useRef<HTMLDivElement>(null);
+  const radarMiniMapRef = useRef<RadarMiniMapHandle>(null);
+  const viewportMovingRef = useRef(false);
+  const motionEndTimerRef = useRef<number | null>(null);
+  const zoomTierRef = useRef<"high" | "mid" | "low">("high");
+  const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
   const [fxEnabled, setFxEnabled] = useState(loadFxEnabled);
   const [visualPrefs, setVisualPrefs] =
     useState<VisualPrefs>(loadVisualPrefs);
@@ -856,14 +933,11 @@ function TreeCanvasInner({
     pathTrace: pathTraceEnabled,
     fogOfWar: fogOfWarEnabled,
   } = visualPrefs;
-  const [hoveredTraceNodeId, setHoveredTraceNodeId] = useState<string | null>(
-    null
-  );
   const hoverTraceTimerRef = useRef<number | null>(null);
   const hoverCandidateRef = useRef<string | null>(null);
-  const [pinnedTraceNodeId, setPinnedTraceNodeId] = useState<string | null>(
-    null
-  );
+  const hoveredTraceIdRef = useRef<string | null>(null);
+  const pinnedTraceIdRef = useRef<string | null>(null);
+  const touchedTraceElsRef = useRef<HTMLElement[]>([]);
   const [actionSheetNodeId, setActionSheetNodeId] = useState<string | null>(
     null
   );
@@ -899,6 +973,8 @@ function TreeCanvasInner({
     "all" | "available" | "rusty" | "done"
   >("all");
   const [outlineQuery, setOutlineQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const deferredOutlineQuery = useDeferredValue(outlineQuery);
   const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(
     null
   );
@@ -929,6 +1005,15 @@ function TreeCanvasInner({
     []
   );
   const [nodesLocked, setNodesLocked] = useState(false);
+  const [smoothPanMode, setSmoothPanMode] = useState(false);
+  const canvasRenderCountRef = useRef(0);
+  useEffect(() => {
+    canvasRenderCountRef.current += 1;
+  });
+  const getCanvasRenders = useCallback(() => canvasRenderCountRef.current, []);
+  const perfHudEnabled =
+    typeof window !== "undefined" &&
+    window.location.search.includes("perf=1");
   const [shiftHeld, setShiftHeld] = useState(false);
   const [chapterEditor, setChapterEditor] = useState<{
     chapterId?: string;
@@ -1028,7 +1113,7 @@ function TreeCanvasInner({
   const minimapStyle = MINIMAP_STYLE_CONFIG[minimapPrefs.stylePreset];
 
   const outlineNodes = useMemo(() => {
-    const query = outlineQuery.trim().toLowerCase();
+    const query = deferredOutlineQuery.trim().toLowerCase();
     return tree.nodes.filter((node) => {
       if (query && !node.title.toLowerCase().includes(query)) return false;
       if (outlineFilter === "available") return node.status === "Available";
@@ -1036,7 +1121,7 @@ function TreeCanvasInner({
       if (outlineFilter === "done") return node.status === "Completed";
       return true;
     });
-  }, [tree.nodes, outlineFilter, outlineQuery]);
+  }, [tree.nodes, outlineFilter, deferredOutlineQuery]);
 
   const rustyNodeCount = useMemo(
     () => tree.nodes.filter(isNodeRusty).length,
@@ -1072,9 +1157,169 @@ function TreeCanvasInner({
     updateVisualPrefs({ canvasTexture: next });
   };
 
+  useEffect(() => {
+    const shell = canvasShellRef.current;
+    if (!shell) return;
+    const syncSize = () => {
+      setContainerSize({
+        width: Math.max(320, shell.clientWidth),
+        height: Math.max(240, shell.clientHeight),
+      });
+    };
+    syncSize();
+    const observer = new ResizeObserver(syncSize);
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, []);
+
+  const syncZoomTier = useCallback((zoom: number) => {
+    const current = zoomTierRef.current;
+    let next = current;
+    if (current === "high") {
+      if (zoom < 0.33) next = "low";
+      else if (zoom < 0.59) next = "mid";
+    } else if (current === "mid") {
+      if (zoom >= 0.65) next = "high";
+      else if (zoom < 0.33) next = "low";
+    } else {
+      if (zoom >= 0.65) next = "high";
+      else if (zoom >= 0.39) next = "mid";
+    }
+    if (next !== zoomTierRef.current) {
+      zoomTierRef.current = next;
+      canvasShellRef.current?.setAttribute("data-zoom-tier", next);
+    }
+  }, []);
+
+  const applyDomPathTrace = useCallback(
+    (overrideTargetId?: string | null) => {
+      const shell = canvasShellRef.current;
+      for (const el of touchedTraceElsRef.current) {
+        delete el.dataset.trace;
+      }
+      touchedTraceElsRef.current = [];
+
+      const activeId =
+        overrideTargetId !== undefined
+          ? overrideTargetId
+          : hoveredTraceIdRef.current ?? pinnedTraceIdRef.current;
+
+      if (!pathTraceEnabled || !activeId) {
+        shell?.removeAttribute("data-trace-active");
+        radarMiniMapRef.current?.setTraceIds(false, EMPTY_ID_SET);
+        return;
+      }
+
+      const trace = computePathTrace(activeId, tree.nodes, tree.edges);
+      const hasEdges =
+        trace.ancestorEdgeIds.size > 0 || trace.nextUnlockEdgeIds.size > 0;
+      if (!hasEdges) {
+        shell?.removeAttribute("data-trace-active");
+        radarMiniMapRef.current?.setTraceIds(false, EMPTY_ID_SET);
+        return;
+      }
+
+      if (!shell) return;
+      shell.setAttribute("data-trace-active", "true");
+      const touched: HTMLElement[] = [];
+
+      const targetEl = shell.querySelector(
+        `.react-flow__node[data-id="${CSS.escape(activeId)}"]`
+      ) as HTMLElement | null;
+      if (targetEl) {
+        targetEl.dataset.trace = "target";
+        touched.push(targetEl);
+      }
+      for (const id of trace.ancestorNodeIds) {
+        if (id === activeId) continue;
+        const el = shell.querySelector(
+          `.react-flow__node[data-id="${CSS.escape(id)}"]`
+        ) as HTMLElement | null;
+        if (el) {
+          el.dataset.trace = "ancestor";
+          touched.push(el);
+        }
+      }
+      for (const id of trace.nextUnlockNodeIds) {
+        if (trace.pathNodeIds.has(id)) continue;
+        const el = shell.querySelector(
+          `.react-flow__node[data-id="${CSS.escape(id)}"]`
+        ) as HTMLElement | null;
+        if (el) {
+          el.dataset.trace = "next";
+          touched.push(el);
+        }
+      }
+
+      const markEdge = (traceKey: string, role: "ancestor" | "next") => {
+        const sep = traceKey.indexOf("->");
+        if (sep === -1) return;
+        const domId = `e${traceKey.slice(0, sep)}-${traceKey.slice(sep + 2)}`;
+        const el = shell.querySelector(
+          `.react-flow__edge[data-id="${CSS.escape(domId)}"]`
+        ) as HTMLElement | null;
+        if (el) {
+          el.dataset.trace = role;
+          touched.push(el);
+        }
+      };
+      for (const eKey of trace.ancestorEdgeIds) markEdge(eKey, "ancestor");
+      for (const eKey of trace.nextUnlockEdgeIds) markEdge(eKey, "next");
+
+      touchedTraceElsRef.current = touched;
+      radarMiniMapRef.current?.setTraceIds(true, trace.pathNodeIds);
+    },
+    [pathTraceEnabled, tree.nodes, tree.edges]
+  );
+
+  useEffect(() => {
+    applyDomPathTrace();
+  }, [applyDomPathTrace]);
+
+  const handleViewportMoveStart = useCallback(() => {
+    viewportMovingRef.current = true;
+    canvasShellRef.current?.setAttribute("data-viewport-moving", "true");
+    if (motionEndTimerRef.current !== null) {
+      window.clearTimeout(motionEndTimerRef.current);
+      motionEndTimerRef.current = null;
+    }
+    if (hoverTraceTimerRef.current !== null) {
+      window.clearTimeout(hoverTraceTimerRef.current);
+      hoverTraceTimerRef.current = null;
+    }
+    onCanvasInteract?.();
+  }, [onCanvasInteract]);
+
+  const handleViewportMove = useCallback(
+    (_event: unknown, viewport: Viewport) => {
+      syncZoomTier(viewport.zoom);
+      radarMiniMapRef.current?.updateViewport(viewport);
+    },
+    [syncZoomTier]
+  );
+
+  const handleViewportMoveEnd = useCallback(
+    (_event: unknown, viewport: Viewport) => {
+      syncZoomTier(viewport.zoom);
+      radarMiniMapRef.current?.updateViewport(viewport);
+      if (hoveredTraceIdRef.current || pinnedTraceIdRef.current) {
+        applyDomPathTrace();
+      }
+      if (motionEndTimerRef.current !== null) {
+        window.clearTimeout(motionEndTimerRef.current);
+      }
+      motionEndTimerRef.current = window.setTimeout(() => {
+        motionEndTimerRef.current = null;
+        viewportMovingRef.current = false;
+        canvasShellRef.current?.removeAttribute("data-viewport-moving");
+      }, 120);
+    },
+    [syncZoomTier, applyDomPathTrace]
+  );
+
   const handleTraceEnter = useCallback(
     (nodeId: string) => {
-      if (isMobile) return;
+      if (isMobile || viewportMovingRef.current) return;
       if (hoverCandidateRef.current === nodeId) return;
       hoverCandidateRef.current = nodeId;
       if (hoverTraceTimerRef.current !== null) {
@@ -1082,10 +1327,12 @@ function TreeCanvasInner({
       }
       hoverTraceTimerRef.current = window.setTimeout(() => {
         hoverTraceTimerRef.current = null;
-        setHoveredTraceNodeId(nodeId);
+        if (viewportMovingRef.current) return;
+        hoveredTraceIdRef.current = nodeId;
+        applyDomPathTrace();
       }, 120);
     },
-    [isMobile]
+    [isMobile, applyDomPathTrace]
   );
 
   const handleTraceLeave = useCallback(() => {
@@ -1094,8 +1341,11 @@ function TreeCanvasInner({
       window.clearTimeout(hoverTraceTimerRef.current);
       hoverTraceTimerRef.current = null;
     }
-    setHoveredTraceNodeId(null);
-  }, []);
+    if (hoveredTraceIdRef.current !== null) {
+      hoveredTraceIdRef.current = null;
+      applyDomPathTrace();
+    }
+  }, [applyDomPathTrace]);
 
   // Event delegation: one listener for the whole canvas instead of a fresh
   // callback per node card.
@@ -1207,6 +1457,9 @@ function TreeCanvasInner({
       }
       if (longPressRef.current !== null) {
         window.clearTimeout(longPressRef.current.timer);
+      }
+      if (motionEndTimerRef.current !== null) {
+        window.clearTimeout(motionEndTimerRef.current);
       }
     },
     []
@@ -1329,8 +1582,24 @@ function TreeCanvasInner({
 
   const filterOptions = FILTERS;
 
+  const searchableTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const node of tree.nodes) {
+      const text = [
+        node.title,
+        node.description,
+        node.notes,
+        ...(node.subQuests ?? []).map((quest) => quest.text),
+      ]
+        .join(" ")
+        .toLowerCase();
+      map.set(node.id, text);
+    }
+    return map;
+  }, [tree.nodes]);
+
   const matchingNodeIds = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     // Common case: no search and no filter. Skip building a set entirely.
     if (!query && activeFilter === "all" && activePhaseFilter === "all") {
       return null;
@@ -1375,16 +1644,7 @@ function TreeCanvasInner({
           if (!filterMatches || !phaseMatches) return false;
           if (!query) return true;
 
-          const searchable = [
-            node.title,
-            node.description,
-            node.notes,
-            ...(node.subQuests ?? []).map((quest) => quest.text),
-          ]
-            .join(" ")
-            .toLowerCase();
-
-          return searchable.includes(query);
+          return (searchableTextById.get(node.id) ?? "").includes(query);
         })
         .map((node) => node.id)
     );
@@ -1393,43 +1653,13 @@ function TreeCanvasInner({
     tree.chapters,
     activeFilter,
     activePhaseFilter,
-    searchQuery,
+    deferredSearchQuery,
+    searchableTextById,
   ]);
 
   const statusById = useMemo(
     () => new Map(tree.nodes.map((node) => [node.id, node.status])),
     [tree.nodes]
-  );
-
-  const traceTargetId = pathTraceEnabled
-    ? (hoveredTraceNodeId ?? pinnedTraceNodeId)
-    : null;
-
-  const pathTrace = useMemo(
-    () =>
-      traceTargetId
-        ? computePathTrace(traceTargetId, tree.nodes, tree.edges)
-        : null,
-    [traceTargetId, tree.nodes, tree.edges]
-  );
-
-  const traceActive = Boolean(
-    pathTrace &&
-      (pathTrace.ancestorEdgeIds.size > 0 ||
-        pathTrace.nextUnlockEdgeIds.size > 0)
-  );
-  const traceNodeIds = pathTrace?.pathNodeIds ?? EMPTY_ID_SET;
-  const traceNextUnlockIds = pathTrace?.nextUnlockNodeIds ?? EMPTY_ID_SET;
-
-  const traceRoleFor = useCallback(
-    (nodeId: string): TraceRole => {
-      if (!traceActive || !traceTargetId) return null;
-      if (nodeId === traceTargetId) return "target";
-      if (traceNodeIds.has(nodeId)) return "ancestor";
-      if (traceNextUnlockIds.has(nodeId)) return "next";
-      return null;
-    },
-    [traceActive, traceTargetId, traceNodeIds, traceNextUnlockIds]
   );
 
   const fogZones = useMemo(() => {
@@ -1521,16 +1751,6 @@ function TreeCanvasInner({
     };
   }, [fogOfWarEnabled, tree.nodes, fogZones, nodePositions]);
 
-  const minimapNodeColor = useCallback(
-    (node: Node) => {
-      if (!traceActive) return getMinimapNodeColor(node);
-      return traceNodeIds.has(node.id) || node.id === traceTargetId
-        ? "var(--accent-primary)"
-        : "var(--color-rpg-border)";
-    },
-    [traceActive, traceNodeIds, traceTargetId]
-  );
-
   const phaseFocusChapter = useMemo(() => {
     const id = activePhaseFilter.startsWith("phase:")
       ? activePhaseFilter.slice(6)
@@ -1567,13 +1787,20 @@ function TreeCanvasInner({
     return map;
   }, [tree.chapters]);
 
+  const phaseColorByNode = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [nodeId, info] of phaseInfoByNode) {
+      map.set(nodeId, info.color);
+    }
+    return map;
+  }, [phaseInfoByNode]);
+
   const desiredNodes: Node<NodeData>[] = useMemo(() => {
     const dataFor = (node: SkillTree["nodes"][number]): NodeData => {
       const activeNode = activeNodeId === node.id;
       const minimizedForNode = activeNode && activeNodeMinimized;
       const contextEnabled = !isMobile && Boolean(onNodeContextMenu);
       const fogZone = fogZones.get(node.id) ?? "explored";
-      const traceRole = traceRoleFor(node.id);
       const dissolve = dissolveNodeIds.has(node.id);
       const phaseFocused = phaseFocusNodeIds.has(node.id);
       const phaseInfo = phaseInfoByNode.get(node.id);
@@ -1597,8 +1824,8 @@ function TreeCanvasInner({
       const cacheKey = `${signature}::${equippedFrame}::${activeNode ? 1 : 0}::${
         minimizedForNode ? 1 : 0
       }::${contextEnabled ? 1 : 0}::${isMobile ? 1 : 0}::${fogZone}::${
-        traceRole ?? ""
-      }::${dissolve ? 1 : 0}::${phaseFocused ? 1 : 0}::${
+        dissolve ? 1 : 0
+      }::${phaseFocused ? 1 : 0}::${
         phaseFocused ? (phaseFocusColor ?? "") : ""
       }::${phaseInfo?.title ?? ""}::${phaseInfo?.color ?? ""}::${
         phaseInfo?.symbol ?? ""
@@ -1614,7 +1841,7 @@ function TreeCanvasInner({
         activeNode,
         activeNodeMinimized: minimizedForNode,
         fogZone,
-        traceRole,
+        traceRole: null,
         dissolve,
         phaseFocused,
         phaseFocusColor: phaseFocused ? phaseFocusColor : undefined,
@@ -1628,16 +1855,11 @@ function TreeCanvasInner({
     };
 
     return tree.nodes.map((node) => {
-      const traceDimmed =
-        traceActive &&
-        !traceNodeIds.has(node.id) &&
-        node.id !== traceTargetId &&
-        !traceNextUnlockIds.has(node.id);
       const phaseDimmed =
         phaseFocusNodeIds.size > 0 && !phaseFocusNodeIds.has(node.id);
 
       let nodeStyle = NODE_STYLE_VISIBLE;
-      if (traceDimmed || phaseDimmed) nodeStyle = NODE_STYLE_TRACE_DIMMED;
+      if (phaseDimmed) nodeStyle = NODE_STYLE_TRACE_DIMMED;
       if (matchingNodeIds && !matchingNodeIds.has(node.id)) {
         nodeStyle = NODE_STYLE_DIMMED;
       }
@@ -1664,12 +1886,7 @@ function TreeCanvasInner({
     isMobile,
     onNodeContextMenu,
     fogZones,
-    traceRoleFor,
     dissolveNodeIds,
-    traceActive,
-    traceNodeIds,
-    traceNextUnlockIds,
-    traceTargetId,
     phaseFocusNodeIds,
     phaseFocusColor,
     phaseInfoByNode,
@@ -1708,19 +1925,25 @@ function TreeCanvasInner({
   const edges: Edge[] = useMemo(() => {
     const cosmetic = getEdgeStyle(equippedEdge);
     const allowDash = Boolean(cosmetic.dash);
+    const animatedFrontierIds = new Set<string>();
+    if (fxEnabled) {
+      const maxAnimated = tree.edges.length >= 60 ? 24 : tree.edges.length;
+      for (const edge of tree.edges) {
+        if (animatedFrontierIds.size >= maxAnimated) break;
+        const s = statusById.get(edge.source) ?? "Locked";
+        const t = statusById.get(edge.target) ?? "Locked";
+        if (s !== "Locked" && t !== "Locked") {
+          animatedFrontierIds.add(`e${edge.source}-${edge.target}`);
+        }
+      }
+    }
 
     return tree.edges.map((edge) => {
+        const edgeId = `e${edge.source}-${edge.target}`;
         const sourceStatus = statusById.get(edge.source) ?? "Locked";
         const targetStatus = statusById.get(edge.target) ?? "Locked";
         const locked =
           sourceStatus === "Locked" || targetStatus === "Locked";
-        const traceKey = edgeTraceId(edge.source, edge.target);
-        const ancestorTrace =
-          traceActive && (pathTrace?.ancestorEdgeIds.has(traceKey) ?? false);
-        const nextTrace =
-          traceActive &&
-          (pathTrace?.nextUnlockEdgeIds.has(traceKey) ?? false);
-        const trace = ancestorTrace ? "ancestor" : nextTrace ? "next" : null;
 
         let stroke = "var(--color-rpg-text-dimmed)";
         let strokeWidth = cosmetic.width;
@@ -1741,29 +1964,13 @@ function TreeCanvasInner({
           if (allowDash) strokeDasharray = "8 6";
           opacity = 1;
         } else if (locked) {
-          // Keep inactive conduits readable instead of letting them fade into
-          // the canvas at low zoom levels.
           stroke = "var(--color-rpg-text-dimmed)";
           strokeWidth = Math.max(2, cosmetic.width * 0.9);
           if (allowDash) strokeDasharray = "5 5";
           opacity = 0.82;
         }
 
-        if (ancestorTrace) {
-          stroke =
-            "color-mix(in srgb, var(--tier-mastered) 55%, var(--accent-primary))";
-          strokeWidth = Math.max(3, strokeWidth + 0.8);
-          strokeDasharray = "10 8";
-          opacity = 1;
-          glow = true;
-        } else if (nextTrace) {
-          stroke = "var(--accent-warm)";
-          strokeWidth = Math.max(2.2, strokeWidth);
-          strokeDasharray = "4 6";
-          opacity = 1;
-        } else if (traceActive) {
-          opacity = Math.min(opacity, 0.28);
-        }
+        const edgeFxEnabled = animatedFrontierIds.has(edgeId);
 
         const styleKey = `${stroke}|${strokeWidth}|${strokeDasharray ?? ""}|${opacity}`;
         let edgeStyle = EDGE_STYLE_CACHE.get(styleKey);
@@ -1772,9 +1979,10 @@ function TreeCanvasInner({
           EDGE_STYLE_CACHE.set(styleKey, edgeStyle);
         }
 
+        const edgeInteractive = !nodesLocked;
         const dataKey = `${tree.id}:${edge.source}->${edge.target}:${equippedEdge}:${
-          fxEnabled ? 1 : 0
-        }:${locked ? 1 : 0}:${glow ? 1 : 0}:${trace ?? ""}`;
+          edgeFxEnabled ? 1 : 0
+        }:${locked ? 1 : 0}:${glow ? 1 : 0}:${edgeInteractive ? 1 : 0}`;
         let edgeData = EDGE_DATA_CACHE.get(dataKey);
         if (!edgeData) {
           edgeData = {
@@ -1782,10 +1990,11 @@ function TreeCanvasInner({
             source: edge.source,
             target: edge.target,
             edgeStyle: equippedEdge,
-            fxEnabled,
+            fxEnabled: edgeFxEnabled,
             locked,
             glow,
-            trace,
+            interactive: edgeInteractive,
+            trace: null,
           };
           EDGE_DATA_CACHE.set(dataKey, edgeData);
         }
@@ -1811,8 +2020,7 @@ function TreeCanvasInner({
     selectedEdgeId,
     onDisconnectNodes,
     equippedEdge,
-    traceActive,
-    pathTrace,
+    nodesLocked,
   ]);
 
   const searchResults = useMemo(() => {
@@ -1845,10 +2053,13 @@ function TreeCanvasInner({
         suppressNodeClickRef.current = null;
         return;
       }
-      setHoveredTraceNodeId(null);
+      if (hoveredTraceIdRef.current !== null) {
+        hoveredTraceIdRef.current = null;
+        applyDomPathTrace();
+      }
       onNodeClick(node.id);
     },
-    [onNodeClick]
+    [onNodeClick, applyDomPathTrace]
   );
   const handleEdgeClick = useCallback(
     (_event: ReactMouseEvent, edge: Edge) => setSelectedEdgeId(edge.id),
@@ -1856,10 +2067,11 @@ function TreeCanvasInner({
   );
   const handlePaneClick = useCallback(() => {
     setSelectedEdgeId(null);
-    setHoveredTraceNodeId(null);
-    setPinnedTraceNodeId(null);
+    hoveredTraceIdRef.current = null;
+    pinnedTraceIdRef.current = null;
+    applyDomPathTrace(null);
     onCanvasInteract?.();
-  }, [onCanvasInteract]);
+  }, [onCanvasInteract, applyDomPathTrace]);
 
   const handleNodeDragStart = useCallback(() => {
     isDraggingNodeRef.current = true;
@@ -1946,9 +2158,14 @@ function TreeCanvasInner({
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       void fitView({ padding: 0.2, duration: 300 });
+      window.setTimeout(() => {
+        const vp = getViewport();
+        syncZoomTier(vp.zoom);
+        radarMiniMapRef.current?.updateViewport(vp);
+      }, 340);
     });
     return () => cancelAnimationFrame(frame);
-  }, [layoutKey, fitView]);
+  }, [layoutKey, fitView, getViewport, syncZoomTier]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -1970,12 +2187,17 @@ function TreeCanvasInner({
     : null;
 
   return (
-    <div className="canvas-touch-surface relative h-full w-full overflow-hidden bg-rpg-bg">
+    <div
+      ref={canvasShellRef}
+      data-zoom-tier="high"
+      className="canvas-touch-surface relative h-full w-full overflow-hidden bg-rpg-bg"
+    >
       <CanvasAtmosphere
         themeId={activeTheme}
         patternId={activePattern}
         fxEnabled={fxEnabled}
         paused={atmospherePaused || !fxEnabled}
+        viewportMovingRef={viewportMovingRef}
       />
 
       {canvasTexture === "hex-wireframe" && (
@@ -2046,7 +2268,9 @@ function TreeCanvasInner({
           onNodeDragStart={handleNodeDragStart}
           onNodeDragStop={handleNodeDragStop}
           onConnect={handleConnect}
-          onMoveStart={onCanvasInteract}
+          onMoveStart={handleViewportMoveStart}
+          onMove={handleViewportMove}
+          onMoveEnd={handleViewportMoveEnd}
           onEdgeClick={handleEdgeClick}
           onPaneClick={handlePaneClick}
           connectionLineStyle={{ stroke: primary, strokeWidth: 2 }}
@@ -2064,8 +2288,10 @@ function TreeCanvasInner({
           multiSelectionKeyCode="Shift"
           zoomOnPinch={isMobile ? true : undefined}
           zoomOnDoubleClick={isMobile ? false : undefined}
-          onlyRenderVisibleElements
-          minZoom={isMobile ? 0.25 : 0.5}
+          onlyRenderVisibleElements={
+            tree.nodes.length > 220 && !smoothPanMode
+          }
+          minZoom={0.2}
           maxZoom={isMobile ? 1.8 : 2}
           style={{ background: "transparent" }}
         >
@@ -2222,6 +2448,20 @@ function TreeCanvasInner({
                   <LayoutGrid className="h-3.5 w-3.5 text-rpg-accent" />
                   {canvasTextureLabel}
                 </button>
+
+                {tree.nodes.length > 180 && (
+                  <button
+                    onClick={() => setSmoothPanMode((mode) => !mode)}
+                    title="Pre-render all nodes to eliminate mid-pan culling hitches"
+                    className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[10px] font-bold transition ${
+                      smoothPanMode
+                        ? "border-rpg-accent/60 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/70 text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+                    }`}
+                  >
+                    Smooth Pan
+                  </button>
+                )}
 
                 {soundscapePrefs &&
                   onChangeSoundscapePrefs &&
@@ -2913,25 +3153,39 @@ function TreeCanvasInner({
 
           {minimapPrefs.visibility !== "hidden" &&
             minimapPrefs.viewMode === "radar" && (
-              <MiniMap
-                position="top-right"
-                className="block !z-30 max-w-full"
-                style={{
-                  marginTop: minimapOffsetTop,
-                  marginRight: 12,
-                }}
-                pannable
-                zoomable
+              <RadarMiniMap
+                ref={radarMiniMapRef}
+                nodes={tree.nodes}
+                nodePositions={nodePositions}
+                phaseColorByNode={phaseColorByNode}
+                matchingNodeIds={matchingNodeIds}
+                activeTheme={activeTheme}
                 width={radarSize.width}
                 height={radarSize.height}
+                marginTop={minimapOffsetTop}
+                stylePreset={minimapPrefs.stylePreset}
                 bgColor={minimapStyle.bgColor}
                 maskColor={minimapStyle.maskColor}
                 maskStrokeColor={minimapStyle.maskStrokeColor}
                 maskStrokeWidth={minimapStyle.maskStrokeWidth}
                 nodeBorderRadius={minimapStyle.nodeBorderRadius}
                 nodeStrokeWidth={minimapStyle.nodeStrokeWidth}
-                nodeStrokeColor="var(--color-rpg-border-hover)"
-                nodeColor={minimapNodeColor}
+                overlay={minimapStyle.overlay}
+                containerSize={containerSize}
+                initialViewport={{ x: 0, y: 0, zoom: 1 }}
+                onPanToGraphPoint={(gx, gy) => {
+                  const vp = getViewport();
+                  void setCenter(gx, gy, { zoom: vp.zoom, duration: 0 });
+                }}
+                onZoomStep={(deltaY) => {
+                  const vp = getViewport();
+                  const factor = deltaY < 0 ? 1.12 : 0.89;
+                  const nextZoom = Math.min(
+                    isMobile ? 1.8 : 2,
+                    Math.max(0.2, vp.zoom * factor)
+                  );
+                  void zoomTo(nextZoom, { duration: 100 });
+                }}
               />
             )}
 
@@ -3196,6 +3450,17 @@ function TreeCanvasInner({
                   >
                     {nodesLocked ? "Unlock Nodes" : "Lock Nodes"}
                   </button>
+                  <button
+                    onClick={() => setSmoothPanMode((mode) => !mode)}
+                    title="Pre-render all nodes to avoid culling hitches while panning"
+                    className={`flex-1 rounded-md border px-1 py-1.5 text-[8px] font-bold ${
+                      smoothPanMode
+                        ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                    }`}
+                  >
+                    Smooth Pan
+                  </button>
                 </div>
 
                 <div className="mt-2 text-[8px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
@@ -3300,11 +3565,12 @@ function TreeCanvasInner({
           }}
           onTrace={() => {
             setActionSheetNodeId(null);
-            setHoveredTraceNodeId(null);
+            hoveredTraceIdRef.current = null;
             if (!pathTraceEnabled) {
               updateVisualPrefs({ pathTrace: true });
             }
-            setPinnedTraceNodeId(actionSheetNode.id);
+            pinnedTraceIdRef.current = actionSheetNode.id;
+            applyDomPathTrace(actionSheetNode.id);
           }}
           onToggleRusty={() => {
             setActionSheetNodeId(null);
@@ -3403,6 +3669,13 @@ function TreeCanvasInner({
         <div className="pointer-events-none absolute left-1/2 top-24 z-30 -translate-x-1/2 rounded-lg border border-rpg-warning/40 bg-rpg-panel/95 px-3 py-2 text-[10px] font-bold text-rpg-warning shadow-2xl">
           {toast}
         </div>
+      )}
+
+      {perfHudEnabled && (
+        <PerfHudOverlay
+          shellRef={canvasShellRef}
+          getCanvasRenders={getCanvasRenders}
+        />
       )}
     </div>
   );

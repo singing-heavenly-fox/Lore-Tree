@@ -8,6 +8,7 @@ interface CanvasAtmosphereProps {
   patternId: string;
   fxEnabled: boolean;
   paused?: boolean;
+  viewportMovingRef?: { current: boolean };
 }
 
 type PatternEffect =
@@ -307,6 +308,7 @@ function CanvasAtmosphere({
   patternId,
   fxEnabled,
   paused = false,
+  viewportMovingRef,
 }: CanvasAtmosphereProps) {
   const activeTheme = themeId;
   const activePattern = patternId;
@@ -340,7 +342,7 @@ function CanvasAtmosphere({
 
     const applyResize = () => {
       const rect = container?.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       width = Math.max(1, rect?.width || canvas.clientWidth || 1);
       height = Math.max(1, rect?.height || canvas.clientHeight || 1);
       canvas.width = Math.floor(width * dpr);
@@ -397,7 +399,18 @@ function CanvasAtmosphere({
       }
     };
 
+    let lastPaintTimestamp = 0;
+
     const draw = (timestamp: number) => {
+      if (viewportMovingRef?.current) {
+        frame = requestAnimationFrame(draw);
+        return;
+      }
+      if (lastPaintTimestamp !== 0 && timestamp - lastPaintTimestamp < 33) {
+        frame = requestAnimationFrame(draw);
+        return;
+      }
+      lastPaintTimestamp = timestamp;
       const time = timestamp / 1000;
       context.clearRect(0, 0, width, height);
 
@@ -795,7 +808,7 @@ function CanvasAtmosphere({
       context.clearRect(0, 0, width, height);
       cleanupResize();
     };
-  }, [fxEnabled, paused, preset, primary, secondary, effect]);
+  }, [fxEnabled, paused, preset, primary, secondary, effect, viewportMovingRef]);
 
   useEffect(() => {
     const spotlight = spotlightRef.current;
@@ -807,6 +820,7 @@ function CanvasAtmosphere({
     }
 
     const handlePointerMove = (event: PointerEvent) => {
+      if (viewportMovingRef?.current) return;
       const layer = spotlight.parentElement;
       if (!layer) return;
 
@@ -830,7 +844,7 @@ function CanvasAtmosphere({
       passive: true,
     });
     return () => window.removeEventListener("pointermove", handlePointerMove);
-  }, [fxEnabled, paused]);
+  }, [fxEnabled, paused, viewportMovingRef]);
 
   const glowClass = fxEnabled ? "atmosphere-glow" : "";
   const pausedClass = paused ? "atmosphere-paused" : "";
@@ -842,17 +856,17 @@ function CanvasAtmosphere({
       className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
     >
       <div
-        className={`absolute -left-[18%] -top-[22%] h-[85%] w-[85%] rounded-full blur-3xl ${glowClass} ${pausedClass}`}
+        className={`absolute -left-[18%] -top-[22%] h-[85%] w-[85%] rounded-full ${glowClass} ${pausedClass}`}
         style={{
-          background: `radial-gradient(circle, ${primary}52 0%, ${primary}38 38%, transparent 72%)`,
+          background: `radial-gradient(circle, ${primary}3d 0%, ${primary}24 34%, ${primary}0d 56%, transparent 74%)`,
         }}
       />
       <div
-        className={`absolute -right-[16%] -bottom-[24%] h-[80%] w-[80%] rounded-full blur-3xl ${
+        className={`absolute -right-[16%] -bottom-[24%] h-[80%] w-[80%] rounded-full ${
           fxEnabled ? "atmosphere-glow-b" : ""
         } ${pausedClass}`}
         style={{
-          background: `radial-gradient(circle, ${secondary}4d 0%, ${secondary}33 40%, transparent 74%)`,
+          background: `radial-gradient(circle, ${secondary}38 0%, ${secondary}1f 36%, ${secondary}0a 58%, transparent 76%)`,
         }}
       />
 

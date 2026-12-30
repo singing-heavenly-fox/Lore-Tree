@@ -88,8 +88,13 @@ import {
 import {
   formatTimerClock,
   syncFocusTimer,
-  type FocusTimerState,
 } from "./utils/focusTimer";
+import {
+  getFocusTimerState,
+  setFocusTimerState,
+  useFocusTimer,
+  useFocusTimerStatus,
+} from "./utils/focusTimerStore";
 import {
   playComplete,
   playLevelUp,
@@ -393,6 +398,71 @@ function addXpToProfile(profile: Profile, xp: number): Profile {
   };
 }
 
+const MINIMIZED_ORB_RING = 2 * Math.PI * 24;
+
+function MinimizedOrbTimerBadge({
+  nodeId,
+  variant = "pill",
+}: {
+  nodeId: string;
+  variant?: "pill" | "tray";
+}) {
+  const timer = useFocusTimer();
+  if (!timer?.isRunning || timer.nodeId !== nodeId) return null;
+  if (variant === "tray") {
+    return (
+      <span className="ml-auto shrink-0 font-mono text-[7px] font-bold text-rpg-warning">
+        {formatTimerClock(timer.secondsLeft)}
+      </span>
+    );
+  }
+  return (
+    <span className="shrink-0 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-1.5 py-0.5 font-mono text-[9px] font-bold text-rpg-warning">
+      {formatTimerClock(timer.secondsLeft)}
+    </span>
+  );
+}
+
+function OrbTimerProgressOverlay({ nodeId }: { nodeId: string }) {
+  const timer = useFocusTimer();
+  if (!timer || timer.nodeId !== nodeId) return null;
+  const progress =
+    timer.durationMinutes > 0
+      ? Math.min(1, Math.max(0, 1 - timer.secondsLeft / (timer.durationMinutes * 60)))
+      : 0;
+  return (
+    <>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 52 52"
+        className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+        fill="none"
+      >
+        <circle
+          cx="26"
+          cy="26"
+          r="24"
+          stroke="var(--color-rpg-border)"
+          strokeWidth="2"
+        />
+        <circle
+          cx="26"
+          cy="26"
+          r="24"
+          stroke="var(--color-rpg-warning)"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={MINIMIZED_ORB_RING}
+          strokeDashoffset={MINIMIZED_ORB_RING * (1 - progress)}
+        />
+      </svg>
+      <span className="absolute bottom-1 rounded-full bg-rpg-panel px-1 font-mono text-[7px] font-bold text-rpg-warning">
+        {Math.ceil(timer.secondsLeft / 60)}m
+      </span>
+    </>
+  );
+}
+
 export default function App() {
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null);
   const [openNodes, setOpenNodes] = useState<OpenNodeEntry[]>([]);
@@ -497,7 +567,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [quizNodeId, setQuizNodeId] = useState<string | null>(null);
-  const [focusTimer, setFocusTimer] = useState<FocusTimerState | null>(null);
+  const focusTimerStatus = useFocusTimerStatus();
   const [layoutNonce, setLayoutNonce] = useState(0);
   const [appToast, setAppToast] = useState<{
     message: string;
@@ -1046,7 +1116,7 @@ export default function App() {
     setDrawerNodeId(null);
     setQuizNodeId(null);
     setSkillEditor(null);
-    setFocusTimer((previous) =>
+    setFocusTimerState((previous) =>
       previous && demoIds.has(previous.treeId) ? null : previous
     );
     setAppToast({ tone: "info", message: "Demo trees cleared." });
@@ -2234,7 +2304,7 @@ export default function App() {
     (nodeId: string, minutes: number) => {
       const safeMinutes = Math.max(1, Math.floor(minutes));
       const now = Date.now();
-      setFocusTimer({
+      setFocusTimerState({
         nodeId,
         treeId: activeTree.id,
         durationMinutes: safeMinutes,
@@ -2249,7 +2319,7 @@ export default function App() {
   );
 
   const handleFocusTimerPause = useCallback(() => {
-    setFocusTimer((previous) => {
+    setFocusTimerState((previous) => {
       if (!previous || !previous.isRunning) return previous;
       const now = Date.now();
       const accumulatedMs =
@@ -2268,7 +2338,7 @@ export default function App() {
   }, []);
 
   const handleFocusTimerResume = useCallback(() => {
-    setFocusTimer((previous) =>
+    setFocusTimerState((previous) =>
       previous
         ? syncFocusTimer({
             ...previous,
@@ -2280,35 +2350,36 @@ export default function App() {
   }, []);
 
   const handleFocusTimerReset = useCallback(() => {
-    setFocusTimer(null);
+    setFocusTimerState(null);
   }, []);
 
   const handleFocusTimerPillClick = useCallback(() => {
-    if (!focusTimer) return;
+    const activeTimer = getFocusTimerState();
+    if (!activeTimer) return;
     setLibrary((previous) =>
-      previous.trees.some((tree) => tree.id === focusTimer.treeId)
-        ? { ...previous, activeTreeId: focusTimer.treeId }
+      previous.trees.some((tree) => tree.id === activeTimer.treeId)
+        ? { ...previous, activeTreeId: activeTimer.treeId }
         : previous
     );
     const targetTree = library.trees.find(
-      (treeItem) => treeItem.id === focusTimer.treeId
+      (treeItem) => treeItem.id === activeTimer.treeId
     );
     const targetNode = targetTree?.nodes.find(
-      (node) => node.id === focusTimer.nodeId
+      (node) => node.id === activeTimer.nodeId
     );
 
     if (targetTree && targetNode) {
       const existing = openNodes.find(
-        (entry) => entry.nodeId === focusTimer.nodeId
+        (entry) => entry.nodeId === activeTimer.nodeId
       );
       if (existing) {
-        setDrawerNodeId(focusTimer.nodeId);
+        setDrawerNodeId(activeTimer.nodeId);
       } else {
         const focusResourceUrl =
-          resourceUrls[`${targetTree.id}:${focusTimer.nodeId}`] ?? "";
+          resourceUrls[`${targetTree.id}:${activeTimer.nodeId}`] ?? "";
         const entry: OpenNodeEntry = {
           drawerKey: computeDrawerKey(targetNode, focusResourceUrl),
-          nodeId: focusTimer.nodeId,
+          nodeId: activeTimer.nodeId,
           treeId: targetTree.id,
           treeTitle: targetTree.title,
           nodeSnapshot: targetNode,
@@ -2319,16 +2390,16 @@ export default function App() {
           setPendingOpenNode(entry);
         } else {
           setOpenNodes(merged.next);
-          setDrawerNodeId(focusTimer.nodeId);
+          setDrawerNodeId(activeTimer.nodeId);
         }
       }
     }
     setSkillEditor(null);
     setQuizNodeId(null);
-  }, [focusTimer, library.trees, openNodes, resourceUrls]);
+  }, [library.trees, openNodes, resourceUrls]);
 
   const soundscapeAutoActive =
-    soundscapePrefs.autoPlayWithTimer && Boolean(focusTimer?.isRunning);
+    soundscapePrefs.autoPlayWithTimer && focusTimerStatus.isRunning;
   const soundscapeActive =
     soundscapePrefs.activeLayers.length > 0 &&
     (soundscapeManual || soundscapeAutoActive);
@@ -2372,7 +2443,7 @@ export default function App() {
   }, [soundscapePrefs]);
 
   const musicAutoActive =
-    soundscapePrefs.autoPlayWithTimer && Boolean(focusTimer?.isRunning);
+    soundscapePrefs.autoPlayWithTimer && focusTimerStatus.isRunning;
   const musicOwned = (profile.ownedMusicTracks ?? []).includes(
     profile.equippedMusicTrack ?? ""
   );
@@ -2437,54 +2508,30 @@ export default function App() {
   }, [isMobile]);
 
   useEffect(() => {
-    if (!focusTimer?.isRunning) return;
-
-    const interval = window.setInterval(() => {
-      setFocusTimer((previous) =>
-        previous && previous.isRunning ? syncFocusTimer(previous) : previous
-      );
-    }, 1000);
-    const handleVisibility = () => {
-      // Catch up immediately after a phone lock, tab switch, or IDE hop.
-      setFocusTimer((previous) =>
-        previous ? syncFocusTimer(previous) : previous
-      );
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", handleVisibility);
-    };
-  }, [focusTimer?.isRunning]);
-
-  useEffect(() => {
     if (
-      !focusTimer ||
-      !focusTimer.isRunning ||
-      focusTimer.secondsLeft > 0
+      !focusTimerStatus.completed ||
+      !focusTimerStatus.nodeId ||
+      !focusTimerStatus.treeId
     ) {
       return;
     }
 
-    const completed = focusTimer;
+    const completedTreeId = focusTimerStatus.treeId;
+    const completedNodeId = focusTimerStatus.nodeId;
+    const completedMinutes = focusTimerStatus.durationMinutes;
     const timeout = window.setTimeout(() => {
-      setFocusTimer((previous) =>
+      setFocusTimerState((previous) =>
         previous &&
-        previous.nodeId === completed.nodeId &&
-        previous.treeId === completed.treeId
+        previous.nodeId === completedNodeId &&
+        previous.treeId === completedTreeId
           ? null
           : previous
       );
-      handleFocusComplete(
-        completed.treeId,
-        completed.nodeId,
-        completed.durationMinutes
-      );
+      handleFocusComplete(completedTreeId, completedNodeId, completedMinutes);
     }, 0);
 
     return () => window.clearTimeout(timeout);
-  }, [focusTimer, handleFocusComplete]);
+  }, [focusTimerStatus, handleFocusComplete]);
 
   const handleToggleBoss = useCallback(
     (nodeId: string) => {
@@ -2765,7 +2812,7 @@ export default function App() {
       return next;
     });
 
-    setFocusTimer((previous) =>
+    setFocusTimerState((previous) =>
       previous && previous.nodeId === nodeId ? null : previous
     );
     setOpenNodes([]);
@@ -2838,7 +2885,7 @@ export default function App() {
       return next;
     });
 
-    setFocusTimer((previous) =>
+    setFocusTimerState((previous) =>
       previous && previous.treeId === treeId ? null : previous
     );
     setOpenNodes([]);
@@ -2949,7 +2996,7 @@ export default function App() {
         ),
       }));
 
-      setFocusTimer((previous) =>
+      setFocusTimerState((previous) =>
         previous && previous.treeId === treeId ? null : previous
       );
     },
@@ -3853,7 +3900,7 @@ export default function App() {
     setProgressByTree({});
     setResourceUrls({});
     setProfile(resetProfile);
-    setFocusTimer(null);
+    setFocusTimerState(null);
     setOpenNodes([]);
     setDrawerNodeId(null);
     setSkillEditor(null);
@@ -3978,19 +4025,6 @@ export default function App() {
       contextNode.resourceUrl ??
       "")
     : "";
-  const orbTimer =
-    orbEntry && focusTimer?.nodeId === orbEntry.nodeId ? focusTimer : null;
-  const orbProgress =
-    orbTimer && orbTimer.durationMinutes > 0
-      ? Math.min(
-          1,
-          Math.max(
-            0,
-            1 - orbTimer.secondsLeft / (orbTimer.durationMinutes * 60)
-          )
-        )
-      : 0;
-  const orbRing = 2 * Math.PI * 24;
 
   const handleOrbPointerDown = (
     event: ReactPointerEvent<HTMLDivElement>
@@ -4722,7 +4756,6 @@ export default function App() {
         onCopyBackup={handleCopyBackup}
         onDownloadBackup={handleDownloadBackup}
         onExportNotes={handleExportNotes}
-        focusTimer={focusTimer}
         onFocusTimerClick={handleFocusTimerPillClick}
         dailyChestReady={dailyChestReady}
         onReset={handleReset}
@@ -4963,12 +4996,7 @@ export default function App() {
                     {entry.treeTitle}
                   </span>
                 </span>
-                {focusTimer?.isRunning &&
-                  focusTimer.nodeId === entry.nodeId && (
-                    <span className="shrink-0 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-1.5 py-0.5 font-mono text-[9px] font-bold text-rpg-warning">
-                      {formatTimerClock(focusTimer.secondsLeft)}
-                    </span>
-                  )}
+                <MinimizedOrbTimerBadge nodeId={entry.nodeId} variant="pill" />
               </button>
               <button
                 onClick={() => removeOpenNode(entry.nodeId)}
@@ -5012,38 +5040,8 @@ export default function App() {
             orbPeeking ? "pointer-events-none opacity-20" : "opacity-100"
           } ${orbSnapping ? "transition-all duration-200" : ""}`}
         >
-          {orbTimer && (
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 52 52"
-              className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
-              fill="none"
-            >
-              <circle
-                cx="26"
-                cy="26"
-                r="24"
-                stroke="var(--color-rpg-border)"
-                strokeWidth="2"
-              />
-              <circle
-                cx="26"
-                cy="26"
-                r="24"
-                stroke="var(--color-rpg-warning)"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeDasharray={orbRing}
-                strokeDashoffset={orbRing * (1 - orbProgress)}
-              />
-            </svg>
-          )}
+          <OrbTimerProgressOverlay nodeId={orbEntry.nodeId} />
           <PlayCircle className="h-5 w-5 animate-pulse text-rpg-accent" />
-          {orbTimer && (
-            <span className="absolute bottom-1 rounded-full bg-rpg-panel px-1 font-mono text-[7px] font-bold text-rpg-warning">
-              {Math.ceil(orbTimer.secondsLeft / 60)}m
-            </span>
-          )}
           {minimizedEntries.length > 1 && (
             <span className="absolute -left-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full border border-rpg-border bg-rpg-panel px-1 text-[8px] font-bold text-rpg-text">
               {minimizedEntries.length}
@@ -5114,12 +5112,7 @@ export default function App() {
                       {entry.treeTitle}
                     </span>
                   </span>
-                  {focusTimer?.isRunning &&
-                    focusTimer.nodeId === entry.nodeId && (
-                      <span className="ml-auto shrink-0 font-mono text-[7px] font-bold text-rpg-warning">
-                        {formatTimerClock(focusTimer.secondsLeft)}
-                      </span>
-                    )}
+                  <MinimizedOrbTimerBadge nodeId={entry.nodeId} variant="tray" />
                 </button>
                 <button
                   onClick={() => removeOpenNode(entry.nodeId)}
@@ -5373,7 +5366,7 @@ export default function App() {
               onSaveRecallCards={(cards) => {
                 if (drawerNodeId) handleSaveRecallCards(drawerNodeId, cards);
               }}
-              focusTimer={focusTimer}
+              focusTimer={null}
               onStartFocusTimer={(minutes) => {
                 if (drawerNodeId) handleFocusTimerStart(drawerNodeId, minutes);
               }}

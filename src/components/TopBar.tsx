@@ -32,6 +32,7 @@ import {
   formatTimerClock,
   type FocusTimerState,
 } from "../utils/focusTimer";
+import { useFocusTimer } from "../utils/focusTimerStore";
 import { isSoundMuted, setSoundMuted } from "../utils/soundFx";
 import SigilIcon from "./SigilIcon";
 import { TITLE_ITEMS } from "../data/shopCatalog";
@@ -68,7 +69,7 @@ interface TopBarProps {
   onCopyBackup: () => void | Promise<void>;
   onDownloadBackup: () => void;
   onExportNotes: () => void;
-  focusTimer: FocusTimerState | null;
+  focusTimer?: FocusTimerState | null;
   onFocusTimerClick: () => void;
   dailyChestReady: boolean;
   onReset: () => void;
@@ -428,19 +429,14 @@ function TopBar({
               2× {formatTimerClock(Math.ceil(doubleXpRemaining / 1000))}
             </span>
           )}
-          {focusTimer && (
-            <button
-              onClick={onFocusTimerClick}
-              title="Reopen the focus timer node"
-              className="flex shrink-0 items-center gap-1.5 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2.5 py-1.5 text-[11px] font-bold text-rpg-warning transition hover:border-rpg-warning/60 hover:bg-rpg-warning/20"
-            >
-              <Clock3 className="h-3.5 w-3.5" />
-              <span className="font-mono tabular-nums">
-                {formatTimerClock(focusTimer.secondsLeft)}
-              </span>
-              {!focusTimer.isRunning && <Pause className="h-3 w-3" />}
-            </button>
-          )}
+          {(() => {
+            // Subscribe via isolated leaf component so TopBar/App don't re-render
+            return null;
+          })()}
+          <TopBarFocusPillDesktop
+            fallbackTimer={focusTimer}
+            onClick={onFocusTimerClick}
+          />
         </div>
 
         {/* Right: character, shop, primary action */}
@@ -519,18 +515,10 @@ function TopBar({
                 {formatTimerClock(Math.ceil(doubleXpRemaining / 1000))}
               </span>
             )}
-            {focusTimer && (
-              <button
-                onClick={onFocusTimerClick}
-                title="Reopen the focus timer node"
-                className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning"
-              >
-                <Clock3 className="h-3 w-3" />
-                <span className="font-mono tabular-nums">
-                  {formatTimerClock(focusTimer.secondsLeft)}
-                </span>
-              </button>
-            )}
+            <TopBarFocusPillMobile
+              fallbackTimer={focusTimer}
+              onClick={onFocusTimerClick}
+            />
           </div>
 
           <div className="relative" ref={overflowRef}>
@@ -753,6 +741,53 @@ function TopBar({
         </div>
       </div>
     </div>
+  );
+}
+
+function TopBarFocusPillDesktop({
+  fallbackTimer,
+  onClick,
+}: {
+  fallbackTimer?: FocusTimerState | null;
+  onClick: () => void;
+}) {
+  const liveTimer = useFocusTimer() ?? fallbackTimer;
+  if (!liveTimer) return null;
+  return (
+    <button
+      onClick={onClick}
+      title="Reopen the focus timer node"
+      className="flex shrink-0 items-center gap-1.5 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2.5 py-1.5 text-[11px] font-bold text-rpg-warning transition hover:border-rpg-warning/60 hover:bg-rpg-warning/20"
+    >
+      <Clock3 className="h-3.5 w-3.5" />
+      <span className="font-mono tabular-nums">
+        {formatTimerClock(liveTimer.secondsLeft)}
+      </span>
+      {!liveTimer.isRunning && <Pause className="h-3 w-3" />}
+    </button>
+  );
+}
+
+function TopBarFocusPillMobile({
+  fallbackTimer,
+  onClick,
+}: {
+  fallbackTimer?: FocusTimerState | null;
+  onClick: () => void;
+}) {
+  const liveTimer = useFocusTimer() ?? fallbackTimer;
+  if (!liveTimer) return null;
+  return (
+    <button
+      onClick={onClick}
+      title="Reopen the focus timer node"
+      className="flex shrink-0 items-center gap-1 rounded-full border border-rpg-warning/40 bg-rpg-warning/10 px-2 py-1 text-[10px] font-bold text-rpg-warning"
+    >
+      <Clock3 className="h-3 w-3" />
+      <span className="font-mono tabular-nums">
+        {formatTimerClock(liveTimer.secondsLeft)}
+      </span>
+    </button>
   );
 }
 

@@ -11,6 +11,7 @@ import {
   formatTimerClock,
   type FocusTimerState,
 } from "../utils/focusTimer";
+import { useFocusTimer } from "../utils/focusTimerStore";
 import {
   canUseNotifications,
   loadNotifyOnComplete,
@@ -133,7 +134,9 @@ function FocusTimerControl({
     loadNotifyOnComplete
   );
   const displayMode = timerDisplay;
-  const active = focusTimer?.nodeId === nodeId ? focusTimer : null;
+  const storeTimer = useFocusTimer();
+  const effectiveTimer = storeTimer ?? focusTimer;
+  const active = effectiveTimer?.nodeId === nodeId ? effectiveTimer : null;
   const totalSeconds = active
     ? Math.max(1, active.durationMinutes * 60)
     : focusMinutes * 60;
