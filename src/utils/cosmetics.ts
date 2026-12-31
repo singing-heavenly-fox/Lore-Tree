@@ -1,4 +1,5 @@
-// Shared visual mappings for node frames and edge styles
+// Shared visual mappings for Forge node frames and connector edge styles.
+// Every style uses theme CSS variables + --node-phase-color cleanly across dark & light modes.
 import type { CSSProperties } from "react";
 
 export type FrameShape =
@@ -12,10 +13,23 @@ export type FrameShape =
 export interface FrameStyle {
   container: string;
   style?: CSSProperties;
+  /** CSS clip-path applied ONLY to the inner surface so outer handles never clip. */
+  surfaceClipPath?: string;
+  /** SVG polygon points in 0..100 viewBox for crisp perimeter strokes on clipped frames. */
+  perimeterPolygonPoints?: string;
+  /** Inner double-border trim accent (e.g. Gilded Royal). */
+  doubleBorder?: boolean;
+  /** Subtle botanical crest indicator (Leaf Bloom). */
+  leafAccent?: boolean;
   runes: boolean;
   shape: FrameShape;
   shapeLabel: string;
 }
+
+const CHAMFER_CLIP =
+  "polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px)";
+const CRYSTAL_CLIP =
+  "polygon(10% 0, 90% 0, 100% 16%, 100% 84%, 90% 100%, 10% 100%, 0 84%, 0 16%)";
 
 const FRAME_STYLES: Record<string, FrameStyle> = {
   classic: {
@@ -27,52 +41,51 @@ const FRAME_STYLES: Record<string, FrameStyle> = {
   },
   "runic-brackets": {
     container:
-      "border-rpg-accent/60 shadow-[0_0_20px_var(--color-rpg-accent-glow)]",
-    style: { borderRadius: "0.5rem" },
+      "shadow-[0_0_20px_var(--color-rpg-accent-glow)]",
+    style: { borderRadius: "0.55rem" },
     runes: true,
     shape: "rounded",
     shapeLabel: "Rune-cut",
   },
   "cyber-chamfer": {
-    container: "border-cyan-400/50",
-    style: {
-      borderRadius: 0,
-      clipPath:
-        "polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px)",
-    },
+    container: "",
+    style: { borderRadius: "0.35rem" },
+    surfaceClipPath: CHAMFER_CLIP,
+    perimeterPolygonPoints: "6,0.5 99.5,0.5 99.5,87 94,99.5 0.5,99.5 0.5,13",
     runes: false,
     shape: "chamfer",
     shapeLabel: "Chamfered",
   },
   "gilded-royal": {
     container:
-      "border-rpg-warning shadow-[0_0_16px_color-mix(in_srgb,var(--color-rpg-warning)_25%,transparent)]",
-    style: { borderRadius: "2rem 2rem 0.5rem 0.5rem" },
+      "shadow-[0_0_16px_color-mix(in_srgb,var(--accent-warm)_26%,transparent)]",
+    style: { borderRadius: "1.75rem 1.75rem 0.6rem 0.6rem" },
+    doubleBorder: true,
     runes: false,
     shape: "arch",
     shapeLabel: "Arch",
   },
   "arcane-halo": {
-    container: "border-rpg-accent/60 arcane-halo-frame",
-    style: { borderRadius: "2rem" },
+    container: "arcane-halo-frame",
+    style: { borderRadius: "1.75rem" },
     runes: false,
     shape: "rounded",
     shapeLabel: "Halo",
   },
   "leaf-bloom": {
-    container: "border-emerald-400/50",
-    style: { borderRadius: "2.6rem 0.5rem 2.6rem 0.5rem" },
+    container: "",
+    style: { borderRadius: "2.25rem 0.55rem 2.25rem 0.55rem" },
+    leafAccent: true,
     runes: false,
     shape: "leaf",
     shapeLabel: "Leaf",
   },
   "crystal-prism": {
-    container: "border-fuchsia-400/50",
-    style: {
-      borderRadius: 0,
-      clipPath:
-        "polygon(12% 0, 88% 0, 100% 14%, 100% 86%, 88% 100%, 12% 100%, 0 86%, 0 14%)",
-    },
+    container: "",
+    style: { borderRadius: "0.5rem" },
+    surfaceClipPath: CRYSTAL_CLIP,
+    perimeterPolygonPoints:
+      "10,0.5 90,0.5 99.5,16 99.5,84 90,99.5 10,99.5 0.5,84 0.5,16",
     runes: false,
     shape: "octagon",
     shapeLabel: "Crystal",
@@ -89,6 +102,8 @@ export type EdgePathType = "bezier" | "smoothstep" | "straight";
 
 export interface EdgeStyle {
   type: EdgePathType;
+  /** Whether the cosmetic prefers stepped elbows when the active layout allows it. */
+  steppedPreference?: boolean;
   animated: boolean;
   dash?: string;
   width: number;
@@ -98,6 +113,7 @@ export interface EdgeStyle {
   shimmer: boolean;
   flowEnergy: boolean;
   comet: boolean;
+  endpointMarkers?: boolean;
 }
 
 const EDGE_STYLES: Record<string, EdgeStyle> = {
@@ -117,7 +133,7 @@ const EDGE_STYLES: Record<string, EdgeStyle> = {
     type: "bezier",
     animated: false,
     width: 2,
-    opacity: 0.8,
+    opacity: 0.82,
     orbs: false,
     twin: false,
     shimmer: false,
@@ -126,8 +142,9 @@ const EDGE_STYLES: Record<string, EdgeStyle> = {
   },
   "circuit-step": {
     type: "smoothstep",
+    steppedPreference: true,
     animated: true,
-    dash: "10 14",
+    dash: "10 12",
     width: 2,
     opacity: 0.85,
     orbs: false,
@@ -135,12 +152,13 @@ const EDGE_STYLES: Record<string, EdgeStyle> = {
     shimmer: false,
     flowEnergy: false,
     comet: false,
+    endpointMarkers: true,
   },
   "flowing-orbs": {
     type: "bezier",
     animated: false,
-    width: 1.8,
-    opacity: 0.75,
+    width: 1.9,
+    opacity: 0.78,
     orbs: true,
     twin: false,
     shimmer: false,
@@ -149,8 +167,9 @@ const EDGE_STYLES: Record<string, EdgeStyle> = {
   },
   "twin-ley-lines": {
     type: "smoothstep",
+    steppedPreference: true,
     animated: false,
-    width: 1.4,
+    width: 1.5,
     opacity: 0.9,
     orbs: false,
     twin: true,

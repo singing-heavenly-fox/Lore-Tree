@@ -3,6 +3,28 @@
 export type NodeStatus = "Locked" | "Available" | "Completed";
 export type RecallCardSource = "video" | "notes" | "manual";
 
+export const LAYOUT_MODES = [
+  "phase-grid",
+  "vertical",
+  "horizontal",
+  "compact-snake",
+  "canopy-tree",
+  "radial-compass",
+  "journey-trail",
+  "rpg-constellation",
+] as const;
+
+export type LayoutMode = (typeof LAYOUT_MODES)[number];
+
+/** Backward-compatible input union accepting canonical IDs and legacy aliases. */
+export type TreeLayoutMode =
+  | LayoutMode
+  | "snake"
+  | "canopy"
+  | "radial"
+  | "journey"
+  | "constellation";
+
 export interface SkillNode {
   id: string;
   title: string;
@@ -62,6 +84,7 @@ export interface SkillTree {
   nodes: SkillNode[];
   edges: SkillEdge[];
   chapters?: SkillChapter[];
+  layoutMode?: TreeLayoutMode;
   prestigeLevel?: number;
   mapPosition?: { x: number; y: number };
   nodePositions?: Record<string, { x: number; y: number }>;

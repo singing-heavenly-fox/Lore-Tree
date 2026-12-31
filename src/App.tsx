@@ -20,9 +20,12 @@ import {
   isDemoBannerVisible,
 } from "./data/demoWorkspace";
 import {
+  computeMemoizedNodePositions,
   layoutTree,
+  normalizeLayoutMode,
   pruneTreePrerequisites,
   recommendInitialLayoutMode,
+  type LayoutMode,
   type TreeLayoutMode,
 } from "./utils/layout";
 import {
@@ -194,6 +197,7 @@ interface CanvasSnapshot {
   nodes: SkillNode[];
   edges: SkillEdge[];
   chapters?: SkillChapter[];
+  layoutMode?: LayoutMode;
   nodePositions?: Record<string, { x: number; y: number }>;
   progress?: UserProgress;
 }
@@ -209,6 +213,7 @@ interface CanvasHistoryStack {
 }
 
 const MAX_CANVAS_HISTORY = 25;
+const DEFAULT_OWNED_MUSIC_TRACKS = ["midnight-lofi"];
 
 type SkillEditorState =
   | { mode: "create" }
@@ -569,6 +574,8 @@ export default function App() {
   const [quizNodeId, setQuizNodeId] = useState<string | null>(null);
   const focusTimerStatus = useFocusTimerStatus();
   const [layoutNonce, setLayoutNonce] = useState(0);
+  const [recentUnlockedIds, setRecentUnlockedIds] = useState<string[]>([]);
+  const recentUnlockedTimerRef = useRef<number | null>(null);
   const [appToast, setAppToast] = useState<{
     message: string;
     tone: "info" | "warning";
@@ -652,6 +659,9 @@ export default function App() {
             nodeIds: [...chapter.nodeIds],
           }))
         : undefined,
+      ...(activeTree.layoutMode
+        ? { layoutMode: normalizeLayoutMode(activeTree.layoutMode) }
+        : {}),
       ...(activeTree.nodePositions
         ? { nodePositions: { ...activeTree.nodePositions } }
         : {}),
@@ -709,6 +719,9 @@ export default function App() {
                       ...chapter,
                       nodeIds: [...chapter.nodeIds],
                     }))
+                  : undefined,
+                layoutMode: snapshot.layoutMode
+                  ? normalizeLayoutMode(snapshot.layoutMode)
                   : undefined,
                 nodePositions: snapshot.nodePositions
                   ? { ...snapshot.nodePositions }
@@ -1391,17 +1404,22 @@ export default function App() {
   );
 
   const handleAutoLayout = useCallback(
-    (mode: TreeLayoutMode = "vertical") => {
+    (rawMode?: TreeLayoutMode) => {
       recordCanvasHistory("auto-layout");
-      // Clean up redundant transitive prerequisites before Dagre re-runs so
+      // Clean up redundant transitive prerequisites before re-running layout so
       // existing spiderweb trees simplify in place (and persist via storage).
       updateActiveTree((current) => {
+        const mode = normalizeLayoutMode(
+          rawMode ?? current.layoutMode,
+          recommendInitialLayoutMode(current)
+        );
         const pruned = pruneTreePrerequisites(current);
         const positioned = layoutTree(pruned, mode);
         const byId = new Map(positioned.map((p) => [p.id, p]));
 
         return {
           ...pruned,
+          layoutMode: mode,
           nodePositions: undefined,
           nodes: pruned.nodes.map((node) => {
             const position = byId.get(node.id);
@@ -1540,62 +1558,37 @@ export default function App() {
       nodes: nodesWithStatus,
       edges: activeTree.edges,
       chapters: activeTree.chapters,
+      ...(activeTree.layoutMode
+        ? { layoutMode: normalizeLayoutMode(activeTree.layoutMode) }
+        : {}),
+      ...(activeTree.prestigeLevel
+        ? { prestigeLevel: activeTree.prestigeLevel }
+        : {}),
+      ...(activeTree.nodePositions
+        ? { nodePositions: activeTree.nodePositions }
+        : {}),
+      ...(activeTree.mapPosition
+        ? { mapPosition: activeTree.mapPosition }
+        : {}),
     }),
     [
       activeTree.id,
       activeTree.title,
       activeTree.edges,
       activeTree.chapters,
+      activeTree.layoutMode,
+      activeTree.prestigeLevel,
+      activeTree.nodePositions,
+      activeTree.mapPosition,
       nodesWithStatus,
     ]
   );
 
-  // Re-run Dagre only when the tree structure changes (not on progress changes)
-  const nodePositions = useMemo(() => {
-    // Referencing the nonce intentionally forces a fresh Dagre pass when the
-    // user clicks Auto-Layout.
-    void layoutNonce;
-    const saved = new Map<string, { x: number; y: number }>();
-
-    // Legacy tree-level positions first, then per-node positions take priority.
-    for (const [nodeId, position] of Object.entries(
-      activeTree.nodePositions ?? {}
-    )) {
-      if (Number.isFinite(position.x) && Number.isFinite(position.y)) {
-        saved.set(nodeId, position);
-      }
-    }
-    for (const node of activeTree.nodes) {
-      if (
-        node.position &&
-        Number.isFinite(node.position.x) &&
-        Number.isFinite(node.position.y)
-      ) {
-        saved.set(node.id, node.position);
-      }
-    }
-
-    // Skip the full Dagre pass when every node already has a manual position.
-    const allSaved =
-      activeTree.nodes.length > 0 &&
-      activeTree.nodes.every((node) => saved.has(node.id));
-    const dagreById = new Map<string, { x: number; y: number }>();
-    if (!allSaved) {
-      for (const position of layoutTree(
-        activeTree,
-        recommendInitialLayoutMode(activeTree)
-      )) {
-        dagreById.set(position.id, { x: position.x, y: position.y });
-      }
-    }
-
-    return Object.fromEntries(
-      activeTree.nodes.map((node) => [
-        node.id,
-        saved.get(node.id) ?? dagreById.get(node.id) ?? { x: 0, y: 0 },
-      ])
-    );
-  }, [activeTree, layoutNonce]);
+  // Re-run layout only when tree structure or saved positions change (never on note/XP/timer edits)
+  const nodePositions = useMemo(
+    () => computeMemoizedNodePositions(activeTree, layoutNonce),
+    [activeTree, layoutNonce]
+  );
 
   const completedCount = useMemo(
     () => activeTree.nodes.filter((node) => completedSet.has(node.id)).length,
@@ -1665,8 +1658,44 @@ export default function App() {
         );
       } else {
         playComplete();
+        const nextCompleted = new Set(completedSet);
+        nextCompleted.add(nodeId);
+        const unlockedChildren = activeTree.nodes
+          .filter(
+            (candidate) =>
+              candidate.id !== nodeId &&
+              !completedSet.has(candidate.id) &&
+              candidate.prerequisites.includes(nodeId) &&
+              candidate.prerequisites.every((req) => nextCompleted.has(req))
+          )
+          .map((candidate) => candidate.id);
+
+        if (unlockedChildren.length > 0) {
+          setRecentUnlockedIds(unlockedChildren);
+          if (recentUnlockedTimerRef.current !== null) {
+            window.clearTimeout(recentUnlockedTimerRef.current);
+          }
+          recentUnlockedTimerRef.current = window.setTimeout(() => {
+            recentUnlockedTimerRef.current = null;
+            setRecentUnlockedIds([]);
+          }, 2000);
+        }
+
+        setAppToast({
+          tone: "info",
+          message:
+            unlockedChildren.length > 0
+              ? `+${node.xp} XP · Completed! Unlocked ${unlockedChildren.length} skill${unlockedChildren.length > 1 ? "s" : ""}.`
+              : `+${node.xp} XP · ${node.title} completed!`,
+        });
       }
-      setDrawerNodeId(null);
+
+      // Close NodeDrawer directly on completion (and remove any open/minimized
+      // entry for this node so it never lingers as a floating Video Orb).
+      setOpenNodes((previous) =>
+        previous.filter((entry) => entry.nodeId !== nodeId)
+      );
+      setDrawerNodeId((previous) => (previous === nodeId ? null : previous));
     },
     [
       activeTree.id,
@@ -2821,7 +2850,13 @@ export default function App() {
     setQuizNodeId(null);
   }, [activeTree.id, recordCanvasHistory, updateActiveTree]);
 
-  const handleAddTree = useCallback((nextTree: SkillTree) => {
+  const handleAddTree = useCallback((rawTree: SkillTree) => {
+    const nextTree: SkillTree = {
+      ...rawTree,
+      layoutMode: rawTree.layoutMode
+        ? normalizeLayoutMode(rawTree.layoutMode)
+        : recommendInitialLayoutMode(rawTree),
+    };
     setLibrary((previous) => {
       const exists = previous.trees.some((tree) => tree.id === nextTree.id);
       const trees = exists
@@ -3060,9 +3095,20 @@ export default function App() {
       title: activeTree.title,
       nodes: nodesWithStatus,
       edges: activeTree.edges,
+      ...(activeTree.chapters ? { chapters: activeTree.chapters } : {}),
+      ...(activeTree.layoutMode
+        ? { layoutMode: normalizeLayoutMode(activeTree.layoutMode) }
+        : {}),
     };
     await copyTextToClipboard(JSON.stringify(exportTree, null, 2));
-  }, [activeTree.id, activeTree.title, activeTree.edges, nodesWithStatus]);
+  }, [
+    activeTree.id,
+    activeTree.title,
+    activeTree.edges,
+    activeTree.chapters,
+    activeTree.layoutMode,
+    nodesWithStatus,
+  ]);
 
   // Smart reset: clear completion for the current tree, but keep it loaded.
   const handleReset = useCallback(() => {
@@ -4916,7 +4962,9 @@ export default function App() {
                 onChangeSoundscapePrefs={setSoundscapePrefs}
                 soundscapeActive={soundscapeActive}
                 onToggleSoundscape={handleToggleSoundscape}
-                ownedMusicTracks={profile.ownedMusicTracks ?? ["midnight-lofi"]}
+                ownedMusicTracks={
+                  profile.ownedMusicTracks ?? DEFAULT_OWNED_MUSIC_TRACKS
+                }
                 equippedMusicTrack={
                   profile.equippedMusicTrack ?? "midnight-lofi"
                 }
@@ -4928,6 +4976,7 @@ export default function App() {
                 recentCompletedNodeId={
                   progress.completed[progress.completed.length - 1] ?? null
                 }
+                recentUnlockedIds={recentUnlockedIds}
               />
               </Suspense>
               </ErrorBoundary>

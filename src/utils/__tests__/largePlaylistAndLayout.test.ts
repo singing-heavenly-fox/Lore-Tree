@@ -99,7 +99,7 @@ describe("largePlaylistAndLayout", () => {
   it("clusters multi-phase trees into non-overlapping Phase Grid RPG districts and recommends smart initial layout", () => {
     const tree = makeLinearTree(60, true); // 6 phases x 10 nodes
     expect(recommendInitialLayoutMode(tree)).toBe("phase-grid");
-    expect(recommendInitialLayoutMode(makeLinearTree(12, false))).toBe("snake");
+    expect(recommendInitialLayoutMode(makeLinearTree(12, false))).toBe("compact-snake");
     expect(recommendInitialLayoutMode(makeLinearTree(6, false))).toBe("vertical");
 
     const positions = layoutTree(tree, "phase-grid");

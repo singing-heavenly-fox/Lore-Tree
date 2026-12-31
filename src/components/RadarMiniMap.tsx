@@ -39,7 +39,7 @@ interface RadarMiniMapProps {
   activeTheme: string;
   width: number;
   height: number;
-  marginTop: number;
+  marginTop?: number;
   stylePreset: MinimapStylePreset;
   bgColor: string;
   maskColor: string;
@@ -73,7 +73,6 @@ const RadarMiniMap = memo(
       activeTheme,
       width,
       height,
-      marginTop,
       stylePreset,
       bgColor,
       maskStrokeColor,
@@ -113,7 +112,7 @@ const RadarMiniMap = memo(
       if (!Number.isFinite(minX)) {
         return { minX: -200, minY: -200, spanX: 600, spanY: 400 };
       }
-      const pad = 180;
+      const pad = 220;
       const rawW = Math.max(400, maxX - minX + pad * 2);
       const rawH = Math.max(300, maxY - minY + pad * 2);
       const scale = Math.min(width / rawW, height / rawH);
@@ -325,15 +324,11 @@ const RadarMiniMap = memo(
         onMouseLeave={handleMouseUp}
         onWheel={handleWheel}
         style={{
-          position: "absolute",
-          top: 0,
-          right: 12,
-          marginTop,
+          position: "relative",
           width,
           height,
-          zIndex: 30,
         }}
-        className="overflow-hidden rounded-b-xl border border-t-0 border-rpg-border shadow-xl cursor-crosshair select-none"
+        className="overflow-hidden cursor-crosshair select-none"
       >
         <canvas
           ref={canvasRef}

@@ -8,6 +8,22 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: "v2.0",
+    date: "Dec 31, 2026",
+    title: "Version 2.0",
+    changes: [
+      "Updated the app version to v2.0.",
+      "Expanded Auto-Layout with 4 new RPG/mind-map modes—Canopy Tree (bottom-up organic tree with trunk & bough paths), Radial Compass (360-degree sectored hub & rings), Journey Trail (winding adventure path), and RPG Constellation (starlight nexus web)—alongside Phase Grid, Vertical Tree, Horizontal Flow, and Compact Snake.",
+      "Replaced the text-only layout menu with a 2-column Visual Layout Picker featuring mini layout diagrams and a Full Cards / Compact Nodes card-density toggle on desktop and mobile, and fixed active layout selection persistence across tree switches and reloads.",
+      "Added universal interactive Phase Header banners across all 8 layouts displaying phase color orbs, live completion counts (completed / total), progress bars, and click-to-pan / Shift+click-to-filter actions that stay legible when zoomed out.",
+      "Equipped skill cards with 4-side edge routing, phase color-coding (tinted headers, blended borders, and compact phase dots instead of overflowing in-card phase pills), crisp 1px theme-reactive borders, translucent Fog of War mist cards, and a Cross-Phase Lines toggle (Subtle, On, Hover Only) to tame long cross-district lines.",
+      "Unified all Forge Node Frames and Connector Edge styles across all 8 layouts cleanly alongside phase tinting and Compact Nodes, with interactive Phase Tint swatches and Card Density switching inside the Forge Live Preview.",
+      "Added smart first-node session camera framing (focusing Phase 1's starting root at readable zoom on launch and tree switches while keeping Fit View available), direct Skill Drawer closing upon completion (clearing any lingering floating orb while pulsing newly unlocked next skills), and a scrollable Mobile Phase Jump pill bar.",
+      "Boosted performance on 200–350+ node trees by caching layout positions, edge handles, and backdrop geometry across note/XP/timer edits, isolating 1-second Focus Timer ticks to HUD controls, pausing heavy animations and edge hit-testing while panning/zooming, widening Radar MiniMap world bounds across all 8 layouts, and locking canvas touch gestures so mobile scrolling in panels never drags the viewport.",
+      "Storage and backups: all existing localStorage keys, IndexedDB stores, Forge item IDs, saved manual positions, optional visual preferences (loretree-visual-prefs), compressed tree share links, and .loretree.json backup compatibility remain fully intact (accepting both canonical and legacy layout names and never exporting API keys).",
+    ],
+  },
+  {
     id: "v1.1.9",
     date: "Dec 29, 2026",
     title: "Version 1.1.9",

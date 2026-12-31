@@ -41,6 +41,7 @@ import {
 import type { Profile } from "../utils/storage";
 import { getTheme, getThemeMode } from "../utils/themes";
 import { getEdgeStyle, getFrameStyle } from "../utils/cosmetics";
+import { PHASE_PALETTE, getPhaseColor } from "../utils/phaseColors";
 import { getPattern } from "../utils/patterns";
 import { getLevel } from "../utils/profile";
 import SigilIcon from "./SigilIcon";
@@ -343,26 +344,122 @@ function SectionBanner({
 function MiniNode({
   frameId,
   label,
+  phaseColor,
+  compact = false,
+  status = "Available",
 }: {
   frameId: string;
   label: string;
+  phaseColor: string;
+  compact?: boolean;
+  status?: "Completed" | "Available";
 }) {
   const frame = getFrameStyle(frameId);
+  const isClipped = Boolean(
+    frame.surfaceClipPath && frame.perimeterPolygonPoints
+  );
+  const borderColor =
+    status === "Completed"
+      ? `color-mix(in srgb, var(--color-rpg-success) 72%, ${phaseColor})`
+      : `color-mix(in srgb, var(--color-rpg-accent) 72%, ${phaseColor})`;
+
   return (
     <div
-      className={`relative w-[92px] shrink-0 border bg-rpg-panel/60 p-2 text-center ${frame.container}`}
-      style={frame.style}
+      className={`relative w-[108px] shrink-0 ${
+        !isClipped ? frame.container : ""
+      }`}
+      style={{
+        borderRadius: frame.style?.borderRadius ?? "0.75rem",
+      }}
     >
-      <div className="truncate text-[8px] font-bold text-rpg-text">{label}</div>
-      <div className="mt-1 space-y-0.5">
-        <span className="block h-0.5 w-full rounded-full bg-rpg-border" />
-        <span className="block h-0.5 w-2/3 rounded-full bg-rpg-border/70" />
+      {isClipped && frame.perimeterPolygonPoints && (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+        >
+          <polygon
+            points={frame.perimeterPolygonPoints}
+            fill="none"
+            stroke={borderColor}
+            strokeWidth="2.2"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+      )}
+      <div
+        className={`relative px-2.5 py-2 text-left ${
+          isClipped ? "border-0" : "border"
+        }`}
+        style={{
+          borderRadius: frame.style?.borderRadius ?? "0.75rem",
+          backgroundColor: "var(--color-rpg-panel)",
+          backgroundImage: `linear-gradient(180deg, color-mix(in srgb, ${phaseColor} 18%, transparent) 0%, transparent 24px)`,
+          ...(isClipped
+            ? { clipPath: frame.surfaceClipPath }
+            : { borderColor }),
+        }}
+      >
+        {frame.doubleBorder && !isClipped && (
+          <span
+            aria-hidden="true"
+            style={{
+              borderRadius: "inherit",
+              borderColor: `color-mix(in srgb, var(--accent-warm, var(--color-rpg-warning)) 55%, ${phaseColor})`,
+            }}
+            className="pointer-events-none absolute inset-[2px] border opacity-65"
+          />
+        )}
+        {frame.runes && (
+          <span
+            aria-hidden="true"
+            style={{ color: phaseColor }}
+            className="pointer-events-none absolute right-1.5 top-0.5 text-[7px] opacity-75"
+          >
+            ᚱ
+          </span>
+        )}
+        <div className="flex items-center gap-1">
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: phaseColor }}
+          />
+          <div className="min-w-0 flex-1 truncate text-[8.5px] font-bold text-rpg-text">
+            {label}
+          </div>
+        </div>
+        {!compact && (
+          <div className="mt-1 space-y-0.5">
+            <span className="block h-0.5 w-full rounded-full bg-rpg-border" />
+            <span className="block h-0.5 w-2/3 rounded-full bg-rpg-border/70" />
+          </div>
+        )}
+        <div className="mt-1 flex items-center justify-between text-[7px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+          <span>XP 100</span>
+          <span
+            style={{
+              color:
+                status === "Completed"
+                  ? "var(--color-rpg-success)"
+                  : "var(--color-rpg-accent)",
+            }}
+          >
+            {status === "Completed" ? "Done" : "Open"}
+          </span>
+        </div>
       </div>
     </div>
   );
 }
 
-function MiniConnector({ edgeId }: { edgeId: string }) {
+function MiniConnector({
+  edgeId,
+  phaseColor,
+}: {
+  edgeId: string;
+  phaseColor: string;
+}) {
   const cosmetic = getEdgeStyle(edgeId);
   const path =
     cosmetic.type === "smoothstep"
@@ -370,6 +467,7 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
       : "M 4 12 C 20 12, 36 28, 52 28";
   const flowClass = cosmetic.animated ? "conduit-dash-flow" : undefined;
   const energyClass = cosmetic.flowEnergy ? "conduit-energy-flow" : undefined;
+  const blendedStroke = `color-mix(in srgb, ${phaseColor} 58%, var(--color-rpg-accent))`;
 
   return (
     <svg
@@ -381,14 +479,14 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
         <>
           <path
             d={path}
-            stroke="var(--color-rpg-accent)"
+            stroke={blendedStroke}
             strokeWidth={cosmetic.width}
             opacity={cosmetic.opacity}
             transform="translate(0 -2)"
           />
           <path
             d={path}
-            stroke="var(--color-rpg-accent)"
+            stroke={blendedStroke}
             strokeWidth={cosmetic.width}
             opacity={cosmetic.opacity * 0.85}
             transform="translate(0 2)"
@@ -396,8 +494,8 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
           <path
             d={path}
             className={energyClass}
-            stroke="var(--color-rpg-success)"
-            strokeWidth="1"
+            stroke={phaseColor}
+            strokeWidth="1.2"
             strokeDasharray="7 82"
             strokeLinecap="round"
           />
@@ -406,7 +504,7 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
         <path
           d={path}
           className={flowClass}
-          stroke="var(--color-rpg-accent)"
+          stroke={blendedStroke}
           strokeWidth={cosmetic.width}
           strokeDasharray={cosmetic.dash}
           opacity={cosmetic.opacity}
@@ -414,11 +512,18 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
         />
       )}
 
+      {cosmetic.endpointMarkers && (
+        <>
+          <rect x="2" y="10" width="4" height="4" rx="0.8" fill={blendedStroke} />
+          <rect x="50" y="26" width="4" height="4" rx="0.8" fill={blendedStroke} />
+        </>
+      )}
+
       {cosmetic.shimmer && (
         <path
           d={path}
           className="conduit-beam-shimmer"
-          stroke="var(--color-rpg-success)"
+          stroke={phaseColor}
           strokeWidth="1.5"
           strokeDasharray="18 174"
           strokeLinecap="round"
@@ -427,7 +532,7 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
 
       {cosmetic.orbs && (
         <>
-          <circle r="2" fill="var(--color-rpg-accent)">
+          <circle r="2" fill={phaseColor}>
             <animateMotion dur="2.4s" repeatCount="indefinite" path={path} />
           </circle>
           <circle r="1.3" fill="var(--color-rpg-success)">
@@ -454,13 +559,13 @@ function MiniConnector({ edgeId }: { edgeId: string }) {
             y1="0"
             x2="-2"
             y2="0"
-            stroke="var(--color-rpg-accent)"
+            stroke={phaseColor}
             strokeWidth="1.6"
             strokeLinecap="round"
-            opacity="0.55"
+            opacity="0.6"
           />
-          <circle r="3.4" fill="var(--color-rpg-accent)" opacity="0.2" />
-          <circle r="1.8" fill="var(--color-rpg-accent)" />
+          <circle r="3.4" fill={phaseColor} opacity="0.22" />
+          <circle r="1.8" fill={phaseColor} />
           <circle cx="-1.8" r="0.8" fill="var(--color-rpg-success)" />
         </g>
       )}
@@ -759,6 +864,8 @@ export default function ShopModal({
   const [previewEdgeId, setPreviewEdgeId] = useState<string | null>(null);
   const [previewTitleId, setPreviewTitleId] = useState<string | null>(null);
   const [previewSigilId, setPreviewSigilId] = useState<string | null>(null);
+  const [previewPhaseIdx, setPreviewPhaseIdx] = useState(0);
+  const [previewCompact, setPreviewCompact] = useState(false);
   const [themeModeFilter, setThemeModeFilter] =
     useState<ThemeModeFilter>("all");
   const [previewingMusicId, setPreviewingMusicId] = useState<string | null>(
@@ -1076,14 +1183,68 @@ export default function ShopModal({
     </div>
   );
 
+  const previewPhaseSwatches = PHASE_PALETTE.slice(0, 4);
+  const activePreviewPhase =
+    previewPhaseSwatches[previewPhaseIdx % previewPhaseSwatches.length] ??
+    PHASE_PALETTE[0];
+  const previewPhaseColor = getPhaseColor(activePreviewPhase.id);
+
   const treeStylePreview = (
-    <div className="rounded-xl border border-rpg-border bg-rpg-panel/50 p-3">
-      <div className="flex items-center justify-center gap-2">
-        <MiniNode frameId={previewFrameId ?? profile.equippedFrame} label="Root" />
-        <MiniConnector edgeId={previewEdgeId ?? profile.equippedEdge} />
+    <div
+      className="rounded-xl border border-rpg-border bg-rpg-bg/70 p-3"
+      style={previewTheme.variables as CSSProperties}
+    >
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[9px]">
+        <div className="flex items-center gap-1.5">
+          <span className="font-bold uppercase tracking-wider text-rpg-text-dimmed">
+            Phase Tint:
+          </span>
+          {previewPhaseSwatches.map((swatch, idx) => {
+            const swatchColor = getPhaseColor(swatch.id);
+            const selected = idx === previewPhaseIdx;
+            return (
+              <button
+                key={swatch.id}
+                type="button"
+                onClick={() => setPreviewPhaseIdx(idx)}
+                title={`Preview with ${swatch.label} phase tint`}
+                className={`h-4 w-4 rounded-full border transition ${
+                  selected ? "scale-110 ring-2 ring-rpg-accent" : "opacity-75"
+                }`}
+                style={{
+                  backgroundColor: swatchColor,
+                  borderColor: "var(--color-rpg-panel)",
+                }}
+              />
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() => setPreviewCompact((c) => !c)}
+          className="rounded-md border border-rpg-border bg-rpg-panel px-2 py-0.5 font-bold text-rpg-text-dimmed transition hover:border-rpg-accent/40 hover:text-rpg-text"
+        >
+          {previewCompact ? "Compact Nodes" : "Full Cards"}
+        </button>
+      </div>
+      <div className="flex items-center justify-center gap-2 py-1">
         <MiniNode
           frameId={previewFrameId ?? profile.equippedFrame}
-          label="Skill"
+          label="Core Concept"
+          phaseColor={previewPhaseColor}
+          compact={previewCompact}
+          status="Completed"
+        />
+        <MiniConnector
+          edgeId={previewEdgeId ?? profile.equippedEdge}
+          phaseColor={previewPhaseColor}
+        />
+        <MiniNode
+          frameId={previewFrameId ?? profile.equippedFrame}
+          label="Target Skill"
+          phaseColor={previewPhaseColor}
+          compact={previewCompact}
+          status="Available"
         />
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[9px]">

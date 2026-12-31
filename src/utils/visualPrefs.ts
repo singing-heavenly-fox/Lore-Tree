@@ -7,16 +7,23 @@ export type CanvasTexture =
   | "crystal-facets"
   | "minimal";
 
+export type CrossPhaseLinesMode = "subtle" | "on" | "hover";
+export type CardDensityMode = "full" | "compact";
+
 export interface VisualPrefs {
   canvasTexture: CanvasTexture;
   pathTrace: boolean;
   fogOfWar: boolean;
+  crossPhaseLines: CrossPhaseLinesMode;
+  cardDensity: CardDensityMode;
 }
 
 export const DEFAULT_VISUAL_PREFS: VisualPrefs = {
   canvasTexture: "dots",
   pathTrace: true,
   fogOfWar: true,
+  crossPhaseLines: "subtle",
+  cardDensity: "full",
 };
 
 const CANVAS_TEXTURES: CanvasTexture[] = [
@@ -54,6 +61,16 @@ export function loadVisualPrefs(): VisualPrefs {
         typeof record.fogOfWar === "boolean"
           ? record.fogOfWar
           : DEFAULT_VISUAL_PREFS.fogOfWar,
+      crossPhaseLines:
+        record.crossPhaseLines === "on" ||
+        record.crossPhaseLines === "hover" ||
+        record.crossPhaseLines === "subtle"
+          ? record.crossPhaseLines
+          : DEFAULT_VISUAL_PREFS.crossPhaseLines,
+      cardDensity:
+        record.cardDensity === "compact" || record.cardDensity === "full"
+          ? record.cardDensity
+          : DEFAULT_VISUAL_PREFS.cardDensity,
     };
   } catch {
     return DEFAULT_VISUAL_PREFS;

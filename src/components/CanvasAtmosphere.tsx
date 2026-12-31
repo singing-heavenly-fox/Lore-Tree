@@ -856,17 +856,17 @@ function CanvasAtmosphere({
       className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
     >
       <div
-        className={`absolute -left-[18%] -top-[22%] h-[85%] w-[85%] rounded-full ${glowClass} ${pausedClass}`}
+        className={`absolute -inset-[10%] ${glowClass} ${pausedClass}`}
         style={{
-          background: `radial-gradient(circle, ${primary}3d 0%, ${primary}24 34%, ${primary}0d 56%, transparent 74%)`,
+          background: `radial-gradient(closest-side circle at 22% 22%, ${primary}38 0%, ${primary}1f 36%, ${primary}08 62%, transparent 88%)`,
         }}
       />
       <div
-        className={`absolute -right-[16%] -bottom-[24%] h-[80%] w-[80%] rounded-full ${
+        className={`absolute -inset-[10%] ${
           fxEnabled ? "atmosphere-glow-b" : ""
         } ${pausedClass}`}
         style={{
-          background: `radial-gradient(circle, ${secondary}38 0%, ${secondary}1f 36%, ${secondary}0a 58%, transparent 76%)`,
+          background: `radial-gradient(closest-side circle at 78% 78%, ${secondary}34 0%, ${secondary}1c 38%, ${secondary}07 64%, transparent 88%)`,
         }}
       />
 

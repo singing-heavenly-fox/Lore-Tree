@@ -7,6 +7,7 @@ import type {
   SkillTree,
   UserProgress,
 } from "../types/tree";
+import { normalizeLayoutMode } from "./layout";
 
 const NODE_STATUSES: NodeStatus[] = ["Locked", "Available", "Completed"];
 
@@ -365,12 +366,19 @@ export function normalizeSkillTree(input: unknown): SkillTree | null {
     });
   }
 
+  const hasLayoutField =
+    typeof input.layoutMode === "string" && input.layoutMode.trim().length > 0;
+  const layoutMode = hasLayoutField
+    ? normalizeLayoutMode(input.layoutMode)
+    : undefined;
+
   return {
     id,
     title,
     nodes: normalizedNodes,
     edges,
     ...(chapters.length > 0 ? { chapters } : {}),
+    ...(layoutMode ? { layoutMode } : {}),
     ...(Object.keys(nodePositions).length > 0 ? { nodePositions } : {}),
     ...(typeof (input.prestigeLevel ?? input.prestige) === "number" &&
     Number.isFinite(input.prestigeLevel ?? input.prestige) &&

@@ -185,12 +185,17 @@ select {
 
 .react-flow__node,
 .react-flow__node-skillNode,
+.react-flow__node-phaseHeader,
 .react-flow__node-skill {
   background: transparent !important;
   border: none !important;
   padding: 0 !important;
   box-shadow: none !important;
   transition: none !important;
+}
+
+.react-flow__node-phaseHeader {
+  pointer-events: none !important;
 }
 
 .react-flow__node.dragging {
@@ -962,7 +967,6 @@ select:focus-visible {
     0 0 22px var(--color-rpg-accent-glow),
     inset 0 0 12px var(--color-rpg-accent-glow);
   animation: arcane-halo-shimmer 3.5s ease-in-out infinite;
-  will-change: opacity, transform;
 }
 
 /* Lorebook print output */
@@ -1655,6 +1659,7 @@ ol.md-list {
 [data-viewport-moving="true"] .fog-mist-layer,
 [data-viewport-moving="true"] .geo-anim,
 [data-viewport-moving="true"] .geo-facet,
+[data-viewport-moving="true"] .arcane-halo-frame::after,
 [data-viewport-moving="true"] .node-unlock-pulse::after {
   animation-play-state: paused !important;
 }
@@ -1668,8 +1673,8 @@ ol.md-list {
   mix-blend-mode: normal !important;
 }
 
-/* Pure-CSS Sub-Pixel Zoom-LOD: hide tiny micro-elements when zoomed far out (< 0.36x)
-   while keeping card border, fill, title, phase tint, Fog veil, and trace ring 100% intact. */
+/* Pure-CSS Sub-Pixel Zoom-LOD: NEVER use display:none or change node/handle
+   dimensions across zoom tiers so ResizeObserver stays quiet and edges stay anchored. */
 [data-zoom-tier="low"] .skill-node-desc,
 [data-zoom-tier="low"] .skill-node-meta,
 [data-zoom-tier="low"] .skill-node-corner,
@@ -1677,21 +1682,49 @@ ol.md-list {
 [data-zoom-tier="low"] .react-flow__edge-textwrapper,
 [data-zoom-tier="low"] .conduit-edge-label,
 [data-zoom-tier="low"] .conduit-edge-ornament {
-  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 [data-zoom-tier="low"] .conduit-dash-flow,
 [data-zoom-tier="low"] .conduit-beam-shimmer,
 [data-zoom-tier="low"] .conduit-energy-flow,
 [data-zoom-tier="low"] .geo-anim,
-[data-zoom-tier="low"] .geo-facet {
+[data-zoom-tier="low"] .geo-facet,
+[data-zoom-tier="low"] .arcane-halo-frame::after {
   animation-play-state: paused !important;
+}
+
+/* Keep Phase Headers prominently readable as RPG region overview markers at low zoom
+   using pure CSS transform (never triggers layout reflow or ResizeObserver). */
+[data-zoom-tier="low"] .phase-header-pill {
+  transform: scale(1.18);
+  border-width: 1.5px;
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--phase-color, var(--color-rpg-accent)) 28%, transparent);
+}
+
+[data-zoom-tier="mid"] .phase-header-pill {
+  transform: scale(1.06);
 }
 
 /* Lightweight layout/style isolation with zero per-card composite layer explosion. */
 .skill-node-card {
   contain: layout style;
   transition: opacity 150ms ease, border-color 150ms ease;
+}
+
+.skill-node-card:hover {
+  box-shadow: 0 0 18px color-mix(in srgb, var(--node-phase-color, var(--accent-primary)) 26%, transparent);
+}
+
+.phase-header-node {
+  contain: layout style;
+  pointer-events: none;
+}
+
+.phase-header-pill {
+  pointer-events: auto;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
 /* Shared SVG data-URI mask pattern tiles (zero per-card inline <defs>). */
@@ -1955,9 +1988,9 @@ ol.md-list {
   pointer-events: none;
   border-radius: 9999px;
   background: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--fog-mist) 65%, transparent),
-    transparent 70%
+    closest-side circle,
+    color-mix(in srgb, var(--fog-mist) 62%, transparent) 0%,
+    transparent 92%
   );
   animation: fog-drift-a 30s ease-in-out infinite alternate;
   will-change: transform, opacity;
@@ -2043,8 +2076,12 @@ ol.md-list {
   transition: opacity 180ms ease;
 }
 
-[data-trace-active="true"] .react-flow__node:not([data-trace="target"]):not([data-trace="ancestor"]):not([data-trace="next"]) {
+[data-trace-active="true"] .react-flow__node:not([data-trace="target"]):not([data-trace="ancestor"]):not([data-trace="next"]):not(.react-flow__node-phaseHeader) {
   opacity: 0.25 !important;
+}
+
+[data-trace-active="true"] .react-flow__node-phaseHeader {
+  opacity: 0.72 !important;
 }
 
 [data-trace-active="true"] .react-flow__edge {
@@ -2053,6 +2090,11 @@ ol.md-list {
 
 [data-trace-active="true"] .react-flow__edge:not([data-trace="ancestor"]):not([data-trace="next"]) {
   opacity: 0.25 !important;
+}
+
+.react-flow__edge[data-trace="ancestor"],
+.react-flow__edge[data-trace="next"] {
+  opacity: 1 !important;
 }
 
 .react-flow__edge[data-trace="ancestor"] .react-flow__edge-path {
@@ -2371,9 +2413,18 @@ ol.md-list {
   contain-intrinsic-size: 0 140px;
 }
 
-/* Touch scroll containment */
+/* Touch scroll containment: prevent rubber-band/pull-to-refresh on the interactive
+   canvas pane while allowing native touch scrolling inside Panels, drawers, and sheets. */
 .canvas-touch-surface {
   overscroll-behavior: none;
+}
+
+.canvas-touch-surface .react-flow__pane {
+  touch-action: none;
+}
+
+.canvas-touch-surface .react-flow__panel {
+  touch-action: auto;
 }
 
 @media (max-width: 767px) {

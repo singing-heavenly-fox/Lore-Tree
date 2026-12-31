@@ -146,24 +146,18 @@ function GeometricPatternLayer({
             className={animated ? "geo-anim geo-breathe" : "geo-breathe"}
             style={{
               position: "absolute",
-              left: "-10%",
-              top: "-4%",
-              width: "68%",
-              height: "68%",
+              inset: "-10%",
               background:
-                "radial-gradient(circle, color-mix(in srgb, currentColor 45%, transparent) 0%, transparent 70%)",
+                "radial-gradient(closest-side circle at 24% 26%, color-mix(in srgb, currentColor 42%, transparent) 0%, transparent 82%)",
             }}
           />
           <div
             className={animated ? "geo-anim geo-breathe-slow" : "geo-breathe-slow"}
             style={{
               position: "absolute",
-              right: "-10%",
-              bottom: "-6%",
-              width: "74%",
-              height: "74%",
+              inset: "-10%",
               background:
-                "radial-gradient(circle, color-mix(in srgb, currentColor 38%, transparent) 0%, transparent 70%)",
+                "radial-gradient(closest-side circle at 76% 74%, color-mix(in srgb, currentColor 36%, transparent) 0%, transparent 84%)",
             }}
           />
         </div>

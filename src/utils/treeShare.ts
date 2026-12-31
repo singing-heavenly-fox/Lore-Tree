@@ -30,6 +30,7 @@ export function sanitizeTreeForShare(tree: SkillTree): SkillTree {
     nodes: tree.nodes,
     edges: tree.edges,
     ...(tree.chapters ? { chapters: tree.chapters } : {}),
+    ...(tree.layoutMode ? { layoutMode: tree.layoutMode } : {}),
     ...(tree.prestigeLevel ? { prestigeLevel: tree.prestigeLevel } : {}),
     ...(tree.mapPosition ? { mapPosition: tree.mapPosition } : {}),
     ...(tree.nodePositions ? { nodePositions: tree.nodePositions } : {}),

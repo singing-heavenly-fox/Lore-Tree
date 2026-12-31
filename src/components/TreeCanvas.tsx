@@ -28,6 +28,7 @@ import {
   useNodesState,
   useReactFlow,
   type Node,
+  type OnNodesChange,
   type Edge,
   type EdgeProps,
   type Connection,
@@ -69,6 +70,11 @@ import SkillNodeComponent, {
   type FogZone,
   type TraceRole,
 } from "./SkillNode";
+import PhaseHeaderNodeComponent, {
+  PHASE_HEADER_NODE_TYPE,
+  type PhaseHeaderNodeData,
+} from "./PhaseHeaderNode";
+import VisualLayoutPicker from "./VisualLayoutPicker";
 import PortalPopover from "./notes/PortalPopover";
 import SoundscapeControl from "./SoundscapeControl";
 import NodeActionSheet from "./NodeActionSheet";
@@ -78,9 +84,17 @@ import { isNodeRusty } from "../utils/review";
 import { getEdgeStyle } from "../utils/cosmetics";
 import { getTheme } from "../utils/themes";
 import {
+  LAYOUT_MODE_OPTIONS,
+  computeLayoutBackdrop,
   computePhaseDistrictBoxes,
+  computePhaseHeaderPlacements,
   computeTreeBoundsRatio,
+  getEdgePathTypeForLayout,
+  normalizeLayoutMode,
   recommendInitialLayoutMode,
+  resolveSmartHandles,
+  selectInitialFocusNodeId,
+  type LayoutMode,
   type TreeLayoutMode,
 } from "../utils/layout";
 import {
@@ -94,8 +108,10 @@ import {
   loadVisualPrefs,
   saveVisualPrefs,
   type CanvasTexture,
+  type CrossPhaseLinesMode,
   type VisualPrefs,
 } from "../utils/visualPrefs";
+import { perfCounters, recordDimensionChanges } from "../utils/perfCounters";
 import { computePathTrace } from "../utils/graphTrace";
 import { getPhaseColor, getPhaseSymbol } from "../utils/phaseColors";
 import type { SoundscapePrefs } from "../utils/soundFx";
@@ -105,6 +121,7 @@ type NodeData = {
   label: string;
   node: SkillTree["nodes"][number];
   frame: string;
+  cardDensity?: "full" | "compact";
   activeNode: boolean;
   activeNodeMinimized: boolean;
   fogZone: FogZone;
@@ -140,6 +157,7 @@ interface TreeCanvasProps {
   equippedEdge: string;
   atmospherePaused?: boolean;
   recentCompletedNodeId?: string | null;
+  recentUnlockedIds?: string[];
   onNodeMove?: (nodeId: string, position: { x: number; y: number }) => void;
   onShowFeed?: () => void;
   onAddSkill?: () => void;
@@ -450,7 +468,12 @@ function FilterDropdown({
   );
 }
 
-const NODE_TYPES = { skillNode: SkillNodeComponent };
+type CanvasNodeData = NodeData | PhaseHeaderNodeData;
+
+const NODE_TYPES = {
+  skillNode: SkillNodeComponent,
+  [PHASE_HEADER_NODE_TYPE]: PhaseHeaderNodeComponent,
+};
 
 const MINIMAP_STYLE_CONFIG: Record<
   MinimapStylePreset,
@@ -507,10 +530,13 @@ type ConduitEdgeData = {
   source?: string;
   target?: string;
   edgeStyle?: string;
+  layoutMode?: LayoutMode;
+  phaseColor?: string | null;
   fxEnabled?: boolean;
   locked?: boolean;
   glow?: boolean;
   interactive?: boolean;
+  connecting?: boolean;
   trace?: "ancestor" | "next" | null;
 };
 
@@ -526,6 +552,8 @@ const PerfHudOverlay = memo(function PerfHudOverlay({
     ms: 16.7,
     domNodes: 0,
     renders: 0,
+    skillRenders: 0,
+    dimChanges: 0,
   });
 
   useEffect(() => {
@@ -551,6 +579,8 @@ const PerfHudOverlay = memo(function PerfHudOverlay({
           ms: Number(maxFrameMs.toFixed(1)),
           domNodes,
           renders: getCanvasRenders(),
+          skillRenders: perfCounters.skillNodeRenders,
+          dimChanges: perfCounters.dimensionChanges,
         });
         frames = 0;
         maxFrameMs = 0;
@@ -570,7 +600,8 @@ const PerfHudOverlay = memo(function PerfHudOverlay({
       className="pointer-events-none absolute bottom-3 left-3 z-[80] rounded-lg border border-rpg-border bg-rpg-panel px-2.5 py-1.5 font-mono text-[11px] text-rpg-text shadow-lg tabular-nums"
     >
       {stats.fps} FPS · {stats.ms}ms max · {stats.domNodes} nodes ·{" "}
-      {stats.renders} renders
+      {stats.renders} renders · {stats.skillRenders} skills ·{" "}
+      {stats.dimChanges} dim
     </div>
   );
 });
@@ -598,13 +629,26 @@ function ConduitEdge({
   const edgeData = data as ConduitEdgeData | undefined;
   const onDisconnect = edgeData?.onDisconnect;
   const cosmetic = getEdgeStyle(edgeData?.edgeStyle ?? "dashed-pulse");
+  const layoutMode = edgeData?.layoutMode ?? "phase-grid";
+  const pathType = getEdgePathTypeForLayout(
+    layoutMode,
+    cosmetic.steppedPreference
+  );
+  const curvature =
+    layoutMode === "canopy-tree"
+      ? 0.38
+      : layoutMode === "journey-trail"
+        ? 0.28
+        : 0.25;
   const fxEnabled = edgeData?.fxEnabled ?? true;
   const locked = edgeData?.locked ?? false;
   const glow = edgeData?.glow ?? false;
   const trace = edgeData?.trace ?? null;
+  const ornamentAccent =
+    edgeData?.phaseColor ?? "var(--color-rpg-accent)";
 
   const [edgePath, labelX, labelY] = useMemo(() => {
-    const pathKey = `${cosmetic.type}|${sourceX.toFixed(1)}|${sourceY.toFixed(1)}|${targetX.toFixed(1)}|${targetY.toFixed(1)}|${sourcePosition}|${targetPosition}`;
+    const pathKey = `${pathType}|${curvature}|${sourceX.toFixed(1)}|${sourceY.toFixed(1)}|${targetX.toFixed(1)}|${targetY.toFixed(1)}|${sourcePosition}|${targetPosition}`;
     const cached = EDGE_PATH_CACHE.get(pathKey);
     if (cached) return cached;
 
@@ -617,11 +661,11 @@ function ConduitEdge({
       targetPosition,
     };
     const result =
-      cosmetic.type === "straight"
+      pathType === "straight"
         ? getStraightPath(common)
-        : cosmetic.type === "smoothstep"
-          ? getSmoothStepPath({ ...common, borderRadius: 18 })
-          : getBezierPath(common);
+        : pathType === "smoothstep"
+          ? getSmoothStepPath({ ...common, borderRadius: 16 })
+          : getBezierPath({ ...common, curvature });
 
     if (EDGE_PATH_CACHE.size > 1200) EDGE_PATH_CACHE.clear();
     EDGE_PATH_CACHE.set(pathKey, result);
@@ -633,7 +677,8 @@ function ConduitEdge({
     targetX,
     targetY,
     targetPosition,
-    cosmetic.type,
+    pathType,
+    curvature,
   ]);
 
   const stroke =
@@ -657,7 +702,16 @@ function ConduitEdge({
   const energyClass =
     fxEnabled && cosmetic.flowEnergy ? "conduit-energy-flow" : undefined;
 
-  const primaryInteractionWidth = selected ? 16 : edgeData?.interactive ? 10 : 0;
+  const primaryInteractionWidth =
+    selected || edgeData?.connecting ? 12 : 0;
+
+  // Perpendicular normal offset keeps Twin Ley-Lines separated cleanly on
+  // vertical, horizontal, radial, and diagonal Constellation edges alike.
+  const vx = targetX - sourceX;
+  const vy = targetY - sourceY;
+  const vLen = Math.hypot(vx, vy) || 1;
+  const nx = (-vy / vLen) * 2;
+  const ny = (vx / vLen) * 2;
 
   return (
     <>
@@ -670,7 +724,7 @@ function ConduitEdge({
           style={{
             stroke,
             strokeWidth: width + 7,
-            opacity: locked ? 0.05 : 0.13,
+            opacity: locked ? 0.05 : 0.14,
             strokeLinecap: "round",
           }}
         />
@@ -683,7 +737,10 @@ function ConduitEdge({
             path={edgePath}
             interactionWidth={primaryInteractionWidth}
             className={motionClass}
-            style={{ ...style, transform: "translateY(-2px)" }}
+            style={{
+              ...style,
+              transform: `translate(${nx.toFixed(2)}px, ${ny.toFixed(2)}px)`,
+            }}
           />
           <BaseEdge
             id={`${id}-twin`}
@@ -691,23 +748,25 @@ function ConduitEdge({
             interactionWidth={0}
             style={{
               ...style,
-              transform: "translateY(2px)",
+              transform: `translate(${(-nx).toFixed(2)}px, ${(-ny).toFixed(2)}px)`,
               opacity: opacity * 0.85,
             }}
           />
-          <BaseEdge
-            id={`${id}-energy`}
-            path={edgePath}
-            interactionWidth={0}
-            className={energyClass}
-            style={{
-              stroke: "var(--color-rpg-success)",
-              strokeWidth: 1.1,
-              strokeDasharray: "7 82",
-              opacity: locked ? 0.18 : 0.85,
-              strokeLinecap: "round",
-            }}
-          />
+          {fxEnabled && (
+            <BaseEdge
+              id={`${id}-energy`}
+              path={edgePath}
+              interactionWidth={0}
+              className={energyClass}
+              style={{
+                stroke: ornamentAccent,
+                strokeWidth: 1.2,
+                strokeDasharray: "7 82",
+                opacity: locked ? 0.18 : 0.88,
+                strokeLinecap: "round",
+              }}
+            />
+          )}
         </>
       ) : (
         <BaseEdge
@@ -719,6 +778,27 @@ function ConduitEdge({
         />
       )}
 
+      {cosmetic.endpointMarkers && !locked && (
+        <g className="conduit-edge-ornament" opacity={opacity * 0.9}>
+          <rect
+            x={sourceX - 2.5}
+            y={sourceY - 2.5}
+            width={5}
+            height={5}
+            rx={1}
+            fill={stroke}
+          />
+          <rect
+            x={targetX - 2.5}
+            y={targetY - 2.5}
+            width={5}
+            height={5}
+            rx={1}
+            fill={stroke}
+          />
+        </g>
+      )}
+
       {cosmetic.shimmer && (
         <BaseEdge
           id={`${id}-shimmer`}
@@ -726,7 +806,7 @@ function ConduitEdge({
           interactionWidth={0}
           className={shimmerClass}
           style={{
-            stroke: "var(--color-rpg-success)",
+            stroke: ornamentAccent,
             strokeWidth: Math.max(1.4, width - 0.5),
             strokeDasharray: "18 174",
             opacity: locked ? 0.15 : 0.8,
@@ -738,8 +818,8 @@ function ConduitEdge({
       {cosmetic.orbs && fxEnabled && (
         <g className="conduit-edge-ornament">
           <circle
-            r="2.2"
-            fill="var(--color-rpg-accent)"
+            r="2.3"
+            fill={ornamentAccent}
             opacity={locked ? 0.4 : 1}
           >
             <animateMotion
@@ -762,7 +842,7 @@ function ConduitEdge({
           </circle>
           <circle
             r="1.1"
-            fill="var(--color-rpg-accent)"
+            fill={ornamentAccent}
             opacity={locked ? 0.2 : 0.7}
           >
             <animateMotion
@@ -788,13 +868,13 @@ function ConduitEdge({
             y1="0"
             x2="-3"
             y2="0"
-            stroke="var(--color-rpg-accent)"
+            stroke={ornamentAccent}
             strokeWidth="2"
             strokeLinecap="round"
-            opacity="0.55"
+            opacity="0.6"
           />
-          <circle r="5" fill="var(--color-rpg-accent)" opacity="0.18" />
-          <circle r="2.4" fill="var(--color-rpg-accent)" />
+          <circle r="5" fill={ornamentAccent} opacity="0.2" />
+          <circle r="2.4" fill={ornamentAccent} />
           <circle cx="-2.5" r="1.1" fill="var(--color-rpg-success)" />
         </g>
       )}
@@ -883,6 +963,7 @@ function TreeCanvasInner({
   equippedEdge,
   atmospherePaused = false,
   recentCompletedNodeId = null,
+  recentUnlockedIds = [],
   onNodeMove,
   onShowFeed,
   onAddSkill,
@@ -932,7 +1013,10 @@ function TreeCanvasInner({
     canvasTexture,
     pathTrace: pathTraceEnabled,
     fogOfWar: fogOfWarEnabled,
+    crossPhaseLines: crossPhaseLinesMode = "subtle",
+    cardDensity = "full",
   } = visualPrefs;
+  const [isConnectingEdge, setIsConnectingEdge] = useState(false);
   const hoverTraceTimerRef = useRef<number | null>(null);
   const hoverCandidateRef = useRef<string | null>(null);
   const hoveredTraceIdRef = useRef<string | null>(null);
@@ -967,8 +1051,6 @@ function TreeCanvasInner({
     useState<MinimapPrefs>(loadMinimapPrefs);
   const [minimapStyleAnchor, setMinimapStyleAnchor] =
     useState<DOMRect | null>(null);
-  const minimapHeaderRef = useRef<HTMLDivElement>(null);
-  const [minimapHeaderHeight, setMinimapHeaderHeight] = useState(32);
   const [outlineFilter, setOutlineFilter] = useState<
     "all" | "available" | "rusty" | "done"
   >("all");
@@ -978,17 +1060,17 @@ function TreeCanvasInner({
   const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(
     null
   );
+  const [rfReady, setRfReady] = useState(false);
+  const userPannedRef = useRef(false);
+  const focusedCameraKeyRef = useRef<string | null>(null);
+  const hasMountedCameraRef = useRef(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
-  const [autoLayoutState, setAutoLayoutState] = useState<{
-    treeId: string;
-    mode: TreeLayoutMode;
-  } | null>(null);
-  const autoLayoutMode =
-    autoLayoutState?.treeId === tree.id
-      ? autoLayoutState.mode
-      : recommendInitialLayoutMode(tree);
-  const setAutoLayoutMode = (mode: TreeLayoutMode) =>
-    setAutoLayoutState({ treeId: tree.id, mode });
+  const autoLayoutMode: LayoutMode = tree.layoutMode
+    ? normalizeLayoutMode(tree.layoutMode)
+    : recommendInitialLayoutMode(tree);
+  const activeLayoutMeta =
+    LAYOUT_MODE_OPTIONS.find((opt) => opt.id === autoLayoutMode) ??
+    LAYOUT_MODE_OPTIONS[0];
   const [dismissedExtremeAspectTreeId, setDismissedExtremeAspectTreeId] =
     useState<string | null>(null);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -1073,13 +1155,41 @@ function TreeCanvasInner({
   }, [nodePositions]);
   const phaseDistrictFrames = useMemo(
     () =>
-      autoLayoutMode === "snake"
-        ? []
-        : computePhaseDistrictBoxes(tree, nodePositions),
-    [autoLayoutMode, nodePositions, tree],
+      autoLayoutMode === "phase-grid" ||
+      autoLayoutMode === "vertical" ||
+      autoLayoutMode === "horizontal"
+        ? computePhaseDistrictBoxes(tree, nodePositions)
+        : [],
+    [autoLayoutMode, nodePositions, tree]
   );
-  const suggestedRebalanceMode: TreeLayoutMode =
-    (tree.chapters?.length ?? 0) > 0 ? "phase-grid" : "snake";
+
+  // Cached via WeakMap<nodePositions> inside computeLayoutBackdrop so XP, notes,
+  // and timer updates never recompute Canopy/Radial/Constellation SVG paths.
+  const layoutBackdrop = useMemo(
+    () =>
+      computeLayoutBackdrop(
+        {
+          id: tree.id,
+          title: tree.title,
+          nodes: tree.nodes,
+          edges: tree.edges,
+          chapters: tree.chapters,
+        },
+        nodePositions,
+        autoLayoutMode
+      ),
+    [
+      autoLayoutMode,
+      nodePositions,
+      tree.id,
+      tree.title,
+      tree.edges,
+      tree.chapters,
+      tree.nodes,
+    ]
+  );
+  const suggestedRebalanceMode: LayoutMode =
+    (tree.chapters?.length ?? 0) > 0 ? "phase-grid" : "compact-snake";
   const showExtremeAspectHint =
     treeBounds.isExtremeAspect &&
     dismissedExtremeAspectTreeId !== tree.id;
@@ -1097,19 +1207,19 @@ function TreeCanvasInner({
     : minimapExpanded
       ? { width: 320, height: 240 }
       : { width: 200, height: 150 };
+  const maxRadarH = Math.max(120, containerSize.height - (isMobile ? 250 : 140));
   const radarSize = isMobile
     ? {
         width: Math.min(radarBaseSize.width, 200),
-        height: Math.min(radarBaseSize.height, 260),
+        height: Math.min(radarBaseSize.height, 260, maxRadarH),
       }
-    : radarBaseSize;
-  // Must match the top-right Panel's top margin (max-md:!mt-28 = 112px) or the
-  // MiniMap body paints over its own header controls.
-  const minimapOffsetTop =
-    (isMobile ? 112 : 12) + minimapHeaderHeight + 1;
+    : {
+        width: radarBaseSize.width,
+        height: Math.min(radarBaseSize.height, maxRadarH),
+      };
   const outlineSize = minimapExpanded
-    ? { width: 320, height: 460 }
-    : { width: 260, height: 300 };
+    ? { width: 320, height: Math.min(460, maxRadarH + 90) }
+    : { width: 260, height: Math.min(300, maxRadarH + 70) };
   const minimapStyle = MINIMAP_STYLE_CONFIG[minimapPrefs.stylePreset];
 
   const outlineNodes = useMemo(() => {
@@ -1276,19 +1386,25 @@ function TreeCanvasInner({
     applyDomPathTrace();
   }, [applyDomPathTrace]);
 
-  const handleViewportMoveStart = useCallback(() => {
-    viewportMovingRef.current = true;
-    canvasShellRef.current?.setAttribute("data-viewport-moving", "true");
-    if (motionEndTimerRef.current !== null) {
-      window.clearTimeout(motionEndTimerRef.current);
-      motionEndTimerRef.current = null;
-    }
-    if (hoverTraceTimerRef.current !== null) {
-      window.clearTimeout(hoverTraceTimerRef.current);
-      hoverTraceTimerRef.current = null;
-    }
-    onCanvasInteract?.();
-  }, [onCanvasInteract]);
+  const handleViewportMoveStart = useCallback(
+    (event: MouseEvent | TouchEvent | null) => {
+      if (event) {
+        userPannedRef.current = true;
+      }
+      viewportMovingRef.current = true;
+      canvasShellRef.current?.setAttribute("data-viewport-moving", "true");
+      if (motionEndTimerRef.current !== null) {
+        window.clearTimeout(motionEndTimerRef.current);
+        motionEndTimerRef.current = null;
+      }
+      if (hoverTraceTimerRef.current !== null) {
+        window.clearTimeout(hoverTraceTimerRef.current);
+        hoverTraceTimerRef.current = null;
+      }
+      onCanvasInteract?.();
+    },
+    [onCanvasInteract]
+  );
 
   const handleViewportMove = useCallback(
     (_event: unknown, viewport: Viewport) => {
@@ -1353,7 +1469,7 @@ function TreeCanvasInner({
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null;
       const nodeElement = target?.closest?.(
-        ".react-flow__node"
+        ".react-flow__node-skillNode"
       ) as HTMLElement | null;
       const nodeId = nodeElement?.getAttribute("data-id");
       if (nodeId) handleTraceEnter(nodeId);
@@ -1365,7 +1481,7 @@ function TreeCanvasInner({
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null;
       const nodeElement = target?.closest?.(
-        ".react-flow__node"
+        ".react-flow__node-skillNode"
       ) as HTMLElement | null;
       if (!nodeElement) return;
       const related =
@@ -1376,7 +1492,7 @@ function TreeCanvasInner({
       if (
         related &&
         related.nodeType === 1 &&
-        (related as Element).closest(".react-flow__node")
+        (related as Element).closest(".react-flow__node-skillNode")
       ) {
         return;
       }
@@ -1408,7 +1524,7 @@ function TreeCanvasInner({
       const target = event.target as HTMLElement | null;
       if (target?.closest(".react-flow__handle")) return;
       const nodeElement = target?.closest(
-        ".react-flow__node"
+        ".react-flow__node-skillNode"
       ) as HTMLElement | null;
       const nodeId = nodeElement?.getAttribute("data-id");
       if (!nodeId) return;
@@ -1483,15 +1599,16 @@ function TreeCanvasInner({
     saveMinimapPrefs(next);
   };
 
-  useEffect(() => {
-    const element = minimapHeaderRef.current;
-    if (!element) return;
-    const observer = new ResizeObserver((entries) => {
-      setMinimapHeaderHeight(entries[0]?.contentRect.height ?? 32);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [minimapPrefs.visibility, minimapPrefs.viewMode]);
+  const crossPhaseLabel: Record<CrossPhaseLinesMode, string> = {
+    subtle: "Subtle",
+    on: "On",
+    hover: "Hover",
+  };
+  const cycleCrossPhaseLines = () => {
+    const order: CrossPhaseLinesMode[] = ["subtle", "on", "hover"];
+    const next = order[(order.indexOf(crossPhaseLinesMode) + 1) % order.length];
+    updateVisualPrefs({ crossPhaseLines: next });
+  };
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -1772,10 +1889,11 @@ function TreeCanvasInner({
   const phaseInfoByNode = useMemo(() => {
     const map = new Map<
       string,
-      { title: string; color: string; symbol: string }
+      { id: string; title: string; color: string; symbol: string }
     >();
     (tree.chapters ?? []).forEach((chapter, index) => {
       const info = {
+        id: chapter.id,
         title: chapter.title,
         color: getPhaseColor(chapter.colorToken),
         symbol: getPhaseSymbol(index),
@@ -1794,6 +1912,11 @@ function TreeCanvasInner({
     }
     return map;
   }, [phaseInfoByNode]);
+
+  const recentUnlockedSet = useMemo(
+    () => new Set(recentUnlockedIds),
+    [recentUnlockedIds]
+  );
 
   const desiredNodes: Node<NodeData>[] = useMemo(() => {
     const dataFor = (node: SkillTree["nodes"][number]): NodeData => {
@@ -1821,7 +1944,7 @@ function TreeCanvasInner({
         node.reviewStage ?? 0,
         (node.subQuests ?? []).map((quest) => (quest.done ? 1 : 0)).join(""),
       ].join("|");
-      const cacheKey = `${signature}::${equippedFrame}::${activeNode ? 1 : 0}::${
+      const cacheKey = `${signature}::${equippedFrame}::${cardDensity}::${activeNode ? 1 : 0}::${
         minimizedForNode ? 1 : 0
       }::${contextEnabled ? 1 : 0}::${isMobile ? 1 : 0}::${fogZone}::${
         dissolve ? 1 : 0
@@ -1838,6 +1961,7 @@ function TreeCanvasInner({
         label: node.title,
         node,
         frame: equippedFrame,
+        cardDensity,
         activeNode,
         activeNodeMinimized: minimizedForNode,
         fogZone,
@@ -1870,7 +1994,9 @@ function TreeCanvasInner({
         position: nodePositions[node.id] ?? { x: 0, y: 0 },
         data: dataFor(node),
         className:
-          highlightedNodeId === node.id ? "node-focus-pulse" : undefined,
+          highlightedNodeId === node.id || recentUnlockedSet.has(node.id)
+            ? "node-focus-pulse"
+            : undefined,
         style: nodeStyle,
       };
     });
@@ -1880,7 +2006,9 @@ function TreeCanvasInner({
     nodePositions,
     matchingNodeIds,
     equippedFrame,
+    cardDensity,
     highlightedNodeId,
+    recentUnlockedSet,
     activeNodeId,
     activeNodeMinimized,
     isMobile,
@@ -1892,11 +2020,125 @@ function TreeCanvasInner({
     phaseInfoByNode,
   ]);
 
+  const handlePhaseHeaderSelect = useCallback(
+    (phaseId: string, toggleFilter: boolean) => {
+      onCanvasInteract?.();
+      const filterKey: PhaseFilter =
+        phaseId === "__general__" ? "unassigned" : `phase:${phaseId}`;
+      if (toggleFilter) {
+        setActivePhaseFilter((prev) =>
+          prev === filterKey ? "all" : filterKey
+        );
+      } else if (activePhaseFilter !== "all") {
+        setActivePhaseFilter((prev) =>
+          prev === filterKey ? "all" : filterKey
+        );
+      }
+      const targetIds =
+        phaseId === "__general__"
+          ? tree.nodes
+              .filter((n) => !phaseInfoByNode.has(n.id))
+              .map((n) => n.id)
+          : (tree.chapters ?? []).find((c) => c.id === phaseId)?.nodeIds ?? [];
+      const presentIds = targetIds.filter((id) => Boolean(nodePositions[id]));
+      if (presentIds.length > 0) {
+        void fitView({
+          nodes: presentIds.map((id) => ({ id })),
+          padding: 0.28,
+          duration: 420,
+        });
+      }
+    },
+    [
+      activePhaseFilter,
+      fitView,
+      nodePositions,
+      onCanvasInteract,
+      phaseInfoByNode,
+      tree.chapters,
+      tree.nodes,
+    ]
+  );
+
+  const phaseHeaderPlacements = useMemo(
+    () => computePhaseHeaderPlacements(tree, nodePositions, autoLayoutMode),
+    [tree, nodePositions, autoLayoutMode]
+  );
+
+  const phaseHeaderNodes: Node<PhaseHeaderNodeData>[] = useMemo(() => {
+    return phaseHeaderPlacements.map((placement) => {
+      const filterKey: PhaseFilter =
+        placement.phaseId === "__general__"
+          ? "unassigned"
+          : `phase:${placement.phaseId}`;
+      const isFiltered = activePhaseFilter === filterKey;
+      const hasSearchMatch =
+        !matchingNodeIds ||
+        placement.nodeIds.some((id) => matchingNodeIds.has(id));
+      let nodeStyle = NODE_STYLE_VISIBLE;
+      if (activePhaseFilter !== "all" && !isFiltered) {
+        nodeStyle = NODE_STYLE_TRACE_DIMMED;
+      }
+      if (!hasSearchMatch) {
+        nodeStyle = NODE_STYLE_DIMMED;
+      }
+      return {
+        id: placement.id,
+        type: PHASE_HEADER_NODE_TYPE,
+        position: { x: placement.x, y: placement.y },
+        draggable: false,
+        selectable: false,
+        connectable: false,
+        focusable: false,
+        zIndex: 0,
+        style: nodeStyle,
+        data: {
+          phaseId: placement.phaseId,
+          phaseNumber: placement.phaseNumber,
+          title: placement.title,
+          color: placement.colorToken
+            ? getPhaseColor(placement.colorToken)
+            : "var(--color-rpg-accent)",
+          completedCount: placement.completedCount,
+          totalCount: placement.totalCount,
+          width: placement.width,
+          align: placement.align,
+          isFiltered,
+          onSelectPhase: handlePhaseHeaderSelect,
+        },
+      };
+    });
+  }, [
+    phaseHeaderPlacements,
+    activePhaseFilter,
+    matchingNodeIds,
+    handlePhaseHeaderSelect,
+  ]);
+
+  const desiredCanvasNodes: Node<CanvasNodeData>[] = useMemo(
+    () => [...desiredNodes, ...phaseHeaderNodes],
+    [desiredNodes, phaseHeaderNodes]
+  );
+
   const [rfNodes, setRfNodes, onNodesChange] =
-    useNodesState<Node<NodeData>>(desiredNodes);
+    useNodesState<Node<CanvasNodeData>>(desiredCanvasNodes);
+
+  const handleNodesChange: OnNodesChange<Node<CanvasNodeData>> = useCallback(
+    (changes) => {
+      const dims = changes.getByType("dimensions").length;
+      if (dims > 0) {
+        recordDimensionChanges(dims);
+      }
+      onNodesChange(changes);
+    },
+    [onNodesChange]
+  );
 
   const selectedNodeIds = useMemo(
-    () => rfNodes.filter((node) => node.selected).map((node) => node.id),
+    () =>
+      rfNodes
+        .filter((node) => node.type !== PHASE_HEADER_NODE_TYPE && node.selected)
+        .map((node) => node.id),
     [rfNodes]
   );
 
@@ -1908,7 +2150,7 @@ function TreeCanvasInner({
     // selection, and drag fields. Replacing them caused hover-trace flicker.
     setRfNodes((previous) => {
       const previousById = new Map(previous.map((node) => [node.id, node]));
-      return desiredNodes.map((next) => {
+      return desiredCanvasNodes.map((next) => {
         const old = previousById.get(next.id);
         if (!old) return next;
         const unchanged =
@@ -1920,7 +2162,7 @@ function TreeCanvasInner({
         return unchanged ? old : { ...old, ...next };
       });
     });
-  }, [desiredNodes, setRfNodes]);
+  }, [desiredCanvasNodes, setRfNodes]);
 
   const edges: Edge[] = useMemo(() => {
     const cosmetic = getEdgeStyle(equippedEdge);
@@ -1945,14 +2187,60 @@ function TreeCanvasInner({
         const locked =
           sourceStatus === "Locked" || targetStatus === "Locked";
 
-        let stroke = "var(--color-rpg-text-dimmed)";
+        const srcPhase = phaseInfoByNode.get(edge.source);
+        const tgtPhase = phaseInfoByNode.get(edge.target);
+        const srcPhaseId = srcPhase?.id;
+        const tgtPhaseId = tgtPhase?.id;
+        const edgePhaseColor = tgtPhase?.color ?? srcPhase?.color ?? null;
+        const isCrossPhase =
+          (Boolean(srcPhaseId) || Boolean(tgtPhaseId)) &&
+          srcPhaseId !== tgtPhaseId;
+        const sPos = nodePositions[edge.source];
+        const tPos = nodePositions[edge.target];
+        const edgeDist =
+          sPos && tPos ? Math.hypot(sPos.x - tPos.x, sPos.y - tPos.y) : 0;
+        const isLongCrossPhase = isCrossPhase && edgeDist > 850;
+
+        let stroke = edgePhaseColor
+          ? `color-mix(in srgb, ${edgePhaseColor} 32%, var(--color-rpg-text-dimmed))`
+          : "var(--color-rpg-text-dimmed)";
         let strokeWidth = cosmetic.width;
         let strokeDasharray: string | undefined = cosmetic.dash;
         let opacity = Math.max(cosmetic.opacity, 0.7);
         let glow = false;
+        let edgeFxEnabled = animatedFrontierIds.has(edgeId);
 
-        if (sourceStatus === "Completed" && targetStatus === "Completed") {
-          stroke = primary;
+        if (isLongCrossPhase && crossPhaseLinesMode === "hover") {
+          strokeWidth = 1.1;
+          strokeDasharray = undefined;
+          opacity = 0;
+          glow = false;
+          edgeFxEnabled = false;
+        } else if (isLongCrossPhase && crossPhaseLinesMode === "subtle") {
+          strokeWidth = 1.1;
+          strokeDasharray = undefined;
+          opacity = 0.14;
+          glow = false;
+          edgeFxEnabled = false;
+          if (sourceStatus === "Completed" && targetStatus === "Completed") {
+            stroke = edgePhaseColor
+              ? `color-mix(in srgb, ${edgePhaseColor} 56%, ${primary})`
+              : primary;
+          } else if (
+            sourceStatus === "Completed" &&
+            targetStatus === "Available"
+          ) {
+            stroke = edgePhaseColor
+              ? `color-mix(in srgb, ${edgePhaseColor} 52%, ${secondary})`
+              : secondary;
+          }
+        } else if (
+          sourceStatus === "Completed" &&
+          targetStatus === "Completed"
+        ) {
+          stroke = edgePhaseColor
+            ? `color-mix(in srgb, ${edgePhaseColor} 56%, ${primary})`
+            : primary;
           strokeWidth = Math.max(2.5, cosmetic.width);
           glow = true;
           opacity = 1;
@@ -1960,17 +2248,19 @@ function TreeCanvasInner({
           sourceStatus === "Completed" &&
           targetStatus === "Available"
         ) {
-          stroke = secondary;
-          if (allowDash) strokeDasharray = "8 6";
+          stroke = edgePhaseColor
+            ? `color-mix(in srgb, ${edgePhaseColor} 52%, ${secondary})`
+            : secondary;
+          if (allowDash) strokeDasharray = cosmetic.dash ?? "8 6";
           opacity = 1;
         } else if (locked) {
-          stroke = "var(--color-rpg-text-dimmed)";
-          strokeWidth = Math.max(2, cosmetic.width * 0.9);
-          if (allowDash) strokeDasharray = "5 5";
-          opacity = 0.82;
+          // Idle locked curves stay thin and solid when large (> 120 edges) to keep
+          // 60fps panning, while displaying equipped Forge dash on smaller trees.
+          strokeWidth = tree.edges.length > 120 ? 1.25 : Math.max(1.4, cosmetic.width * 0.85);
+          strokeDasharray = tree.edges.length > 120 ? undefined : cosmetic.dash;
+          opacity = tree.edges.length > 120 ? 0.3 : Math.max(0.36, cosmetic.opacity * 0.55);
+          edgeFxEnabled = false;
         }
-
-        const edgeFxEnabled = animatedFrontierIds.has(edgeId);
 
         const styleKey = `${stroke}|${strokeWidth}|${strokeDasharray ?? ""}|${opacity}`;
         let edgeStyle = EDGE_STYLE_CACHE.get(styleKey);
@@ -1980,9 +2270,11 @@ function TreeCanvasInner({
         }
 
         const edgeInteractive = !nodesLocked;
-        const dataKey = `${tree.id}:${edge.source}->${edge.target}:${equippedEdge}:${
-          edgeFxEnabled ? 1 : 0
-        }:${locked ? 1 : 0}:${glow ? 1 : 0}:${edgeInteractive ? 1 : 0}`;
+        const dataKey = `${tree.id}:${edge.source}->${edge.target}:${equippedEdge}:${autoLayoutMode}:${
+          edgePhaseColor ?? ""
+        }:${edgeFxEnabled ? 1 : 0}:${locked ? 1 : 0}:${glow ? 1 : 0}:${
+          edgeInteractive ? 1 : 0
+        }:${isConnectingEdge ? 1 : 0}`;
         let edgeData = EDGE_DATA_CACHE.get(dataKey);
         if (!edgeData) {
           edgeData = {
@@ -1990,19 +2282,30 @@ function TreeCanvasInner({
             source: edge.source,
             target: edge.target,
             edgeStyle: equippedEdge,
+            layoutMode: autoLayoutMode,
+            phaseColor: edgePhaseColor,
             fxEnabled: edgeFxEnabled,
             locked,
             glow,
             interactive: edgeInteractive,
+            connecting: isConnectingEdge,
             trace: null,
           };
           EDGE_DATA_CACHE.set(dataKey, edgeData);
         }
 
+        const smartHandles = resolveSmartHandles(
+          sPos,
+          tPos,
+          autoLayoutMode
+        );
+
         return {
           id: `e${edge.source}-${edge.target}`,
           source: edge.source,
           target: edge.target,
+          sourceHandle: smartHandles.sourceHandle,
+          targetHandle: smartHandles.targetHandle,
           type: "conduit",
           data: edgeData,
           selected:
@@ -2013,6 +2316,10 @@ function TreeCanvasInner({
   }, [
     tree.id,
     tree.edges,
+    nodePositions,
+    phaseInfoByNode,
+    crossPhaseLinesMode,
+    autoLayoutMode,
     statusById,
     primary,
     secondary,
@@ -2021,6 +2328,7 @@ function TreeCanvasInner({
     onDisconnectNodes,
     equippedEdge,
     nodesLocked,
+    isConnectingEdge,
   ]);
 
   const searchResults = useMemo(() => {
@@ -2048,7 +2356,8 @@ function TreeCanvasInner({
   );
 
   const handleNodeClick = useCallback(
-    (_event: ReactMouseEvent, node: Node<NodeData>) => {
+    (_event: ReactMouseEvent, node: Node<CanvasNodeData>) => {
+      if (node.type === PHASE_HEADER_NODE_TYPE) return;
       if (suppressNodeClickRef.current === node.id) {
         suppressNodeClickRef.current = null;
         return;
@@ -2079,8 +2388,9 @@ function TreeCanvasInner({
   }, [onCanvasInteract]);
 
   const handleNodeDragStop = useCallback(
-    (_event: MouseEvent | TouchEvent, node: Node<NodeData>) => {
+    (_event: MouseEvent | TouchEvent, node: Node<CanvasNodeData>) => {
       isDraggingNodeRef.current = false;
+      if (node.type === PHASE_HEADER_NODE_TYPE) return;
 
       const rounded = {
         x: Math.round(node.position.x),
@@ -2094,10 +2404,10 @@ function TreeCanvasInner({
     [nodePositions, onNodeMove]
   );
 
-  const firstNodeId = useMemo(() => {
-    const root = tree.nodes.find((node) => node.prerequisites.length === 0);
-    return root?.id ?? tree.nodes[0]?.id ?? null;
-  }, [tree.nodes]);
+  const firstNodeId = useMemo(
+    () => selectInitialFocusNodeId(tree, nodePositions),
+    [tree, nodePositions]
+  );
 
   const lastNodeId = useMemo(() => {
     const outgoing = new Set(tree.edges.map((edge) => edge.source));
@@ -2112,17 +2422,36 @@ function TreeCanvasInner({
   }, [tree.edges, tree.nodes]);
 
   const jumpToNode = useCallback(
-    (nodeId: string | null | undefined, duration = 550) => {
+    (nodeId: string | null | undefined, duration = 420) => {
       if (!nodeId) return;
       const position = nodePositions[nodeId];
       if (!position) return;
+      const zoom = isMobile ? 0.72 : 0.88;
+      const offsetY = isMobile ? 28 : 36;
       void setCenter(
         position.x + NODE_WIDTH / 2,
-        position.y + NODE_HEIGHT / 2,
-        { zoom: 1.15, duration }
+        position.y + NODE_HEIGHT / 2 + offsetY,
+        { zoom, duration }
       );
+      window.setTimeout(() => {
+        const vp = getViewport();
+        syncZoomTier(vp.zoom);
+        radarMiniMapRef.current?.updateViewport(vp);
+      }, duration + 30);
     },
-    [nodePositions, setCenter]
+    [getViewport, isMobile, nodePositions, setCenter, syncZoomTier]
+  );
+
+  const handlePhaseJumpMobile = useCallback(
+    (chapterId: string) => {
+      onCanvasInteract?.();
+      const chapter = (tree.chapters ?? []).find((c) => c.id === chapterId);
+      const firstInPhase =
+        chapter?.nodeIds.find((id) => Boolean(nodePositions[id])) ?? null;
+      if (!firstInPhase) return;
+      jumpToNode(firstInPhase, 380);
+    },
+    [jumpToNode, nodePositions, onCanvasInteract, tree.chapters]
   );
 
   const jumpToCurrentNode = useCallback(() => {
@@ -2142,30 +2471,61 @@ function TreeCanvasInner({
     [jumpToNode, setHighlightedNodeId]
   );
 
-  // Changes to the tree identity or structure mean Dagre has produced new
-  // positions, so recenter the viewport on the newly laid-out tree.
-  const layoutKey = useMemo(
-    () =>
-      [
-        tree.id,
-        tree.nodes.map((node) => node.id).join("|"),
-        tree.edges.map((edge) => `${edge.source}>${edge.target}`).join("|"),
-        layoutNonce,
-      ].join("::"),
-    [tree.id, tree.nodes, tree.edges, layoutNonce]
-  );
+  // Smart first-node session camera: centers crisply at readable zoom on initial
+  // session mount (duration: 0) and when switching trees or layouts (duration: 380),
+  // without fighting the user after they start panning or editing nodes.
+  const cameraTargetKey = `${tree.id}::${layoutNonce}`;
 
   useEffect(() => {
+    userPannedRef.current = false;
+  }, [tree.id, layoutNonce]);
+
+  useEffect(() => {
+    if (!rfReady) return;
+    if (focusedCameraKeyRef.current === cameraTargetKey) return;
+    if (userPannedRef.current) return;
+
+    const targetId = selectInitialFocusNodeId(tree, nodePositions);
+    if (!targetId) return;
+    const targetPos = nodePositions[targetId];
+    if (!targetPos) return;
+
+    focusedCameraKeyRef.current = cameraTargetKey;
+    const isColdMount = !hasMountedCameraRef.current;
+    hasMountedCameraRef.current = true;
+    try {
+      sessionStorage.setItem("loretree-session-camera-tree", tree.id);
+    } catch {
+      // Ignore storage failures.
+    }
+
+    const zoom = isMobile ? 0.72 : 0.88;
+    const offsetY = isMobile ? 28 : 36;
+    const duration = isColdMount ? 0 : 380;
+
     const frame = requestAnimationFrame(() => {
-      void fitView({ padding: 0.2, duration: 300 });
+      void setCenter(
+        targetPos.x + NODE_WIDTH / 2,
+        targetPos.y + NODE_HEIGHT / 2 + offsetY,
+        { zoom, duration }
+      );
       window.setTimeout(() => {
         const vp = getViewport();
         syncZoomTier(vp.zoom);
         radarMiniMapRef.current?.updateViewport(vp);
-      }, 340);
+      }, duration + 40);
     });
     return () => cancelAnimationFrame(frame);
-  }, [layoutKey, fitView, getViewport, syncZoomTier]);
+  }, [
+    rfReady,
+    cameraTargetKey,
+    tree,
+    nodePositions,
+    isMobile,
+    setCenter,
+    getViewport,
+    syncZoomTier,
+  ]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -2259,15 +2619,18 @@ function TreeCanvasInner({
         onPointerLeave={cancelLongPress}
       >
         <ReactFlow
+          onInit={() => setRfReady(true)}
           nodes={rfNodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           onNodeClick={handleNodeClick}
-          onNodesChange={onNodesChange}
+          onNodesChange={handleNodesChange}
           onNodeDragStart={handleNodeDragStart}
           onNodeDragStop={handleNodeDragStop}
           onConnect={handleConnect}
+          onConnectStart={() => setIsConnectingEdge(true)}
+          onConnectEnd={() => setIsConnectingEdge(false)}
           onMoveStart={handleViewportMoveStart}
           onMove={handleViewportMove}
           onMoveEnd={handleViewportMoveEnd}
@@ -2280,7 +2643,6 @@ function TreeCanvasInner({
           edgesFocusable={true}
           elementsSelectable={true}
           nodesDraggable={!nodesLocked}
-          fitView
           panOnScroll
           panOnDrag={isMobile ? true : !shiftHeld}
           selectionOnDrag={!isMobile && shiftHeld}
@@ -2448,6 +2810,20 @@ function TreeCanvasInner({
                   <LayoutGrid className="h-3.5 w-3.5 text-rpg-accent" />
                   {canvasTextureLabel}
                 </button>
+
+                {(tree.chapters?.length ?? 0) > 1 && (
+                  <button
+                    onClick={cycleCrossPhaseLines}
+                    title={`Cross-phase edges (> 850px): ${crossPhaseLabel[crossPhaseLinesMode]}. Click to cycle Subtle / On / Hover Only.`}
+                    className={`flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-[10px] font-bold transition ${
+                      crossPhaseLinesMode === "on"
+                        ? "border-rpg-accent/60 bg-rpg-accent/15 text-rpg-accent"
+                        : "border-rpg-border bg-rpg-panel/70 text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
+                    }`}
+                  >
+                    Cross: {crossPhaseLabel[crossPhaseLinesMode]}
+                  </button>
+                )}
 
                 {tree.nodes.length > 180 && (
                   <button
@@ -2627,6 +3003,45 @@ function TreeCanvasInner({
                 </button>
               </div>
 
+              {(tree.chapters?.length ?? 0) > 0 && (
+                <div
+                  role="navigation"
+                  aria-label="Jump to phase"
+                  className="mt-1.5 flex items-center gap-1.5 overflow-x-auto border-t border-rpg-border/60 pt-1.5 pb-0.5 [scrollbar-width:none]"
+                >
+                  {(tree.chapters ?? []).map((chapter, idx) => {
+                    const pColor = getPhaseColor(chapter.colorToken);
+                    const isFilteredPhase =
+                      activePhaseFilter === `phase:${chapter.id}`;
+                    return (
+                      <button
+                        key={chapter.id}
+                        type="button"
+                        onClick={() => handlePhaseJumpMobile(chapter.id)}
+                        className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                          isFilteredPhase
+                            ? "bg-rpg-accent/15 text-rpg-text"
+                            : "bg-rpg-panel/70 text-rpg-text-dimmed active:bg-rpg-panel-hover"
+                        }`}
+                        style={{
+                          borderColor: isFilteredPhase
+                            ? pColor
+                            : `color-mix(in srgb, ${pColor} 40%, var(--color-rpg-border))`,
+                        }}
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: pColor }}
+                        />
+                        <span className="max-w-[140px] truncate">
+                          {idx + 1}. {chapter.title}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div
                 className={`overflow-hidden transition-all duration-200 ${
                   mobileSearchOpen ? "mt-1 max-h-16" : "max-h-0"
@@ -2695,10 +3110,104 @@ function TreeCanvasInner({
             </div>
           </Panel>
 
+          {layoutBackdrop && (
+            <ViewportPortal>
+              <div style={{ pointerEvents: "none" }}>
+                <svg
+                  width={1}
+                  height={1}
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    top: 0,
+                    overflow: "visible",
+                    pointerEvents: "none",
+                  }}
+                >
+                  {layoutBackdrop.rings?.map((ring, rIdx) => (
+                    <circle
+                      key={`ring-${rIdx}`}
+                      cx={ring.cx}
+                      cy={ring.cy}
+                      r={ring.r}
+                      fill="none"
+                      stroke="color-mix(in srgb, var(--color-rpg-border-hover) 32%, transparent)"
+                      strokeWidth={1.5}
+                      strokeDasharray="6 8"
+                    />
+                  ))}
+                  {layoutBackdrop.paths.map((item) => {
+                    const color = item.colorToken
+                      ? getPhaseColor(item.colorToken)
+                      : "var(--color-rpg-accent)";
+                    return (
+                      <path
+                        key={item.id}
+                        d={item.d}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={item.strokeWidth}
+                        strokeDasharray={item.dashed ? "8 8" : undefined}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity={item.opacity ?? 0.3}
+                      />
+                    );
+                  })}
+                  {layoutBackdrop.stars?.map((star, sIdx) => (
+                    <circle
+                      key={`star-${sIdx}`}
+                      cx={star.x}
+                      cy={star.y}
+                      r={star.r}
+                      fill={
+                        star.colorToken
+                          ? getPhaseColor(star.colorToken)
+                          : "var(--color-rpg-accent)"
+                      }
+                      opacity={sIdx === 0 ? 0.85 : 0.45}
+                    />
+                  ))}
+                </svg>
+
+                {layoutBackdrop.hub && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: layoutBackdrop.hub.x,
+                      top: layoutBackdrop.hub.y,
+                      transform: "translate(-50%, -50%)",
+                      borderColor:
+                        "color-mix(in srgb, var(--color-rpg-accent) 48%, var(--color-rpg-border))",
+                      background:
+                        "color-mix(in srgb, var(--color-rpg-panel) 94%, var(--color-rpg-accent) 6%)",
+                      boxShadow:
+                        "0 0 28px color-mix(in srgb, var(--color-rpg-accent) 18%, transparent)",
+                    }}
+                    className="flex min-w-[164px] max-w-[220px] flex-col items-center gap-1 rounded-2xl border px-4 py-2.5 text-center shadow-xl"
+                  >
+                    <span className="text-[9px] font-bold uppercase tracking-widest text-rpg-accent">
+                      {layoutBackdrop.kind === "radial"
+                        ? "Tree Core"
+                        : "Nexus Core"}
+                    </span>
+                    <span className="w-full truncate text-xs font-bold text-rpg-text">
+                      {layoutBackdrop.hub.title}
+                    </span>
+                    <span className="text-[10px] font-semibold text-rpg-text-dimmed tabular-nums">
+                      {layoutBackdrop.hub.subtitle} ·{" "}
+                      {layoutBackdrop.hub.completionPct}%
+                    </span>
+                  </div>
+                )}
+              </div>
+            </ViewportPortal>
+          )}
+
           {phaseDistrictFrames.length > 0 && (
             <ViewportPortal>
               <div style={{ pointerEvents: "none" }}>
-                {phaseDistrictFrames.map((box, idx) => {
+                {phaseDistrictFrames.map((box) => {
                   const phaseColor = box.colorToken
                     ? getPhaseColor(box.colorToken)
                     : "var(--color-rpg-border-hover)";
@@ -2715,32 +3224,7 @@ function TreeCanvasInner({
                         backgroundColor: `color-mix(in srgb, ${phaseColor} 6%, transparent)`,
                       }}
                       className="rounded-2xl border border-dashed"
-                    >
-                      <div
-                        className="inline-flex max-w-[calc(100%-24px)] items-center gap-2 rounded-full border px-3 py-1 text-xs font-bold tracking-wide shadow-sm"
-                        style={{
-                          position: "absolute",
-                          top: 12,
-                          left: 14,
-                          borderColor: `color-mix(in srgb, ${phaseColor} 55%, transparent)`,
-                          backgroundColor: `color-mix(in srgb, ${phaseColor} 14%, var(--color-rpg-panel))`,
-                          color: phaseColor,
-                        }}
-                      >
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: phaseColor }}
-                        />
-                        <span className="truncate">
-                          {box.id !== "__general__"
-                            ? `Phase ${idx + 1}: ${box.title}`
-                            : box.title}
-                        </span>
-                        <span className="shrink-0 font-mono opacity-80">
-                          {box.completedCount}/{box.totalCount}
-                        </span>
-                      </div>
-                    </div>
+                    />
                   );
                 })}
               </div>
@@ -2817,7 +3301,6 @@ function TreeCanvasInner({
                   <button
                     type="button"
                     onClick={() => {
-                      setAutoLayoutMode(suggestedRebalanceMode);
                       onAutoLayout(suggestedRebalanceMode);
                       setDismissedExtremeAspectTreeId(tree.id);
                     }}
@@ -2840,14 +3323,16 @@ function TreeCanvasInner({
               <div className="relative hidden items-center md:flex">
                 <button
                   onClick={() => onAutoLayout(autoLayoutMode)}
+                  title={`Re-run active layout: ${activeLayoutMeta.label}`}
                   className="flex items-center gap-1.5 rounded-l-lg border border-rpg-border bg-rpg-panel/90 px-2.5 py-2 text-[10px] font-bold text-rpg-text-dimmed shadow-lg transition hover:border-rpg-border-hover hover:bg-rpg-panel-hover hover:text-rpg-text"
                 >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  Auto-Layout
+                  <LayoutGrid className="h-3.5 w-3.5 text-rpg-accent" />
+                  <span>{activeLayoutMeta.label}</span>
                 </button>
                 <button
                   onClick={() => setLayoutMenuOpen((open) => !open)}
                   title="Choose layout style"
+                  aria-label={`Choose layout style (current: ${activeLayoutMeta.label})`}
                   className="flex h-[34px] items-center rounded-r-lg border border-l-0 border-rpg-border bg-rpg-panel/90 px-1.5 text-rpg-text-dimmed shadow-lg transition hover:bg-rpg-panel-hover hover:text-rpg-text"
                 >
                   <ChevronDown className="h-3 w-3" />
@@ -2858,32 +3343,24 @@ function TreeCanvasInner({
                       className="fixed inset-0 z-40"
                       onClick={() => setLayoutMenuOpen(false)}
                     />
-                    <div className="absolute bottom-full right-0 z-50 mb-1 w-[176px] rounded-xl border border-rpg-border bg-rpg-panel p-1 shadow-2xl">
-                      {(
-                        [
-                          ["phase-grid", "Phase Grid"],
-                          ["snake", "Compact Snake"],
-                          ["vertical", "Vertical Tree"],
-                          ["horizontal", "Horizontal Flow"],
-                        ] as const
-                      ).map(([id, label]) => (
-                        <button
-                          key={id}
-                          onClick={() => {
-                            setAutoLayoutMode(id);
-                            setLayoutMenuOpen(false);
-                            onAutoLayout(id);
-                          }}
-                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[9px] font-bold transition ${
-                            autoLayoutMode === id
-                              ? "bg-rpg-accent/15 text-rpg-accent"
-                              : "text-rpg-text-dimmed hover:bg-rpg-panel-hover hover:text-rpg-text"
-                          }`}
-                        >
-                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                          {label}
-                        </button>
-                      ))}
+                    <div className="absolute bottom-full right-0 z-50 mb-1.5 w-[316px] rounded-xl border border-rpg-border bg-rpg-panel p-2.5 shadow-2xl">
+                      <div className="mb-2 flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-rpg-text-dimmed">
+                        <span>Visual Layout Gallery</span>
+                        <span className="text-rpg-accent">
+                          {activeLayoutMeta.shortLabel}
+                        </span>
+                      </div>
+                      <VisualLayoutPicker
+                        activeMode={autoLayoutMode}
+                        cardDensity={cardDensity}
+                        onSelectLayout={(mode) => {
+                          setLayoutMenuOpen(false);
+                          onAutoLayout(mode);
+                        }}
+                        onChangeCardDensity={(density) => {
+                          updateVisualPrefs({ cardDensity: density });
+                        }}
+                      />
                     </div>
                   </>
                 )}
@@ -2901,7 +3378,11 @@ function TreeCanvasInner({
           </Panel>
           <Panel
             position="top-right"
-            className="!m-3 flex flex-col items-end gap-1 max-md:!mt-28 !z-20"
+            className={`!m-3 flex flex-col items-end gap-1 !z-20 ${
+              (tree.chapters?.length ?? 0) > 0
+                ? "max-md:!mt-40"
+                : "max-md:!mt-28"
+            }`}
           >
             {minimapPrefs.visibility === "hidden" ? (
               <button
@@ -2924,7 +3405,6 @@ function TreeCanvasInner({
                 className="max-w-full overflow-hidden rounded-xl border border-rpg-border bg-rpg-panel/95 shadow-2xl"
               >
                 <div
-                  ref={minimapHeaderRef}
                   className="flex min-h-8 flex-wrap items-center justify-center gap-1 border-b border-rpg-border px-1.5 py-1"
                 >
                   <div className="flex rounded-md border border-rpg-border bg-rpg-panel/60 p-0.5">
@@ -3008,38 +3488,44 @@ function TreeCanvasInner({
 
                 {minimapPrefs.viewMode === "radar" ? (
                   <div
-                    className="pointer-events-none relative w-full"
+                    className="relative w-full overflow-hidden"
                     style={{
                       height: radarSize.height,
                     }}
                   >
-                    {minimapStyle.overlay === "rings" && (
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 100 100"
-                        preserveAspectRatio="none"
-                        className="pointer-events-none absolute inset-0 h-full w-full text-rpg-accent opacity-25"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="0.35"
-                      >
-                        <circle cx="50" cy="50" r="16" />
-                        <circle cx="50" cy="50" r="29" opacity="0.7" />
-                        <circle cx="50" cy="50" r="42" opacity="0.4" />
-                        <path d="M50 4v92M4 50h92" opacity="0.5" />
-                      </svg>
-                    )}
-                    {minimapStyle.overlay === "grid" && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 opacity-25"
-                        style={{
-                          backgroundImage:
-                            "linear-gradient(var(--color-rpg-border) 1px, transparent 1px), linear-gradient(90deg, var(--color-rpg-border) 1px, transparent 1px)",
-                          backgroundSize: "14px 14px",
-                        }}
-                      />
-                    )}
+                    <RadarMiniMap
+                      ref={radarMiniMapRef}
+                      nodes={tree.nodes}
+                      nodePositions={nodePositions}
+                      phaseColorByNode={phaseColorByNode}
+                      matchingNodeIds={matchingNodeIds}
+                      activeTheme={activeTheme}
+                      width={radarSize.width}
+                      height={radarSize.height}
+                      stylePreset={minimapPrefs.stylePreset}
+                      bgColor={minimapStyle.bgColor}
+                      maskColor={minimapStyle.maskColor}
+                      maskStrokeColor={minimapStyle.maskStrokeColor}
+                      maskStrokeWidth={minimapStyle.maskStrokeWidth}
+                      nodeBorderRadius={minimapStyle.nodeBorderRadius}
+                      nodeStrokeWidth={minimapStyle.nodeStrokeWidth}
+                      overlay={minimapStyle.overlay}
+                      containerSize={containerSize}
+                      initialViewport={{ x: 0, y: 0, zoom: 1 }}
+                      onPanToGraphPoint={(gx, gy) => {
+                        const vp = getViewport();
+                        void setCenter(gx, gy, { zoom: vp.zoom, duration: 0 });
+                      }}
+                      onZoomStep={(deltaY) => {
+                        const vp = getViewport();
+                        const factor = deltaY < 0 ? 1.12 : 0.89;
+                        const nextZoom = Math.min(
+                          isMobile ? 1.8 : 2,
+                          Math.max(0.2, vp.zoom * factor)
+                        );
+                        void zoomTo(nextZoom, { duration: 100 });
+                      }}
+                    />
                   </div>
                 ) : (
                   <div
@@ -3150,44 +3636,6 @@ function TreeCanvasInner({
               </div>
             )}
           </Panel>
-
-          {minimapPrefs.visibility !== "hidden" &&
-            minimapPrefs.viewMode === "radar" && (
-              <RadarMiniMap
-                ref={radarMiniMapRef}
-                nodes={tree.nodes}
-                nodePositions={nodePositions}
-                phaseColorByNode={phaseColorByNode}
-                matchingNodeIds={matchingNodeIds}
-                activeTheme={activeTheme}
-                width={radarSize.width}
-                height={radarSize.height}
-                marginTop={minimapOffsetTop}
-                stylePreset={minimapPrefs.stylePreset}
-                bgColor={minimapStyle.bgColor}
-                maskColor={minimapStyle.maskColor}
-                maskStrokeColor={minimapStyle.maskStrokeColor}
-                maskStrokeWidth={minimapStyle.maskStrokeWidth}
-                nodeBorderRadius={minimapStyle.nodeBorderRadius}
-                nodeStrokeWidth={minimapStyle.nodeStrokeWidth}
-                overlay={minimapStyle.overlay}
-                containerSize={containerSize}
-                initialViewport={{ x: 0, y: 0, zoom: 1 }}
-                onPanToGraphPoint={(gx, gy) => {
-                  const vp = getViewport();
-                  void setCenter(gx, gy, { zoom: vp.zoom, duration: 0 });
-                }}
-                onZoomStep={(deltaY) => {
-                  const vp = getViewport();
-                  const factor = deltaY < 0 ? 1.12 : 0.89;
-                  const nextZoom = Math.min(
-                    isMobile ? 1.8 : 2,
-                    Math.max(0.2, vp.zoom * factor)
-                  );
-                  void zoomTo(nextZoom, { duration: 100 });
-                }}
-              />
-            )}
 
           {minimapStyleAnchor && (
             <PortalPopover
@@ -3336,7 +3784,7 @@ function TreeCanvasInner({
                 className="pointer-events-auto fixed inset-0 z-40"
                 onClick={() => setMapToolsOpen(false)}
               />
-              <div className="mobile-readable pointer-events-auto absolute bottom-full left-0 z-[65] mb-2 w-[264px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-rpg-border bg-rpg-panel p-2 shadow-2xl">
+              <div className="mobile-readable pointer-events-auto absolute bottom-full left-0 z-[65] mb-2 max-h-[72dvh] w-[264px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl border border-rpg-border bg-rpg-panel p-2 shadow-2xl">
                 <div className="flex rounded-lg border border-rpg-border bg-rpg-panel/60 p-0.5">
                   <button
                     onClick={() => setMapToolsTab("navigate")}
@@ -3398,7 +3846,6 @@ function TreeCanvasInner({
                     <button
                       type="button"
                       onClick={() => {
-                        setAutoLayoutMode(suggestedRebalanceMode);
                         onAutoLayout(suggestedRebalanceMode);
                         setDismissedExtremeAspectTreeId(tree.id);
                       }}
@@ -3408,30 +3855,18 @@ function TreeCanvasInner({
                     </button>
                   )}
                 </div>
-                <div className="mt-1 grid grid-cols-2 gap-1">
-                  {(
-                    [
-                      ["phase-grid", "Phase Grid"],
-                      ["snake", "Snake"],
-                      ["vertical", "Vertical"],
-                      ["horizontal", "Horizontal"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      onClick={() => {
-                        setAutoLayoutMode(id);
-                        onAutoLayout(id);
-                      }}
-                      className={`rounded-md border px-1.5 py-1.5 text-[9px] font-bold ${
-                        autoLayoutMode === id
-                          ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
-                          : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="mt-1">
+                  <VisualLayoutPicker
+                    mobile
+                    activeMode={autoLayoutMode}
+                    cardDensity={cardDensity}
+                    onSelectLayout={(mode) => {
+                      onAutoLayout(mode);
+                    }}
+                    onChangeCardDensity={(density) => {
+                      updateVisualPrefs({ cardDensity: density });
+                    }}
+                  />
                 </div>
                   </>
                 ) : (
@@ -3510,6 +3945,18 @@ function TreeCanvasInner({
                   >
                     Fog {fogOfWarEnabled ? "ON" : "OFF"}
                   </button>
+                  {(tree.chapters?.length ?? 0) > 1 && (
+                    <button
+                      onClick={cycleCrossPhaseLines}
+                      className={`col-span-2 rounded-md border px-1 py-1 text-[8px] font-bold ${
+                        crossPhaseLinesMode === "on"
+                          ? "border-rpg-accent/50 bg-rpg-accent/15 text-rpg-accent"
+                          : "border-rpg-border bg-rpg-panel/50 text-rpg-text-dimmed"
+                      }`}
+                    >
+                      Cross-Phase Lines: {crossPhaseLabel[crossPhaseLinesMode]}
+                    </button>
+                  )}
                 </div>
                   </>
                 )}
